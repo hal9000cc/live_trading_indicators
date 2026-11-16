@@ -1,16 +1,87 @@
+# Bootstrap before importing pandas, numpy, LTI, or collected test modules.
+from support.network import NetworkGuard
+
+_network = NetworkGuard()
+_network.install()
+
+from support.environment import TestEnvironment
+
+_environment = TestEnvironment()
+
 import pytest
 import os.path as path
+from pathlib import Path
 import pandas as pd
 import numpy as np
-import uuid
-import shutil
 from live_trading_indicators.constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE
 import live_trading_indicators as lti
-import live_trading_indicators.datasources.binance as binance
 from live_trading_indicators.timeframe import Timeframe
 
 LOG_LEVEL = 'INFO'
 TESTS_DATA_DIR = path.join(path.dirname(__file__), 'data')
+
+
+def pytest_addoption(parser):
+    parser.addoption('--run-network', action='store_true', default=False,
+                     help='Allow network only in network-marked tests (not collection)')
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    # This legacy file contains only the performance benchmark. Do not classify
+    # functional tests by a substring or by their running time.
+    benchmark_file = Path(__file__).parent / 'test_benchmark.py'
+    for item in items:
+        if item.path == benchmark_file:
+            item.add_marker(pytest.mark.benchmark)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    with _network.test_scope(False), _environment.test_scope():
+        yield
+
+
+def _network_enabled(item):
+    return (item.get_closest_marker('network') is not None
+            and item.config.getoption('--run-network'))
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True, specname='pytest_runtest_setup')
+def pytest_network_setup(item):
+    with _network.test_scope(_network_enabled(item)):
+        yield
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_call(item):
+    with _network.test_scope(_network_enabled(item)):
+        yield
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item, nextitem):
+    with _network.test_scope(_network_enabled(item)):
+        yield
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    if item.get_closest_marker('network') is not None and not item.config.getoption('--run-network'):
+        pytest.skip('network test requires explicit --run-network (network remains blocked)')
+
+
+def pytest_unconfigure(config):
+    try:
+        _environment.close()
+    finally:
+        _network.restore()
+
+
+@pytest.fixture
+def lti_environment():
+    """Per-item paths, already active before any fixture setup."""
+    return _environment.paths
 
 
 @pytest.fixture
@@ -22,18 +93,6 @@ def test_source():
 def test_symbol():
     #return 'um/ethusdt'
     return 'um/btcusdt'
-
-
-def all_symbols():
-
-    symbols = []
-    for part in ('um', 'cm', 'spot'):
-        binance.download_exchange_info_part(part)
-        for symbol_name in binance.exchange_info_data[part]['symbols'].keys():
-            symbol = ('' if part == 'spot' else part + '/') + symbol_name
-            symbols.append(symbol)
-
-    return symbols
 
 
 def test_symbols():
@@ -135,31 +194,22 @@ def pytest_generate_tests(metafunc):
 
 
 @pytest.fixture
-def clear_data():
-
-    data_path = 'test_data'
-    cache_folder = path.join(data_path, 'timeframe_data')
-    sources_folder = path.join(data_path, 'sources')
-
+def clear_data(lti_environment):
     lti.config('set_default')
-
-    shutil.rmtree(data_path, ignore_errors=True)
-    yield {
-        'cache_folder' : cache_folder,
-        'sources_folder': sources_folder,
+    defaults = lti.config()
+    return {
+        'cache_folder': defaults['cache_folder'],
+        'sources_folder': defaults['sources_folder'],
+        'log_folder': defaults['log_folder'],
         'log_level': LOG_LEVEL,
         'timeout': 30,
-        'quotation_database': path.join(data_path, uuid.uuid4().hex)
+        'quotation_database': defaults['quotation_database']
     }
-    shutil.rmtree(data_path, ignore_errors=True)
 
 
 @pytest.fixture
-def empty_test_folder():
-    test_folder = path.join('test_data', 'empty_folder')
-    shutil.rmtree(test_folder, ignore_errors=True)
-    yield test_folder
-    shutil.rmtree(test_folder, ignore_errors=True)
+def empty_test_folder(lti_environment):
+    return str(lti_environment.work / 'empty_folder')
 
 
 @pytest.fixture

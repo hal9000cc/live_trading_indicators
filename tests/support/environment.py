@@ -1,0 +1,134 @@
+"""Redirect LTI's configuration boundary without changing HOME or Path.home.
+
+The loader runs the real config.py, then replaces only get_home_folder before
+the module is handed to any importer. All real config functions (including
+aliases imported by indicators_set) resolve that name dynamically.
+"""
+
+import atexit
+from contextlib import contextmanager
+from dataclasses import dataclass
+from importlib.abc import Loader, MetaPathFinder
+from importlib.machinery import PathFinder
+import logging
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+
+@dataclass(frozen=True)
+class EnvironmentPaths:
+    root: Path
+
+    @property
+    def lti_home(self):
+        return self.root / "lti"
+
+    @property
+    def work(self):
+        return self.root / "work"
+
+    def prepare(self):
+        for directory in (self.work, self.lti_home / "data" / "timeframe_data",
+                          self.lti_home / "data" / "sources", self.lti_home / "logs"):
+            directory.mkdir(parents=True, exist_ok=True)
+
+
+class _ConfigLoader(Loader):
+    def __init__(self, original, environment):
+        self.original = original
+        self.environment = environment
+
+    def create_module(self, spec):
+        return self.original.create_module(spec)
+
+    def exec_module(self, module):
+        self.original.exec_module(module)
+        self.environment._original_homes[module] = module.get_home_folder
+        module.get_home_folder = lambda: str(self.environment.paths.lti_home)
+
+
+class _ConfigFinder(MetaPathFinder):
+    def __init__(self, environment):
+        self.environment = environment
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != "live_trading_indicators.config":
+            return None
+        spec = PathFinder.find_spec(fullname, path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("Cannot isolate live_trading_indicators.config")
+        spec.loader = _ConfigLoader(spec.loader, self.environment)
+        return spec
+
+
+def _close_logs(root):
+    loggers = [logging.getLogger()]
+    loggers += [logger for logger in logging.Logger.manager.loggerDict.values()
+                if isinstance(logger, logging.Logger)]
+    for logger in loggers:
+        for handler in logger.handlers[:]:
+            filename = getattr(handler, "baseFilename", None)
+            if filename and Path(filename).is_relative_to(root):
+                logger.removeHandler(handler)
+                handler.close()
+
+
+class TestEnvironment:
+    __test__ = False
+
+    def __init__(self):
+        if any(name == "live_trading_indicators" or name.startswith("live_trading_indicators.")
+               for name in sys.modules):
+            raise RuntimeError("LTI was imported before the isolated test bootstrap")
+        self._temporary = TemporaryDirectory(prefix="lti-pytest-")
+        self.root = Path(self._temporary.name)
+        self.paths = EnvironmentPaths(self.root / "collection")
+        self.paths.prepare()
+        self._original_homes = {}
+        self._finder = _ConfigFinder(self)
+        sys.meta_path.insert(0, self._finder)
+        # These libraries read their cache/backend settings at their first import.
+        self._variables = {
+            "MPLBACKEND": "Agg",
+            "MPLCONFIGDIR": str(self.root / "matplotlib"),
+            "NUMBA_CACHE_DIR": str(self.root / "numba"),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
+        }
+        self._previous = {key: os.environ.get(key) for key in self._variables}
+        os.environ.update(self._variables)
+        self._closed = False
+        atexit.register(self.close)
+
+    @contextmanager
+    def test_scope(self):
+        previous_paths, previous_cwd = self.paths, Path.cwd()
+        with TemporaryDirectory(prefix="case-", dir=self.root) as directory:
+            self.paths = EnvironmentPaths(Path(directory))
+            try:
+                self.paths.prepare()
+                os.chdir(self.paths.work)
+                yield self.paths
+            finally:
+                os.chdir(previous_cwd)
+                _close_logs(self.paths.root)
+                self.paths = previous_paths
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        if self._finder in sys.meta_path:
+            sys.meta_path.remove(self._finder)
+        for module, original in self._original_homes.items():
+            module.get_home_folder = original
+        self._original_homes.clear()
+        _close_logs(self.root)
+        for key, value in self._previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self._temporary.cleanup()
+        atexit.unregister(self.close)
