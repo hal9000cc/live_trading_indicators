@@ -1,0 +1,422 @@
+{
+  "task_id": "TASK-001",
+  "artifact": "versioned reviewed current-processing partial corpus; not full AC-04 or task READY",
+  "manifest_sha256": "102b730eead2615105f43e806074e6596fd7e12aa761411399e7583974c1b092",
+  "preparation_report_sha256": "a034c7f3c9dfb1c1bcbe01037cef2bf04429b5df16e0d6bd0c01ecca2caddd5d",
+  "source_artifact": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/final-partial-corpus",
+  "source_inventory_commit": "8b0287ec427898abead5a15e6c5042e019ab3b75",
+  "historical_AST_commit": "ed7787ae4bc363f540a062a71ec397b42bb95ee1",
+  "historical_used_cases": [
+    {
+      "legacy_filename": "get_adl-um_stmxusdt-5m-2022-07-01-2022-07-0514.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-01",
+        "2022-07-05"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ADL.py::test_adl1@11"
+      ]
+    },
+    {
+      "legacy_filename": "get_adl-um_stmxusdt-5m-2022-07-01-2022-07-052.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-01",
+        "2022-07-05"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ADL.py::test_adl1@11"
+      ]
+    },
+    {
+      "legacy_filename": "get_adx-um_stmxusdt-5m-2022-07-01-2022-07-0514.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-01",
+        "2022-07-05"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ADX.py::test_adx@11"
+      ]
+    },
+    {
+      "legacy_filename": "get_adx-um_stmxusdt-5m-2022-07-01-2022-07-052.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-01",
+        "2022-07-05"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ADX.py::test_adx@11"
+      ]
+    },
+    {
+      "legacy_filename": "get_aroon-um_stmxusdt-5m-2022-07-01-2022-07-102.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-01",
+        "2022-07-10"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_Aroon.py::test_aroon@12"
+      ]
+    },
+    {
+      "legacy_filename": "get_aroon-um_stmxusdt-5m-2022-07-02-2022-07-107.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-02",
+        "2022-07-10"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_Aroon.py::test_aroon@12"
+      ]
+    },
+    {
+      "legacy_filename": "get_aroon-um_stmxusdt-5m-2022-07-03-2022-07-1014.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-03",
+        "2022-07-10"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_Aroon.py::test_aroon@12"
+      ]
+    },
+    {
+      "legacy_filename": "get_vwap-um_stmxusdt-1h-2022-07-10-2022-07-15.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-10",
+        "2022-07-15"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_vwap.py::test_vwap2@28",
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_vwap.py::test_vwap2@28"
+      ]
+    },
+    {
+      "legacy_filename": "get_vwap-um_stmxusdt-5m-2022-07-01-2022-07-05.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "5m",
+        "2022-07-01",
+        "2022-07-05"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_vwap.py::test_vwap1@11",
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_vwap.py::test_vwap1@11"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-01",
+        "2022-07-01"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-02",
+        "2022-07-03"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-02",
+        "2022-07-07"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-03",
+        "2022-07-08"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-04",
+        "2022-07-07"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-05",
+        "2022-07-07"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-06",
+        "2022-07-07"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-um_stmxusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat",
+      "request": [
+        "binance",
+        "um/stmxusdt",
+        "1h",
+        "2022-07-07",
+        "2022-07-07"
+      ],
+      "source_refs": [
+        "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag@17"
+      ]
+    }
+  ],
+  "processing_lti_commit": "87560a164a3e1e9fbd1afdab4728e000cab70878",
+  "coder_commit": "b3fade711d94755a1742e55447741959abb5411d",
+  "unknown": {
+    "original_generator_version": null,
+    "actual_original_executed_commit": null,
+    "actual_original_executed_config": null,
+    "historical_input_identity": null
+  },
+  "prices": "reconstructed; static association does not establish original generator inputs",
+  "source_cache_boundary": "Normalized source-day SQLite after SourceData fix_errors/check_day_data/save_to_cache_verified, before Indicators check_bar_data/restore_bar_data; neither raw HTTP bytes nor final restored NPZ.",
+  "transport_preparation_only": {
+    "process_local_page_caps": [
+      100,
+      50
+    ],
+    "scope": "Explicit earlier preparation on official Binance endpoints; no parser, restoration, config or committed src edits; not used by offline validation/tests. CCXT transport unchanged."
+  },
+  "legacy_report_unchanged": true,
+  "report_format": "Existing fixture preparation-report form, not corpus schema; schema-v1 manifest and NPZ copied byte-for-byte. verified_pair_family_count/families and represented_pair_family_count/families count represented families (as in the legacy fixture); complete_pair_family_count/families count fully paired families.",
+  "comparison_scope": "All 362 archived expected files independently decoded and compared in this versioning run; finite float64 elements and NaN positions include nullable arrays; nullable and category counts additionally describe their values. All non-NaN float64 bits checked including signed zero. No expected calculated.",
+  "source_documents": [
+    {
+      "ref": "87560a164a3e1e9fbd1afdab4728e000cab70878:src/live_trading_indicators/datasources/__init__.py",
+      "sha256": "fb7c6d29586510f5bd99a751f398718bf687745723cee2caed80b04bbb49ef65"
+    },
+    {
+      "ref": "87560a164a3e1e9fbd1afdab4728e000cab70878:src/live_trading_indicators/indicators_set/__init__.py",
+      "sha256": "9318396400d4aca37bf69d84a1b9e5debfa91e630512debdf52a7723b73f4419"
+    },
+    {
+      "ref": "b3fade711d94755a1742e55447741959abb5411d:docs/testing/reference-inventory.md",
+      "sha256": "cb61237cd675a5b872b296bfaea6dd79ae8b3c16c754cece970a8b8e1922f42f"
+    },
+    {
+      "ref": "b3fade711d94755a1742e55447741959abb5411d:tools/testdata/prepare.py",
+      "sha256": "e5ff786ea5437715161b17ca97b23edfdc6ff92e5a3e307f449a81f20f449cb5"
+    },
+    {
+      "ref": "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ADL.py",
+      "sha256": "ea70c356a5dc305b105816c8a45199197141cad1d22b8d59721dbf4dac7b8fbe"
+    },
+    {
+      "ref": "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ADX.py",
+      "sha256": "d60c72049720197d3a5814cf1879badeffa00acf487fc6c27cbcb387a06d71b0"
+    },
+    {
+      "ref": "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_Aroon.py",
+      "sha256": "cde79d5d218120ba576562fecad84e5a7cb35d21bdb16c6cf969c0ecd9a3d86d"
+    },
+    {
+      "ref": "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py",
+      "sha256": "9a2e36b20e90dfd9db07555accf784ff94de4cf6767e3737c1f52b0dbf65947e"
+    },
+    {
+      "ref": "ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_vwap.py",
+      "sha256": "8bc966607f9cefecc6b1b680e6ecf13a5ff76e56397f13bd59497bc61d4c7c4a"
+    }
+  ],
+  "external_evidence": [
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/final-partial-corpus/manifest.json",
+      "sha256": "102b730eead2615105f43e806074e6596fd7e12aa761411399e7583974c1b092"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/final-import-report.json",
+      "sha256": "fdee18625db03120dce8e8b0ba474ee1c8e858ffd1a91ac0c1ffbbb8a15b94bb"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/final-family-coverage.json",
+      "sha256": "cb57fe90336431ac7a0922b3e387f3c7393b8dd6402053ed24f58726f442d4c9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/final-expected-identity.json",
+      "sha256": "45a8c2bdc24195aa3759fd006073e25497e8e718e06b01cf92d623122ce231af"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/final-input-identity.json",
+      "sha256": "e7fafb22b516d876e271662e226a40615d66f6a324f5016d8e6199818c1e5756"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/inventory.json",
+      "sha256": "5f3f6398abc48593419fa2925d04f44adc5ca8b3d2d6a26686cefbe74a6ba127"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/historical-inventory.json",
+      "sha256": "69408e28734ce959710d6122ceb56c42ce5c264df36c76c3d601d840dd6fdcfe"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/historical-inventory-provenance.json",
+      "sha256": "6d31f8a9afff68679905b85a817b55681cb25c0d1c0d045a332f2ce4cbba51ab"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/raw-cache-provenance.json",
+      "sha256": "9dcd2eaa37f3d9c086d6aac841f9d75c730670f816dfff47fe33f058bac9d9e5"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/network-preparation.json",
+      "sha256": "813684cf1b853acd4469bb4ec31228d1e63ee99e6eb95adb4a346e9d0ea397f4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/expanded-network-preparation.json",
+      "sha256": "12cd2f2c485ad9ca2ed52a2a3578b6e07b2099624f6558bb9c5e3ab15545cabe"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/historical-network-preparation.json",
+      "sha256": "a560af1c9986b787212538b3a9be6fc6c19104b7ff3fb76bec652ee7e75bf1bb"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/retry50-preparation.json",
+      "sha256": "a5bd27857c4cc6f57d6afe3ede6a64b89e018b63bc288a1fbed54dedae610dff"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/network-audit.log",
+      "sha256": "89e5a80cd9e714446a7c23656205d5c15e8c99137395a21cd2a8def7b4dc425a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/transport-probe.json",
+      "sha256": "cef98031977421c407cb4de65b58a420fbdfd5d34a58ececf63304bdf179e2e6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/report.md",
+      "sha256": "0f54ddebd71424b7848e7643eebce519ae8f84fb7a7c0f966412c53329957e88"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/originals-before.json",
+      "sha256": "1aba86a3c1eb40635c5994b7e268ec1e9f54129efc8e2b9d7a988bd9b1bc7488"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/originals-after.json",
+      "sha256": "1aba86a3c1eb40635c5994b7e268ec1e9f54129efc8e2b9d7a988bd9b1bc7488"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-review-20261116/report.md",
+      "sha256": "3988348ed0e9d64b72f60a7ba21d8471b3ae054a215fcb4d994909bea02df22e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-review-20261116/independent-corpus.json",
+      "sha256": "d1a7cac90cd929ee56938c22297de978ace625e23712cbb8e56064da353722b4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-review-20261116/historical-provenance.json",
+      "sha256": "8d1eeb43976f21c6573fde51701b8c58b00ba5b0ea7eb4a2476d2102144ab77f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-review-20261116/full359-replay.json",
+      "sha256": "c5f0adaed028967944661a6ce3448d18e4a6e790b5b92a808d8a849a034d6c44"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-review-20261116/original107-replay.json",
+      "sha256": "d4cddb2cb89d77e6bf292ed9c2d785eb78cd193dadae285b8033814e9a966581"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-review-20261116/immutability.json",
+      "sha256": "a43351d9a32db777eda7468f6954a327c3fe778df2ae88735a5df8a2533f0b89"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/remaining-base-refresh-applied-20261116/static-mapping-decision.json",
+      "sha256": "2c2ebf8164b1b098621c91fc8bc5703f6179767fbca568a4d9629a3b9edd0955"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-tester-20261116/historical-audit.json",
+      "sha256": "d06cdf2e886cd64bb8e8d13ae3ff3d7d0df7d59ab1486ee9a89687c20d9e4e9c"
+    }
+  ],
+  "local_run_evidence": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-current-partial-20261116",
+  "unresolved": [
+    {
+      "legacy_filename": "get_ichimoku-um_btcusdt-1d-2024-10-24-2025-01-319,26,52,25,27.test_dat",
+      "reason": "No exact static test key"
+    },
+    {
+      "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+      "reason": [
+        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/exchangeInfo"
+      ]
+    },
+    {
+      "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+      "reason": [
+        "No acquired OHLCV binding"
+      ]
+    }
+  ],
+  "limitations": [
+    "3 unresolved; 25 represented, 23 complete families; data-readiness not approved.",
+    "No new network, original generator or .NET execution; archive original files not imported into Git.",
+    "Review/replay cited here belong to earlier reviewer; this run copies and checks artifacts offline, not replay or acceptance."
+  ]
+}

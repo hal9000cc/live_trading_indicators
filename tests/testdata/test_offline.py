@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 from tools.testdata.schema import validate_corpus
 from .helpers import digest
@@ -75,28 +76,30 @@ def test_collection_is_offline_before_root_conftest(tmp_path):
     assert 'Error in sitecustomize' not in result.stderr
 
 
-def test_versioned_corpus_validates_offline_and_is_not_mutated():
-    before = {str(p.relative_to(REFERENCE)): (digest(p), p.stat().st_mtime_ns)
-              for p in REFERENCE.rglob('*') if p.is_file()}
-    report = json.loads((REFERENCE / 'preparation-report.json').read_text())
-    result = validate_corpus(REFERENCE / 'manifest.json')
+@pytest.mark.parametrize('reference', [REFERENCE, REFERENCE / 'current-processing'],
+                         ids=['legacy', 'current-processing'])
+def test_versioned_corpus_validates_offline_and_is_not_mutated(reference):
+    before = {str(p.relative_to(reference)): (digest(p), p.stat().st_mtime_ns)
+              for p in reference.rglob('*') if p.is_file()}
+    report = json.loads((reference / 'preparation-report.json').read_text())
+    result = validate_corpus(reference / 'manifest.json')
     assert result == {'datasets': report['verified_input_datasets'], 'cases': report['verified_complete_pairs']}
     assert report['verified_expected'] == report['archive_expected'] == 362
     assert report['archive_files'] == report['archive_expected'] + report['archive_zip']
     assert report['complete'] is False and report['blocking_incomplete_pairs'] is True
     assert result['cases'] + report['unresolved_count'] == report['archive_expected']
     assert len(report['unresolved']) == report['unresolved_count']
-    manifest = json.loads((REFERENCE / 'manifest.json').read_text())
+    manifest = json.loads((reference / 'manifest.json').read_text())
     covered = {c['legacy_filename'] for c in manifest['cases']}
     unresolved = {u['legacy_filename'] for u in report['unresolved']}
     expected_names = {e['legacy_filename'] for e in report['expected_files']}
     assert not covered & unresolved and covered | unresolved == expected_names
     assert len(expected_names) == 362
     assert len({name.split('-')[0] for name in expected_names}) == report['families'] == 25
-    assert {str(p.relative_to(REFERENCE)) for p in REFERENCE.rglob('*.npz') if p.parent.name == 'expected'} == {
+    assert {str(p.relative_to(reference)) for p in (reference / 'expected').rglob('*.npz') if p.parent.name == 'expected'} == {
         e['expected_path'] for e in report['expected_files']}
     for entry in report['expected_files']:
-        path = REFERENCE / entry['expected_path']
+        path = reference / entry['expected_path']
         assert digest(path) == entry['expected_sha256']
         with np.load(path, allow_pickle=False) as saved:
             assert set(saved.files) == {o['name'] for o in entry['outputs']}
@@ -107,5 +110,5 @@ def test_versioned_corpus_validates_offline_and_is_not_mutated():
                     assert np.all(np.isnan(data) | (data == 0) | (data == 1))
                 elif output['kind'] == 'category':
                     assert np.all(np.isin(data, [-1, 0, 1]))
-    assert before == {str(p.relative_to(REFERENCE)): (digest(p), p.stat().st_mtime_ns)
-                      for p in REFERENCE.rglob('*') if p.is_file()}
+    assert before == {str(p.relative_to(reference)): (digest(p), p.stat().st_mtime_ns)
+                      for p in reference.rglob('*') if p.is_file()}
