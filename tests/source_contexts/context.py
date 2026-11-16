@@ -38,7 +38,9 @@ _GUARD = r'''
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
+import threading
 import time
 
 _forbidden = str(Path.home() / '.lti')
@@ -78,7 +80,17 @@ def _denied(*args, **kwargs):
 
 socket.socket.send = _denied
 socket.socket.sendall = _denied
-time.sleep = _denied
+_process_wait_code = subprocess.Popen._wait.__code__
+_poll_wait = threading.Event().wait
+
+def _guarded_sleep(delay):
+    # POSIX Popen.wait(timeout) polls with sleep; retain its real deadline/exit semantics
+    # using an Event wait, without permitting application sleep or calling time.sleep.
+    if sys._getframe(1).f_code is _process_wait_code:
+        return _poll_wait(delay)
+    return _denied()
+
+time.sleep = _guarded_sleep
 '''
 
 

@@ -75,6 +75,10 @@ Portable guard работает до pytest/LTI imports: запрещает по
 установки. Такой же sitecustomize наследуется обычными Python-подпроцессами тестов.
 Это защита уровня Python, а не OS sandbox или доказательство блокировки произвольного
 нативного/внешнего кода. Ранняя import/collection ошибка завершает gate с HARDFAIL.
+Служебный poll в `subprocess.Popen._wait(timeout)` использует ожидание threading Event
+вместо `time.sleep`: исключение привязано к точному stdlib code object вызывающего метода.
+Это сохраняет настоящий timeout/exit subprocess, не разрешая прикладной sleep и не
+изменяя оригинальные offline-тесты, которые запускают вложенный pytest с timeout.
 
 До pytest в каждом child записываются реальные пути/хеши source-файлов. После
 `pytest.main()` отдельно сохраняются реально загруженные модули (`pytest_source_files`)
