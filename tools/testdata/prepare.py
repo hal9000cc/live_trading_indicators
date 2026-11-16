@@ -5,7 +5,7 @@ import datetime as dt
 import importlib
 import hashlib
 import urllib.error
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import socket
 import subprocess
 
@@ -13,12 +13,29 @@ import numpy as np
 
 from .inventory import BASE_COMMIT
 from .legacy import encode_outputs, read_legacy, verify_import
-from .schema import (fail, input_fingerprint, read_json, sha256, timeframe_step, validate_corpus,
+from .schema import (fail, input_fingerprint, read_json, sha256, text_field, timeframe_step, validate_corpus,
                      validate_dataset, validate_expected, write_json)
 
 PREPROCESSING = {'restore_empty_bars': True, 'max_empty_bars_fraction': 1,
                  'max_empty_bars_consecutive': -1, 'endpoints_required': False,
                  'with_incomplete_bar': False, 'aggregation': 'current LTI OHLCV requested timeframe'}
+
+
+def _dataset_filename(identifier, case_id):
+    text_field(identifier, case_id, 'dataset id')
+    if (identifier in ('.', '..') or any(char in identifier for char in ('/', '\\', '\0'))
+            or PureWindowsPath(identifier).drive):
+        fail(case_id, 'dataset id must be a basename')
+    return identifier + '.npz'
+
+
+def _output_path(root, relative, case_id):
+    root = Path(root).resolve()
+    path = root / relative
+    if (Path(relative).is_absolute() or PureWindowsPath(relative).drive or '\\' in relative or '\0' in relative
+            or '..' in Path(relative).parts or root not in path.resolve().parents):
+        fail(case_id, 'output path escapes output directory')
+    return path
 
 
 def request_key(candidate):
@@ -70,6 +87,7 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
         if unknown:
             fail(','.join(sorted(unknown)), 'unknown --only scenario')
     output.mkdir(parents=True, exist_ok=resume)
+    index_path = _output_path(output, 'index.json', 'acquire')
     matched = [f for f in inventory['files'] if f['status'] == 'matched']
     requests = {}
     for entry in matched:
@@ -78,7 +96,7 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
             requests.setdefault(request_key(candidate), []).append(entry)
     report = {'lti_commit': BASE_COMMIT, 'datasets': [], 'bindings': {}, 'unresolved': []}
     if resume:
-        report = read_json(output / 'index.json')
+        report = read_json(index_path)
         report['unresolved'] = [entry for entry in report['unresolved']
                                 if only is not None and entry['legacy_filename'] not in only]
     report['unresolved'].extend(
@@ -87,7 +105,10 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
         and (only is None or entry['filename'] in only))
     failures, seen = {}, {}
     for dataset in report['datasets']:
-        arrays = validate_dataset(dataset, output, 'resume:' + dataset['id'])
+        context = 'resume:' + str(dataset['id'])
+        filename = _dataset_filename(dataset['id'], context)
+        _output_path(output, filename, context)
+        arrays = validate_dataset(dataset, output, context)
         seen[input_fingerprint(arrays, dataset['time_unit'])] = dataset['id']
     with isolated_lti(cache, source_root) as (lti, config):
         for key, entries in sorted(requests.items()):
@@ -106,7 +127,8 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
                                for name in ('open', 'high', 'low', 'close', 'volume')})
                 fingerprint = input_fingerprint(arrays, unit)
                 identifier = seen.get(fingerprint, 'ohlcv-' + fingerprint)
-                path = output / (identifier + '.npz')
+                filename = _dataset_filename(identifier, entries[0]['filename'])
+                path = _output_path(output, filename, entries[0]['filename'])
                 if fingerprint not in seen:
                     np.savez_compressed(path, **arrays)
                 dataset = {'id': identifier, 'path': path.name, 'sha256': sha256(path), 'rows': len(result.time),
@@ -138,8 +160,8 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
                     failures[endpoint] = reason
                 report['unresolved'].extend({'legacy_filename': e['filename'], 'request': list(key), 'reason': reason}
                                             for e in entries)
-            write_json(output / 'index.json', report)
-    write_json(output / 'index.json', report)
+            write_json(_output_path(output, 'index.json', 'acquire'), report)
+    write_json(_output_path(output, 'index.json', 'acquire'), report)
     return report
 
 
@@ -150,16 +172,17 @@ def import_corpus(inventory, archive, inputs_index, output, report_path):
     archive, output = Path(archive), Path(output)
     index = read_json(inputs_index)
     input_root = Path(inputs_index).parent
-    output.mkdir(parents=True, exist_ok=False)
-    (output / 'inputs').mkdir()
-    (output / 'expected').mkdir()
     manifest = {'schema_version': 1, 'datasets': [], 'cases': []}
     report = {'imported': [], 'unresolved': [], 'verified_archives': [], 'originals_unchanged': False}
     datasets = {}
     for dataset in index['datasets']:
+        _dataset_filename(dataset['id'], 'import dataset:' + str(dataset['id']))
         if dataset['id'] in datasets:
             fail('import', 'duplicate acquired dataset id')
         datasets[dataset['id']] = dataset
+    output.mkdir(parents=True, exist_ok=False)
+    _output_path(output, 'inputs', 'import').mkdir()
+    _output_path(output, 'expected', 'import').mkdir()
     used, content = {}, {}
     for entry in inventory['files']:
         name = entry['filename']
@@ -176,7 +199,7 @@ def import_corpus(inventory, archive, inputs_index, output, report_path):
         arrays, outputs = encode_outputs(values, name)
         case_id = 'legacy-' + entry['sha256'][:16] + '-' + hashlib.sha256(name.encode()).hexdigest()[:12]
         expected_path = 'expected/' + case_id + '.npz'
-        np.savez_compressed(output / expected_path, **arrays)
+        np.savez_compressed(_output_path(output, expected_path, case_id), **arrays)
         with np.load(output / expected_path, allow_pickle=False) as saved:
             verify_import(values, {k: saved[k] for k in saved.files}, name)
         report['verified_archives'].append({'legacy_filename': name, 'sha256': entry['sha256'],
@@ -205,8 +228,8 @@ def import_corpus(inventory, archive, inputs_index, output, report_path):
         else:
             content[fingerprint] = identifier
         if identifier not in used:
-            destination = 'inputs/' + identifier + '.npz'
-            (output / destination).write_bytes((input_root / dataset['path']).read_bytes())
+            destination = 'inputs/' + _dataset_filename(identifier, case_id)
+            _output_path(output, destination, case_id).write_bytes((input_root / dataset['path']).read_bytes())
             dataset['id'], dataset['path'] = identifier, destination
             used[identifier] = dataset
             manifest['datasets'].append(dataset)
@@ -222,7 +245,7 @@ def import_corpus(inventory, archive, inputs_index, output, report_path):
         if sha256(archive / entry['filename']) != entry['sha256']:
             fail(entry['filename'], 'archive modified during import')
     report['originals_unchanged'] = True
-    write_json(output / 'manifest.json', manifest)
+    write_json(_output_path(output, 'manifest.json', 'import'), manifest)
     report['validation'] = validate_corpus(output / 'manifest.json') if manifest['cases'] else 'no complete pairs'
     write_json(report_path, report)
     return report
