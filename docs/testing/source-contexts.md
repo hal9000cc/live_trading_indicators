@@ -76,10 +76,23 @@ Portable guard работает до pytest/LTI imports: запрещает по
 Это защита уровня Python, а не OS sandbox или доказательство блокировки произвольного
 нативного/внешнего кода. Ранняя import/collection ошибка завершает gate с HARDFAIL.
 
-До pytest в каждом child записываются реальные пути/хеши source-файлов; после
-`pytest.main()` аудит берёт уже загруженные LTI/config/prepare из `sys.modules`
-того же интерпретатора. Отсутствующий импорт не исправляется позднейшим import.
-ROOT, `__file__`, config/module identity и production pin не переписываются.
+До pytest в каждом child записываются реальные пути/хеши source-файлов. После
+`pytest.main()` отдельно сохраняются реально загруженные модули (`pytest_source_files`)
+и попытки их разрешения (`pytest_import_attempts`). Наблюдатель `sys.meta_path` только
+записывает имена: он не поставляет модули, spec или loader. Execution требует уже
+загруженные LTI/config/prepare и никогда не исправляет отсутствующий импорт.
+
+Collection не исполняет тела тестов: lazy-import `prepare` может законно отсутствовать.
+Только после успешного pytest collection, проверки реальных LTI/config и принятого
+раннего root bootstrap разрешён отдельный настоящий import ещё не запрошенного
+`prepare`, в том же child под portable guard. Его имя записывается в `audit_imports`;
+это доказательство import/source identity, а не исполнения тестов. Предшествующая
+неудачная попытка импорта либо удаление модуля не разрешают повторный import.
+Ошибка pytest прекращает child до любого такого probe, ошибка самого import также
+даёт HARDFAIL. Валидатор требует полные source identities до/после и проверяет строго
+это единственное collection-исключение. ROOT, `__file__`, config/module identity и
+production pin не переписываются. Исполнение доказывают отдельные execution XML и
+полные inventories H140/R, а не collection import.
 
 Git HEAD/tree, raw bytes/modes, raw index, index entries и все файлы checkout,
 включая ignored/untracked, фиксируются до/после. Parent checkout также проверяется.
@@ -99,7 +112,8 @@ Identity связывает свежие run_id/start/finish/report_dir, вер�
 `payload`, `relation`, полный `collection`, фактические `results`, `exit_code`,
 `before`/`after`, `audit.collection`/`audit.execution`, `commands` и `artifacts`.
 Source descriptor — `{path, sha256}`. Каждый child audit содержит run_id, phase,
-root/head/src_tree, source_before/source_files, code_sha256, exit_code, python_version,
+root/head/src_tree, source_before/source_files, pytest_source_files,
+pytest_import_attempts/audit_imports, code_sha256, exit_code, python_version,
 pythonpath, guard policy и пути/хеш root bootstrap. Artifact содержит `{path, sha256,
 content}`; сохранены collection/execution logs, оба child audits и настоящий XML.
 

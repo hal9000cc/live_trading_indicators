@@ -6,6 +6,7 @@ Importing this module uses only the standard library and never imports LTI.
 import contextlib
 import datetime as dt
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -26,6 +27,8 @@ _FOREIGN = '2caa056e8ef3f6f29504c6ee40a6bd66f18d908e'
 _CONTRACT = 'b3f2a0b4ef75bb2c56f316e5ba2d29f4c0c17aecb6f5f2c8ba99ee3b99f2c4e8'
 _SOURCE = {'lti': 'src/live_trading_indicators/__init__.py',
            'config': 'src/live_trading_indicators/config.py', 'prepare': 'tools/testdata/prepare.py'}
+_MODULES = {'lti': 'live_trading_indicators', 'config': 'live_trading_indicators.config',
+            'prepare': 'tools.testdata.prepare'}
 _PAYLOAD = ('current_cases.py', 'conftest.py', '__init__.py')
 _GUARD_POLICY = dict.fromkeys(('network', 'user_cache', 'sleep', 'dotnet', 'bytecode',
                               'plugin_autoload_disabled', 'home_unchanged'), True)
@@ -350,6 +353,18 @@ def _validate_report(report, producer_nodes, runtime_nodes, identity):
                                 ('python_version', identity['python_version']), ('exit_code', 0),
                                 ('code_sha256', identity['code']['files']['tests/source_contexts/context.py'])):
                 _require(audit[name] == value, f'{label}/{phase}: wrong audit {name}')
+            loaded = audit['pytest_source_files']
+            _require(type(loaded) is dict and set(loaded) == set(_SOURCE), 'missing pytest import state')
+            missing = [name for name in _SOURCE if loaded[name] is None]
+            _require(not missing or (phase == 'collection' and missing == ['prepare']),
+                     'missing required pytest import')
+            _require(all(loaded[name] == ctx['source_files'][name] for name in _SOURCE if name not in missing),
+                     'foreign module retained by pytest')
+            _require(audit['audit_imports'] == missing, 'incorrect collection-only audit imports')
+            attempts = audit['pytest_import_attempts']
+            _require(type(attempts) is list and all(name in _SOURCE for name in attempts),
+                     'invalid pytest import attempts')
+            _require(not set(missing).intersection(attempts), 'failed/removed pytest import cannot be repaired')
             _require(audit['root_conftest'] == {
                 'path': str(Path(ctx['root']) / 'tests/conftest.py'),
                 'sha256': inv['files']['tests/conftest.py']['sha256'],
@@ -385,6 +400,31 @@ def _parse_collection(content):
     return nodes
 
 
+def _loaded_source_files():
+    files = {}
+    for name, module_name in _MODULES.items():
+        module = sys.modules.get(module_name)
+        if module is None:
+            files[name] = None
+        else:
+            path = Path(module.__file__).resolve()
+            files[name] = {'path': str(path), 'sha256': _digest(path)}
+    return files
+
+
+class _ImportAttempts:
+    """Observe real import resolution without supplying a module or a loader."""
+
+    def __init__(self):
+        self.names = []
+
+    def find_spec(self, fullname, path=None, target=None):
+        for name, module_name in _MODULES.items():
+            if fullname == module_name:
+                self.names.append(name)
+        return None
+
+
 def _child(spec_path):
     spec = _load(spec_path)
     root = Path(spec['root'])
@@ -402,17 +442,23 @@ def _child(spec_path):
     source_before = _source_files(root)
     _require(os.environ.get('PYTHONPATH', '').split(os.pathsep) == roots, 'wrong child environment roots')
     import pytest
+    attempts = _ImportAttempts()
+    sys.meta_path.insert(0, attempts)
     stdout = io.StringIO()
-    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout):
-        exit_code = int(pytest.main(spec['pytest_argv']))
+    try:
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout):
+            exit_code = int(pytest.main(spec['pytest_argv']))
+    finally:
+        sys.meta_path.remove(attempts)
     print(stdout.getvalue(), end='')
-    files = {}
-    for name, module_name in (('lti', 'live_trading_indicators'), ('config', 'live_trading_indicators.config'),
-                              ('prepare', 'tools.testdata.prepare')):
-        module = sys.modules.get(module_name)
-        _require(module is not None, f'{module_name} missing after pytest; import failure is not repaired')
-        path = Path(module.__file__).resolve()
-        files[name] = {'path': str(path), 'sha256': _digest(path)}
+    _require(exit_code == 0, f'pytest {spec["phase"]} failed with exit {exit_code}; no audit import attempted')
+    loaded = _loaded_source_files()
+    missing = [name for name in _SOURCE if loaded[name] is None]
+    _require(not missing or (spec['phase'] == 'collection' and missing == ['prepare']),
+             'required module missing after pytest; execution imports are not repaired')
+    _require(not set(missing).intersection(attempts.names), 'failed/removed pytest import is not repaired')
+    _require(all(loaded[name] == source_before[name] for name in _SOURCE if name not in missing),
+             'foreign source module retained by pytest')
     conftests = [module for module in tuple(sys.modules.values())
                  if getattr(module, '__file__', None) == str(root / 'tests/conftest.py')]
     _require(len(conftests) == 1, 'missing actual root conftest')
@@ -422,10 +468,17 @@ def _child(spec_path):
     bootstrap = _conftest_files(root)
     bootstrap['network_module'] = str(Path(sys.modules['support.network'].__file__).resolve())
     bootstrap['environment_module'] = str(Path(sys.modules['support.environment'].__file__).resolve())
+    # Collection need not execute lazy test imports. Probe only an unattempted prepare import,
+    # after successful collection and the real early root bootstrap, under the portable guard.
+    for name in missing:
+        importlib.import_module(_MODULES[name])
+    files = _loaded_source_files()
+    _require(files == source_before == _source_files(root), 'source identity changed during child phase')
     _require(os.environ.get('HOME') == spec['home'], 'HOME changed')
     audit = {'run_id': spec['run_id'], 'phase': spec['phase'], 'root': str(root),
              'head': _git_text(root, 'rev-parse', 'HEAD'), 'src_tree': _git_text(root, 'rev-parse', 'HEAD:src'),
              'source_files': files, 'source_before': source_before, 'code_sha256': _digest(__file__),
+             'pytest_source_files': loaded, 'pytest_import_attempts': attempts.names, 'audit_imports': missing,
              'exit_code': exit_code,
              'python_version': sys.version, 'pythonpath': roots, 'guard': _GUARD_POLICY,
              'root_conftest': bootstrap}
