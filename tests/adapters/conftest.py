@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 
 from adapters.transport import install_history
 
@@ -10,9 +11,11 @@ def history(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_wall_clock_sleep(monkeypatch):
-    import time
+    from live_trading_indicators.datasources import binance, ccxt
 
     def forbidden(seconds):
         raise AssertionError(f'real sleep is forbidden in adapter tests: {seconds}')
 
-    monkeypatch.setattr(time, 'sleep', forbidden)
+    # Guard LTI's waits without replacing subprocess's internal process waits.
+    monkeypatch.setattr(binance, 'time_module', SimpleNamespace(sleep=forbidden))
+    monkeypatch.setattr(ccxt, 'time', SimpleNamespace(sleep=forbidden))

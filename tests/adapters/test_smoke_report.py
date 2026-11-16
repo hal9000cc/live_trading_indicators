@@ -29,10 +29,13 @@ def pytest_sessionstart(session):
 @pytest.fixture(autouse=True)
 def synthetic_transport(monkeypatch):
     from adapters.transport import install_history
+    from types import SimpleNamespace
+    from live_trading_indicators.datasources import binance, ccxt as adapter
     history = install_history(monkeypatch)
     def no_sleep(*args):
         raise AssertionError('real sleep is forbidden')
-    monkeypatch.setattr('time.sleep', no_sleep)
+    monkeypatch.setattr(binance, 'time_module', SimpleNamespace(sleep=no_sleep))
+    monkeypatch.setattr(adapter, 'time', SimpleNamespace(sleep=no_sleep))
     if FAIL:
         import ccxt
         def fail(*args, **kwargs):

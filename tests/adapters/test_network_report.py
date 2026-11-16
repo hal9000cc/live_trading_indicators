@@ -213,6 +213,7 @@ with patch('builtins.open', forbidden), patch.object(pathlib.Path, 'open', forbi
     import tools.testing.check_network_report
 '''
     result = subprocess.run([sys.executable, '-c', code], env=os.environ.copy(),
+                            cwd=Path(__file__).resolve().parents[2],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == ''

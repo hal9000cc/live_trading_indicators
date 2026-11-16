@@ -125,7 +125,7 @@ def test_binance_retryable_http_recovers_without_sleep(monkeypatch, status):
     error = urllib.error.HTTPError('https://example.invalid', status, 'fixture', {}, None)
     calls = http_queue(monkeypatch, [error, wire_rows([0, 1])])
     waits = []
-    monkeypatch.setattr('time.sleep', waits.append)
+    monkeypatch.setattr('live_trading_indicators.datasources.binance.time_module.sleep', waits.append)
     actual = BinanceSource(CONFIG, 'binance', None).bars_online_request(
         'ethusdt', Timeframe.t1h, START, START + 2 * HOUR - 1)
     assert_normalized(actual, [0, 1])
@@ -140,7 +140,7 @@ def test_binance_retryable_http_recovers_without_sleep(monkeypatch, status):
 def test_binance_retries_are_finite(monkeypatch, error):
     calls = http_queue(monkeypatch, [error] * 3)
     waits = []
-    monkeypatch.setattr('time.sleep', waits.append)
+    monkeypatch.setattr('live_trading_indicators.datasources.binance.time_module.sleep', waits.append)
     with pytest.raises(type(error)) as caught:
         BinanceSource(CONFIG, 'binance', None).bars_online_request(
             'ethusdt', Timeframe.t1h, START, START + HOUR)
@@ -246,7 +246,7 @@ def test_ccxt_partial_page_then_empty_terminates(monkeypatch):
 def test_ccxt_retryable_errors_recover(monkeypatch, error_type):
     calls = ccxt_queue(monkeypatch, 'bybit', [error_type('fixture'), wire_rows([0, 1])])
     waits = []
-    monkeypatch.setattr('time.sleep', waits.append)
+    monkeypatch.setattr('live_trading_indicators.datasources.ccxt.time.sleep', waits.append)
     result = CCXTSource(CONFIG, 'ccxt.bybit', None).bars_online_request(
         'ETH/USDT', Timeframe.t1h, START, START + 2 * HOUR - 1)
     assert_normalized(result, [0, 1])
@@ -260,7 +260,7 @@ def test_ccxt_retries_are_finite(monkeypatch, error_type):
     error = error_type('fixture')
     calls = ccxt_queue(monkeypatch, 'bybit', [error] * 3)
     waits = []
-    monkeypatch.setattr('time.sleep', waits.append)
+    monkeypatch.setattr('live_trading_indicators.datasources.ccxt.time.sleep', waits.append)
     with pytest.raises(error_type) as caught:
         CCXTSource(CONFIG, 'ccxt.bybit', None).bars_online_request(
             'ETH/USDT', Timeframe.t1h, START, START + HOUR)
