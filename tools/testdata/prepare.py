@@ -4,6 +4,7 @@ import contextlib
 import datetime as dt
 import importlib
 import hashlib
+import json
 import urllib.error
 from pathlib import Path, PureWindowsPath
 import socket
@@ -71,7 +72,9 @@ def isolated_lti(cache, source_root):
     try:
         yield lti, {'cache_folder': str(cache / 'timeframe_data'), 'sources_folder': str(cache / 'sources'),
                     'log_folder': str(cache / 'logs'), 'quotation_database': str(cache / 'quotation.db'),
-                    'print_log': False, 'request_timeout': 15, 'request_trys': 1, 'request_retry_delay': 0}
+                    'print_log': False, 'request_timeout': 15, 'request_trys': 1, 'request_retry_delay': 0,
+                    **{key: value for key, value in PREPROCESSING.items()
+                       if key not in ('with_incomplete_bar', 'aggregation')}}
     finally:
         config.get_home_folder = original
         socket.setdefaulttimeout(timeout)
@@ -103,13 +106,15 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
         {'legacy_filename': entry['filename'], 'reason': entry['reason']}
         for entry in inventory['files'] if entry['status'] == 'unresolved'
         and (only is None or entry['filename'] in only))
-    failures, seen = {}, {}
+    failures, seen, records = {}, {}, {}
     for dataset in report['datasets']:
         context = 'resume:' + str(dataset['id'])
         filename = _dataset_filename(dataset['id'], context)
         _output_path(output, filename, context)
         arrays = validate_dataset(dataset, output, context)
-        seen[input_fingerprint(arrays, dataset['time_unit'])] = dataset['id']
+        fingerprint = input_fingerprint(arrays, dataset['time_unit'])
+        seen[fingerprint] = dataset['path']
+        records[fingerprint, request_key(dataset)] = dataset['id']
     with isolated_lti(cache, source_root) as (lti, config):
         for key, entries in sorted(requests.items()):
             if all(e['filename'] in report['bindings'] for e in entries):
@@ -126,16 +131,21 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
                 arrays.update({name: getattr(result, name).copy()
                                for name in ('open', 'high', 'low', 'close', 'volume')})
                 fingerprint = input_fingerprint(arrays, unit)
-                identifier = seen.get(fingerprint, 'ohlcv-' + fingerprint)
-                filename = _dataset_filename(identifier, entries[0]['filename'])
+                record_key = (fingerprint, key)
+                request_hash = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+                identifier = records.get(record_key, 'ohlcv-' + fingerprint + '-' + request_hash)
+                _dataset_filename(identifier, entries[0]['filename'])
+                filename = seen.get(fingerprint, 'ohlcv-' + fingerprint + '.npz')
                 path = _output_path(output, filename, entries[0]['filename'])
                 if fingerprint not in seen:
                     np.savez_compressed(path, **arrays)
-                dataset = {'id': identifier, 'path': path.name, 'sha256': sha256(path), 'rows': len(result.time),
+                dataset = {'id': identifier, 'path': filename, 'sha256': sha256(path), 'rows': len(result.time),
                            'time_unit': unit, 'source': source, 'symbol': symbol, 'timeframe': timeframe,
                            'requested_range': [begin, end],
                            'actual_range': [str(result.time[0]) + 'Z', str(result.time[-1]) + 'Z'],
-                           'preprocessing': dict(PREPROCESSING), 'lti_commit': BASE_COMMIT,
+                           'preprocessing': {name: indicators.config[name] if name in config else value
+                                             for name, value in PREPROCESSING.items()},
+                           'lti_commit': BASE_COMMIT,
                            'acquired_at_utc': dt.datetime.now(dt.timezone.utc).isoformat(),
                            'provenance': 'reconstructed'}
                 validate_dataset(dataset, output, entries[0]['filename'])
@@ -148,9 +158,10 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
                 for entry in entries:
                     if entry['rows'] != dataset['rows']:
                         fail(entry['filename'], f'OHLCV length {dataset["rows"]} != archive length {entry["rows"]}')
-                if fingerprint not in seen:
+                if record_key not in records:
                     report['datasets'].append(dataset)
-                    seen[fingerprint] = identifier
+                    records[record_key] = identifier
+                seen[fingerprint] = filename
                 for entry in entries:
                     report['bindings'][entry['filename']] = identifier
             except Exception as exc:

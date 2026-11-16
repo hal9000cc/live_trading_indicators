@@ -10,9 +10,9 @@ import urllib.request
 import numpy as np
 import pytest
 
-from tools.testdata.prepare import fetch_inputs
+from tools.testdata.prepare import PREPROCESSING, fetch_inputs, import_corpus
 from tools.testdata.schema import CorpusError, validate_dataset
-from .helpers import BASE
+from .helpers import BASE, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -78,6 +78,70 @@ def test_acquisition_only_selects_exact_requested_filename(import_material, tmp_
     assert set(result['bindings']) == {name}
     assert result['unresolved'] == []
     assert http_boundary
+
+
+def test_content_dedup_retains_each_request_through_import_and_resume(import_material, tmp_path, http_boundary):
+    archive, _, inventory, _, _ = import_material
+    inventory['files'][1]['candidates'][0]['symbol'] = 'BTCUSDT'
+    output, cache = tmp_path / 'fetched', tmp_path / 'cache'
+    acquired = fetch_inputs(inventory, output, cache, ROOT)
+    assert acquired['unresolved'] == []
+    assert len(acquired['datasets']) == 2
+    assert len({item['id'] for item in acquired['datasets']}) == 2
+    assert len({item['path'] for item in acquired['datasets']}) == 1
+    assert len(list(output.glob('*.npz'))) == 1
+    by_id = {item['id']: item for item in acquired['datasets']}
+    for entry in inventory['files']:
+        record = by_id[acquired['bindings'][entry['filename']]]
+        assert record['symbol'] == entry['candidates'][0]['symbol']
+    report = import_corpus(inventory, archive, output / 'index.json',
+                           tmp_path / 'corpus', tmp_path / 'report.json')
+    assert report['unresolved'] == []
+    assert report['validation'] == {'datasets': 1, 'cases': 2}
+    calls = len(http_boundary)
+    resumed = fetch_inputs(inventory, output, cache, ROOT, resume=True)
+    assert resumed['datasets'] == acquired['datasets']
+    assert resumed['bindings'] == acquired['bindings']
+    assert len(http_boundary) == calls
+    # A partially populated index must not duplicate a request's metadata.
+    missing = inventory['files'][1]['filename']
+    del resumed['bindings'][missing]
+    write_json(output / 'index.json', resumed)
+    resumed = fetch_inputs(inventory, output, cache, ROOT, resume=True)
+    assert resumed['datasets'] == acquired['datasets']
+    assert resumed['bindings'] == acquired['bindings']
+    first, second = [entry['filename'] for entry in inventory['files']]
+    resumed['bindings'][first] = resumed['bindings'][second]
+    write_json(output / 'index.json', resumed)
+    with pytest.raises(CorpusError, match='request does not match'):
+        import_corpus(inventory, archive, output / 'index.json',
+                      tmp_path / 'tampered', tmp_path / 'tampered-report.json')
+
+
+def test_preprocessing_matches_effective_settings_with_existing_cache_config(
+        import_material, tmp_path, http_boundary, monkeypatch):
+    _, _, inventory, _, _ = import_material
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    settings = {'restore_empty_bars': False, 'max_empty_bars_fraction': 0.25,
+                'max_empty_bars_consecutive': 3, 'endpoints_required': True}
+    write_json(cache / 'config.json', settings)
+    lti = importlib.import_module('live_trading_indicators')
+    original = lti.Indicators
+    observed = []
+
+    def observe(*args, **kwargs):
+        instance = original(*args, **kwargs)
+        observed.append({name: instance.config[name] for name in settings})
+        return instance
+
+    monkeypatch.setattr(lti, 'Indicators', observe)
+    acquired = fetch_inputs(inventory, tmp_path / 'out', cache, ROOT)
+    assert acquired['unresolved'] == []
+    policy = {name: PREPROCESSING[name] for name in settings}
+    assert observed and all(actual == policy for actual in observed)
+    assert all({name: record['preprocessing'][name] for name in settings} == policy
+               for record in acquired['datasets'])
 
 
 def test_unknown_selection_fails_before_http(import_material, tmp_path, http_boundary):
