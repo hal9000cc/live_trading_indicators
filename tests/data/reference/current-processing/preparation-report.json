@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "task_id": "TASK-001",
-  "complete": false,
-  "blocking_incomplete_pairs": true,
+  "complete": true,
+  "blocking_incomplete_pairs": false,
   "source_commit": "8b0287ec427898abead5a15e6c5042e019ab3b75",
   "coder_commit": "b3fade711d94755a1742e55447741959abb5411d",
   "archive_files": 372,
@@ -11,13 +11,11 @@
   "families": 25,
   "original_test_files": 50,
   "original_test_definitions": 124,
-  "verified_complete_pairs": 360,
-  "verified_input_datasets": 173,
+  "verified_complete_pairs": 362,
+  "verified_input_datasets": 174,
   "verified_expected": 362,
-  "unresolved_count": 2,
-  "unresolved_reason_counts": {
-    "ccxt_request_timeout": 2
-  },
+  "unresolved_count": 0,
+  "unresolved_reason_counts": {},
   "comparison_counts": {
     "finite_float64_bits": 853411,
     "nan_masks": 10017,
@@ -28,7 +26,7 @@
     "category_none": 7096
   },
   "all_primary_files_unchanged": true,
-  "input_verification_limit": "Current-processing reconstructed inputs (87560a164a3e1e9fbd1afdab4728e000cab70878), strict schema and full time grids; legacy inventory pin unchanged. Independent source-day replay and archive bit audit recorded in provenance. Ichimoku uses a new full-day request 2024-10-24..2025-01-31, not recovered original timestamps. Executed generator/config and historical quotation identity remain unknown. 2 unresolved; no task acceptance or readiness inferred.",
+  "input_verification_limit": "Current-processing reconstructed inputs (87560a164a3e1e9fbd1afdab4728e000cab70878): exact 362 paired, zero unresolved; 25 represented/25 complete data families. Strict schema and full time grids; legacy inventory pin unchanged. Previous360 source-day replay plus two literal CCXT saved-authentic-HTTP-body replays exact. Ichimoku uses a new full-day request2024-10-24..2025-01-31, not recovered original timestamps. CCXT uses explicit derived filtered metadata from one authentic206prefix; parser defaults are not exchange fields. Executed generator/config, original timestamps/cache and historical quotation identity remain unknown. Data completeness only; TASK-001 AC-04/review/root final evidence and TASK-003 indicator checks remain unapproved.",
   "expected_files": [
     {
       "legacy_filename": "get_adl-btcusdt-5m-2022-07-01-2022-07-0514.test_dat",
@@ -6415,7 +6413,7 @@
           "kind": "number"
         }
       ],
-      "paired": false,
+      "paired": true,
       "independent_verification": "exact finite bits / NaN masks / categories"
     },
     {
@@ -6451,7 +6449,7 @@
           "kind": "number"
         }
       ],
-      "paired": false,
+      "paired": true,
       "independent_verification": "exact finite bits / NaN masks / categories"
     },
     {
@@ -9623,20 +9621,7 @@
       "independent_verification": "exact finite bits / NaN masks / categories"
     }
   ],
-  "unresolved": [
-    {
-      "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
-      "reason": [
-        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000&endTime=1683590399999"
-      ]
-    },
-    {
-      "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
-      "reason": [
-        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000"
-      ]
-    }
-  ],
+  "unresolved": [],
   "verified_pair_family_count": 25,
   "verified_pair_families": {
     "get_adl": 24,
@@ -9663,10 +9648,10 @@
     "get_vwap": 22,
     "get_vwma": 2,
     "get_williams_r": 5,
-    "get_zig_zag": 88
+    "get_zig_zag": 90
   },
   "processing_commit": "87560a164a3e1e9fbd1afdab4728e000cab70878",
-  "complete_pair_family_count": 24,
+  "complete_pair_family_count": 25,
   "complete_pair_families": {
     "get_adl": 24,
     "get_adx": 22,
@@ -9691,7 +9676,8 @@
     "get_trix": 4,
     "get_vwap": 22,
     "get_vwma": 2,
-    "get_williams_r": 5
+    "get_williams_r": 5,
+    "get_zig_zag": 90
   },
   "represented_pair_family_count": 25,
   "represented_pair_families": {
@@ -9719,7 +9705,7 @@
     "get_vwap": 22,
     "get_vwma": 2,
     "get_williams_r": 5,
-    "get_zig_zag": 88
+    "get_zig_zag": 90
   },
   "family_coverage": {
     "get_adl": {
@@ -9844,8 +9830,8 @@
     },
     "get_zig_zag": {
       "all_archived": 90,
-      "prepared_pairs": 88,
-      "complete": false
+      "prepared_pairs": 90,
+      "complete": true
     }
   },
   "verified_zip_archives": [

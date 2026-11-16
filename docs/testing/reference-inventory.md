@@ -22,25 +22,84 @@ Read-only источник VM: `/home/t3agent/.t3/projects/live_trading_indicato
 фикстур и абсолютных допусков. Версия генератора каждого эталона **неизвестна (`null`)**.
 
 Текущий версионированный [manifest](../../tests/data/reference/current-processing/manifest.json)
-содержит 172 входа и 359 пар: представлены 25 семейств, полностью подготовлены 23.
-Три оставшихся случая перечислены в [отчёте](../../tests/data/reference/current-processing/preparation-report.json);
-они блокируют полноту TASK-001. [Provenance](../../tests/data/reference/current-processing/provenance.json)
-сохраняет исторические source refs и границы реконструкции. Это подготовка данных,
-а не подтверждение совпадения расчётов индикаторов или приёмка задачи.
-Прежний корпус в `tests/data/reference/` остаётся неизменным историческим артефактом
-обработки `8b0287e`; для текущей обработки используется подкаталог `current-processing/`.
-Оба manifest проверяются автономным набором `tests/testdata`.
+содержит **174 входа / 362 пары / 0 unresolved**: **25/25 семейств представлены и
+полностью обеспечены данными**. [Отчёт](../../tests/data/reference/current-processing/preparation-report.json)
+имеет `complete=true`, `blocking_incomplete_pairs=false`: это полнота данных,
+а не готовность TASK-001. [Provenance](../../tests/data/reference/current-processing/provenance.json)
+сохраняет исходные source refs, отдельные literal requests и границы реконструкции.
+AC-04 не объявляется закрытым до независимого review и финального evidence root;
+25 семейств с данными не означают выполненных индикаторных тестов TASK-003.
 
-В базовой legacy инвентаризации 343 файла имеют единственное точное соответствие статически воспроизводимому ключу
+Прежний [legacy manifest](../../tests/data/reference/manifest.json) сохраняет
+**107 inputs / 180 cases** обработки `8b0287e` без изменений; текущая обработка `87560a1`
+находится только в `current-processing/`. Оба manifest проверяются автономными
+`tests/testdata` (140 cases, без skip/xfail). Все 362 current expected сохранены
+побайтово; первичные 362 `.test_dat` и 10 ZIP не изменялись. Совпадение исторических
+котировок, executed generator и исходный effective config остаются неизвестными.
+
+В историческом базовом legacy inventory 343 файла имеют единственное точное соответствие статически воспроизводимому ключу
 теста: символ, timeframe, обе даты, порядок и строковое представление аргументов,
 набор полей и длина полной временной сетки. Это сопоставление, а не доказательство
 идентичности исторических котировок. Для 19 файлов точного ключа нет;
-они остаются `unresolved`. Отсутствие ключа не разрешает удалять архив.
+они остаются `unresolved` именно в этом историческом inventory. Отсутствие ключа не разрешает удалять архив.
 
 Для 17 файлов со `um_stmxusdt` текущий `test_symbols()` уже не задаёт этот символ;
 динамический Ichimoku датирован 2024-10-24…2025-01-31; `get_zig_zag-BTCUSDT-…`
-не совпадает с точным текущим символом `BTC/USDT:USDT`. Ни источник, ни параметры
-этих записей не восстанавливаются эвристикой. Raw suffix сохранён ниже и в JSON evidence.
+не совпадает с точным текущим символом `BTC/USDT:USDT`. Эти historical unmatched записи не разрешались эвристикой; текущие explicit mappings
+и новые запросы описаны ниже. Raw suffix сохранён ниже и в JSON evidence.
+
+## Полный current-processing артефакт и воспроизведение аудита
+
+Source evidence VM:
+[/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/report.md](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/report.md).
+Независимые scripts, hashes и команды текущего versioning:
+[/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/report.md](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/report.md).
+Архитектурное основание существующего контракта и root boundary:
+[design report](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-remaining-reconstruction-design-20261116/report.md),
+[reconstruction boundary](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-integration-20261116/reconstruction-boundary.json).
+
+Ichimoku использует новый явный full-day request `2024-10-24..2025-01-31`,
+100 последовательных UTC daily opens. Это independently audited реконструкция,
+уже сохранённая в предыдущем корпусе 173/360; original request timestamps не восстановлены,
+original generator/config остаются unknown. Исторические STMX source refs и mapping
+сохранены в provenance без замены legacy inventory pin.
+
+Два literal CCXT запроса `BTCUSDT` и `BTC/USDT:USDT` через `ccxt.binanceusdm`,
+`1d`, `2019-09-08..2023-05-08` независимо получили по 1339 строк. Реальные времена
+`acquired_at_utc` из index: `2026-11-16T14:20:51.332191+00:00` и
+`2026-11-16T14:21:48.812816+00:00`. Source producer сохранил 268 complete HTTP200
+price bodies за 128,4 s с process-local cap 10 (по 134 страницы, последняя по 9 строк).
+Это decoded `requests.response.content`, не compressed/wire bytes.
+Независимый offline audit проверяет каждый hash/URL, полную сетку и все OHLCV bytes;
+HTTP-body replay проходит настоящий CCXT parser, LTI и restoration с новым пустым cache.
+Другие 360 bindings повторно проверены через копии normalized source-day SQLite;
+эти SQLite не называются raw HTTP или готовыми input NPZ.
+
+Metadata — один authentic HTTP206 prefix `exchangeInfo`, 8192 bytes,
+SHA-256 `5dd588a5ab73d140820c1289725ecdb185cae638f53cef3208d6e24ed9d00903`,
+полученный ранее, `2026-11-16T13:03:37.275891+00:00`. Это не полный JSON response.
+Полный BTCUSDT object извлечён из `[1166,2405)` без изменения значений; root fields
+того же prefix и этот object сериализованы в явно **DERIVED filtered view**.
+Настоящие `fetch_markets → parse_market → set_markets` CCXT 4.5.92 работают с этим view;
+готовые markets не присваиваются. Parser defaults (`contractSize`, unified fee fields)
+не приписываются бирже; другие рынки/full exchangeInfo не получены. Время metadata
+не выдаётся за acquisition цен. Точные hashes prefix/object/view и proofs связаны в provenance.
+
+Acquisition index сохраняет **175 request records / 362 bindings**. После проверки
+полного равенства time/dtype/shape/array bytes import дедуплицирует два новых CCXT inputs
+в один content dataset: итог **174 datasets / 362 cases**. Manifest представляет
+metadata первого literal; `ccxt_literal_request_provenance` сохраняет оба исходных
+request records, реальные acquisition times и общую content-связь. Manifest и новый NPZ
+скопированы точно из проверенного `final-corpus/`, прежние 173 inputs/360 case metadata
+и все 362 expected не пересобирались.
+
+Для read-only проверки достаточно `python -m tools.testdata validate` для обоих
+tracked manifest и `python -m pytest tests/testdata -q`. Evidence scripts используют
+назначенный venv, свой checkout `src/` и `tools/`, `LTI_EXPLICIT_PREPARATION_NETWORK=0`,
+`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `PYTHONDONTWRITEBYTECODE=1` и producer guard
+против сети/`~/.lti`; HOME не меняется. Повторный replay требует новых output/cache
+во внешнем evidence, исходные acquisition metadata и cited source evidence не перезаписываются.
+Численные индикаторы и expected generator здесь не исполняются.
 
 ## Воспроизводимые команды для тестировщика
 
@@ -197,7 +256,10 @@ Keltner upper/lower/width — после 400; Chandelier и Supertrend — по�
 Остальные срезы — от 0. Stochastic oscillator исходно проверялся только при smooth=1.
 Никакой relative tolerance автоматически не добавляется; история входа не обрезается.
 
-## Новая процедура подготовки на принятой LTI
+## Исторический срез подготовки 172/359 на принятой LTI
+
+Следующий раздел описывает предыдущий partial срез 172/359/3 unresolved,
+не текущее состояние корпуса 174/362/0.
 
 Ресурс VM с воспроизводимыми scripts, точными argv/env, кодами выхода, логами,
 хешами исходников и outputs:
@@ -263,9 +325,10 @@ AST прочитан из `ed7787ae4bc363f540a062a71ec397b42bb95ee1`, с док�
 хеши независимого аудита и каждой association записаны в
 `historical-inventory-provenance.json`. Это request keys, а не доказательство executed
 commit/generator/config или исходной оси. Точные динамические timestamps Ichimoku
-остаются неизвестными; этот ключ не добавляется.
+оставались неизвестными; в этом срезе ключ ещё не добавлялся.
+В текущем корпусе используется новый explicit full-day request, как описано выше.
 
-Итог current-processing подготовки: **172 datasets / 359 cases**, **3 unresolved**,
+Исторический итог current-processing подготовки: **172 datasets / 359 cases**, **3 unresolved**,
 представлены **25/25 семейств**, полностью — **23/25**. Новый корпус:
 `final-partial-corpus/manifest.json` в указанном evidence-каталоге; tracked corpus не заменён.
 
@@ -278,7 +341,7 @@ mapping восстановлены 17 STMX bindings / 13 request keys. Стар�
 на CCXT не действует и CCXT transport не менялся. Общая сетевая фаза закрыта через
 827,6 с от первого диагностического запроса, в пределах 25 минут; новых попыток нет.
 
-Остались точный динамический Ichimoku и два длинных CCXT ZigZag: historical BTCUSDT
+В этом историческом срезе оставались динамический Ichimoku и два длинных CCXT ZigZag: historical BTCUSDT
 (timeout exchangeInfo) и BTC/USDT:USDT (в этой подготовке отдельно не запрашивался,
 нет binding). Нельзя считать их успешно перенесёнными по аналогии с другими входами.
 Все 362 expected импортированы с точной сверкой finite bits / NaN / категорий и
@@ -332,7 +395,7 @@ NaN/signed zero/nullable bool/H-L-None, неоднозначный ключ, о�
 в исходной ветке и принадлежит независимому тестировщику. Этот запуск не считается
 успешной проверкой task-tests. Численная регрессия текущих индикаторов не запускалась.
 
-## Evidence и выполненные проверки
+## Исторические evidence и проверки legacy подготовки
 
 Ресурс VM (в Git не переносится):
 [/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-coder-preparation-20261116/](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-coder-preparation-20261116/).
@@ -343,7 +406,7 @@ NaN/signed zero/nullable bool/H-L-None, неоднозначный ключ, о�
 независимое тестирование и ревью выполняются другими исполнителями.
 Наличие неполных пар блокирует соответствующее покрытие TASK-003, а не скрывается skip/xfail.
 
-## Семейства
+## Семейства: исторический baseline inventory 8b
 
 | Семейство | Архивов | matched | unresolved |
 | --- | ---: | ---: | ---: |
@@ -373,7 +436,7 @@ NaN/signed zero/nullable bool/H-L-None, неоднозначный ключ, о�
 | `get_williams_r` | 5 | 5 | 0 |
 | `get_zig_zag` | 90 | 81 | 9 |
 
-## Каждый первичный файл
+## Каждый первичный файл: исторический baseline inventory 8b
 
 Для matched показаны именованные параметры LTI; для unresolved — исходный suffix без догадок.
 

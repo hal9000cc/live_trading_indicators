@@ -2467,6 +2467,35 @@
       "provenance": "reconstructed"
     },
     {
+      "id": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-346265a9f724768d907e039094b7e997361921ec3f18aea54960df85da70946c",
+      "path": "inputs/ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-346265a9f724768d907e039094b7e997361921ec3f18aea54960df85da70946c.npz",
+      "sha256": "11cc529fc558392001559bf24ca7f0ad8e24fb6409fd7393ce8adfdecb229119",
+      "rows": 1339,
+      "time_unit": "ms",
+      "source": "ccxt.binanceusdm",
+      "symbol": "BTCUSDT",
+      "timeframe": "1d",
+      "requested_range": [
+        "2019-09-08",
+        "2023-05-08"
+      ],
+      "actual_range": [
+        "2019-09-08T00:00:00.000Z",
+        "2023-05-08T00:00:00.000Z"
+      ],
+      "preprocessing": {
+        "restore_empty_bars": true,
+        "max_empty_bars_fraction": 1,
+        "max_empty_bars_consecutive": -1,
+        "endpoints_required": false,
+        "with_incomplete_bar": false,
+        "aggregation": "current LTI OHLCV requested timeframe"
+      },
+      "lti_commit": "87560a164a3e1e9fbd1afdab4728e000cab70878",
+      "acquired_at_utc": "2026-11-16T14:20:51.332191+00:00",
+      "provenance": "reconstructed"
+    },
+    {
       "id": "ohlcv-46b3556a9a65ee525d5f6be024c440c642f346806f672d45afc307dcb3e2e101-82a164d3db6cb591daa247043859ac98950736cce58233fd725748550c37a668",
       "path": "inputs/ohlcv-46b3556a9a65ee525d5f6be024c440c642f346806f672d45afc307dcb3e2e101-82a164d3db6cb591daa247043859ac98950736cce58233fd725748550c37a668.npz",
       "sha256": "60288b2ab7f8266e4aa538053cd2a3618f81a94c452e022fb2a979649fa3fc22",
@@ -21585,6 +21614,188 @@
         }
       ],
       "purpose": "Preserve tests/test_williams_r.py::test_WilliamsR@13"
+    },
+    {
+      "id": "legacy-90ba23068fcddc64-ca37fd59cf1e",
+      "dataset_id": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-346265a9f724768d907e039094b7e997361921ec3f18aea54960df85da70946c",
+      "indicator": "ZigZag",
+      "parameters": {
+        "delta": 0.5
+      },
+      "expected_path": "expected/legacy-90ba23068fcddc64-ca37fd59cf1e.npz",
+      "expected_sha256": "3c7d0304f7aaae8e1de208ad02b79356bf69bfafd6af0461db0f4ad8aa67eea1",
+      "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+      "legacy_sha256": "90ba23068fcddc64a8f22d45d5ea08c0d54b1ed4906069dd8026fa5ae6a7548a",
+      "generator_version": null,
+      "outputs": [
+        {
+          "name": "point_type",
+          "dtype": "int8",
+          "kind": "category",
+          "categories": {
+            "0": null,
+            "1": "H",
+            "-1": "L"
+          }
+        },
+        {
+          "name": "retrace_high",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "retrace_low",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "zig_zag",
+          "dtype": "float64",
+          "kind": "number"
+        }
+      ],
+      "comparison": [
+        {
+          "actual": null,
+          "expected": "point_type",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        },
+        {
+          "actual": null,
+          "expected": "retrace_high",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        },
+        {
+          "actual": null,
+          "expected": "retrace_low",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        },
+        {
+          "actual": null,
+          "expected": "zig_zag",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        }
+      ],
+      "purpose": "Preserve ed7787ae4bc363f540a062a71ec397b42bb95ee1:tests/test_ZigZag.py::test_zig_zag1@39"
+    },
+    {
+      "id": "legacy-90ba23068fcddc64-f2760651b45e",
+      "dataset_id": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-346265a9f724768d907e039094b7e997361921ec3f18aea54960df85da70946c",
+      "indicator": "ZigZag",
+      "parameters": {
+        "delta": 0.5
+      },
+      "expected_path": "expected/legacy-90ba23068fcddc64-f2760651b45e.npz",
+      "expected_sha256": "3c7d0304f7aaae8e1de208ad02b79356bf69bfafd6af0461db0f4ad8aa67eea1",
+      "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+      "legacy_sha256": "90ba23068fcddc64a8f22d45d5ea08c0d54b1ed4906069dd8026fa5ae6a7548a",
+      "generator_version": null,
+      "outputs": [
+        {
+          "name": "point_type",
+          "dtype": "int8",
+          "kind": "category",
+          "categories": {
+            "0": null,
+            "1": "H",
+            "-1": "L"
+          }
+        },
+        {
+          "name": "retrace_high",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "retrace_low",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "zig_zag",
+          "dtype": "float64",
+          "kind": "number"
+        }
+      ],
+      "comparison": [
+        {
+          "actual": null,
+          "expected": "point_type",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        },
+        {
+          "actual": null,
+          "expected": "retrace_high",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        },
+        {
+          "actual": null,
+          "expected": "retrace_low",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        },
+        {
+          "actual": null,
+          "expected": "zig_zag",
+          "atol": 0.0,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Archived output retained; original has no asserted comparison."
+        }
+      ],
+      "purpose": "Preserve tests/test_ZigZag.py::test_zig_zag1@40"
     },
     {
       "id": "legacy-7c2f093e4e5fba44-9c2054fc6b1b",

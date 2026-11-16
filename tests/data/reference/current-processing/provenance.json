@@ -1,9 +1,9 @@
 {
   "task_id": "TASK-001",
-  "artifact": "versioned independently audited current-processing partial corpus; full task readiness not established",
-  "manifest_sha256": "0b59f9af09a76158a234aabeeb2191a366f091a616e1c5b174a856f7b6ca2d2f",
-  "preparation_report_sha256": "374080653f30318331ea5f6c776af034d2f587bdf35cd3f5c4fc93d5bfac97b4",
-  "source_artifact": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/final-corpus",
+  "artifact": "versioned independently verified current-processing full data corpus; task acceptance not performed",
+  "manifest_sha256": "b3f549e39f4d2dd85a8c9f00d957ed0c2efa48339392d5d1481f58ac4a391144",
+  "preparation_report_sha256": "ebf3fb0801d6e5655958ecc54737b7442aa525f82bd8a65b30888765f9884faf",
+  "source_artifact": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/final-corpus",
   "source_inventory_commit": "8b0287ec427898abead5a15e6c5042e019ab3b75",
   "historical_AST_commit": "ed7787ae4bc363f540a062a71ec397b42bb95ee1",
   "historical_used_cases": [
@@ -240,17 +240,29 @@
     "historical_input_identity": null
   },
   "prices": "reconstructed; static association does not establish original generator inputs",
-  "source_cache_boundary": "Normalized source-day SQLite after SourceData fix_errors/check_day_data/save_to_cache_verified, before Indicators check_bar_data/restore_bar_data; neither raw HTTP bytes nor final restored NPZ.",
+  "source_cache_boundary": "Previous360 bindings replayed from copies of normalized source-day SQLite, before Indicators restoration; two new literal CCXT requests replayed from268 saved authentic decoded HTTP bodies at requests.Session.send through real CCXT/LTI/restoration. No finalNPZ injected.",
   "transport_preparation_only": {
-    "process_local_page_caps": [
-      100,
-      50
-    ],
-    "scope": "Explicit earlier preparation on official Binance endpoints; no parser, restoration, config or committed src edits; not used by offline validation/tests. CCXT transport unchanged."
+    "historical_direct_binance": {
+      "process_local_page_caps": [
+        100,
+        50
+      ],
+      "scope": "Explicit earlier preparation on official Binance endpoints; no parser, restoration, config or committed src edits; not used by offline validation/tests. CCXT transport unchanged."
+    },
+    "ccxt_new": {
+      "process_local_page_cap": 10,
+      "actual_HTTP200_price_responses": 268,
+      "binding_count": 2,
+      "ccxt_version": "4.5.92",
+      "rateLimit_ms": 50,
+      "production_edits": false,
+      "network_in_this_versioning_run": false,
+      "metadata": "Single authentic8192byte HTTP206prefix -> exact completeBTCUSDTobject -> explicitDERIVEDfilteredview -> real fetch_markets/parse_market/set_markets; no full exchangeInfo claim."
+    }
   },
   "legacy_report_unchanged": true,
   "report_format": "Existing preparation-report form; completeness derived from verified pairs and unresolved. Provenance additions are evidence only; strict schema v1 unchanged.",
-  "comparison_scope": "All 362 archive expected independently decoded: float64 entire bytes (including NaN payloads and signed zero), dtype/shape/NaN masks, every category and nullable flag exact. All 362 previous expected NPZ bytes unchanged. No expected recalculated.",
+  "comparison_scope": "All362 original archive expected independently decoded: entire float64 bytes including NaN payload/signed zero, dtype/shape/NaN masks, categories and nullable flags exact. All362 previous expectedNPZ bytes unchanged. No expected recalculated.",
   "source_documents": [
     {
       "ref": "87560a164a3e1e9fbd1afdab4728e000cab70878:src/live_trading_indicators/datasources/__init__.py",
@@ -473,36 +485,1193 @@
     {
       "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/acquire-01-responses/002.bin",
       "sha256": "8bb64f0297dad323932dba18f0cc4f8d4a6b10e9132e2afd749b738107e0e45f"
-    }
-  ],
-  "local_run_evidence": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116",
-  "unresolved": [
-    {
-      "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
-      "reason": [
-        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000&endTime=1683590399999"
-      ]
     },
     {
-      "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
-      "reason": [
-        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000"
-      ]
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/independent-audit.json",
+      "sha256": "c50581e087f3109dd840ce0612b16c07da64883e6e8b5ef66f3b6224c63579c8"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/expected-bit-audit.json",
+      "sha256": "733dd2f389d57307acf02e39826a82636911f68b489a5c7fd40e506952848c75"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/new-ccxt-request-byteproof.json",
+      "sha256": "bcf2b5e433f1ade98e67eb88746b326dda887f57f381ef3768032b025605aae6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/ccxt-offline-replay.json",
+      "sha256": "78aff39e2ef6b9137354071a634740fcbb1d6c59d9af8e7face0519e0758e67c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/previous359-independent-replay.json",
+      "sha256": "69b45a8a278075905ba0fe4de7270f5970533beac9a212c84f859b922aad4cd6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/ichimoku-independent-replay.json",
+      "sha256": "299ef00df07265b1d57818adcc449920424c4ea3efed1f2be24637d06e0d19b9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/independent-metadata-audit.json",
+      "sha256": "d67b788e3e09e9f64828f39d24259dc0c4957c99307391bc5d7f1bd92dc845e0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/report.md",
+      "sha256": "9ed2658e6083d36caf034a2efea756ebc54b0025220080d84ae2131cb1f23255"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/final-corpus/manifest.json",
+      "sha256": "b3f549e39f4d2dd85a8c9f00d957ed0c2efa48339392d5d1481f58ac4a391144"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/final-import-report.json",
+      "sha256": "300b8e3cd45d93bdfb95e9add7687f06200522d3398c6ad1c5d18486b03d71a7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/explicit-inventory.json",
+      "sha256": "4204e65b07e6be29f5097650673f348cdbae0d52ef7e7f8a68de85f717163815"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/current-acquired/index.json",
+      "sha256": "da8a80dd08fe258575c0be54018664fcdbe59f95ed11c8d9c9205eb54526d973"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/network-attempts.json",
+      "sha256": "7c7205a41ca78ce72d6b9d84596576ff9a491d192fb1e9b8ed98af09716f0ba2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/network-summary.json",
+      "sha256": "69a6f660b221474abaa25c9c8a6cdd91ca6685e04f6f5224efbdd92fe5dd7218"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/metadata-derivation-proof.json",
+      "sha256": "b4a41c465874d9907e755c65b88e14f636ea49d2a71d580956f61f944d852302"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/resume-offline-parser-proof.json",
+      "sha256": "d68713e74564469985674adfde6944b0550d1ee8d7115c7e78fa07941532c1bb"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/derived-filtered-metadata.json",
+      "sha256": "1c8510af6feead40b9c8b80b05bb03185af7cdffbdcda6c6f39dd2cea25e1245"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/source-metadata/range-raw.bin",
+      "sha256": "5dd588a5ab73d140820c1289725ecdb185cae638f53cef3208d6e24ed9d00903"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/source-metadata/range-metadata.json",
+      "sha256": "ab617d81386e5b3198b8b515a22fc54ccfb89f287196fa0376079ce0000dd4ca"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/scratch/copied-quotation.db",
+      "sha256": "de892cf36d0723244e9478d8bb512ba60ed2977778fc8b316a3f9d0aee90f0fb"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-observations.json",
+      "sha256": "1e39ded2030c79b34b7245f43aabc4010fe3d38eab8efa74c4d18bce23d1db6f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-observations.json",
+      "sha256": "bea0883024ee61ff967a3e97e90de08a087d06cc8d599ae38bccc205bea8b678"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/scratch/small-01-limit10-full-fresh-cache/quotation.db",
+      "sha256": "1856e037c611c609521f3057b8834fa3e72eaa57b51df659edd7b626577283c3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/scratch/small-02-limit10-full-fresh-cache/quotation.db",
+      "sha256": "c757ad1dbcf6a84e15a59b84445e6ad9c51eda9f7b55b87f13bd611d07eda8ca"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0001.bin",
+      "sha256": "0f791b80b066d77b647bcaab7ae20d5494ce0e4a497313d692a235e49ebbabff"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0002.bin",
+      "sha256": "4e10f6d105094c9383e2ed3d2150899368b8bd6e656a29074983680c860c43cf"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0003.bin",
+      "sha256": "33c52c7677d682cf14dfb5eca31bb3d3101118b4abb3d88f5914fece7bbbd744"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0004.bin",
+      "sha256": "2b85f533c77e61e8357babc9fa10ce67957df1f79d59a5200b813ac6c40559fe"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0005.bin",
+      "sha256": "6f6313b7b02cb48f9ab98a221b86add09e46abfeae919cfe756787d0daa62ba3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0006.bin",
+      "sha256": "7327d5db7ed8d9c5d497ccb8a63e4daf46bb9aa2c86d0066a563917ce5cb74b2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0007.bin",
+      "sha256": "a9b4d925be517e6a0736ae32b6854b47f83b6eeff6d37653ac19ebd0f0cfe57c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0008.bin",
+      "sha256": "dab4f011f19218bd2f0dca0612c758f44358d30d5410c8a5768162e9a6561533"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0009.bin",
+      "sha256": "1cfc93766eabc9f4bb5dfe47e5911d42ed6a14364694b6018d3c2ff9347f5afb"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0010.bin",
+      "sha256": "3e3e5af6362192485372606d735b95e2dc1a28d04cde36446d534c1e27687d5d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0011.bin",
+      "sha256": "0f202859a6e44c72f13c64e90263ec3994975cbd849c523cc8dce22b1689c46d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0012.bin",
+      "sha256": "354f0b85bd6f615880439c67b8dfaf70cd306585988dc187a68c5f0b547b96c7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0013.bin",
+      "sha256": "fc6173ea87d2a281ad77e398883ecf41548129ce2857ae7918e88e353f423ed6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0014.bin",
+      "sha256": "a394d7c82067d23a43c0cab88441eddd1ebf3a4cdf9226a84179c9575a47ef89"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0015.bin",
+      "sha256": "de0859e8a96fb351fbf1f1cb3ed98929efd15d6d14c8173ce0677eed7edae454"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0016.bin",
+      "sha256": "25723e94b3a7a765e2803f3a1fc3376e761b930644f134f0679fc2a6d9daec1a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0017.bin",
+      "sha256": "914c0cbb5c7a1aba5676dc1751b0e997be0b7ab9e5416421f630ffaf7f6be8a0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0018.bin",
+      "sha256": "f38bc152a0f5e424f09a06d6de3b16c92e12c902c0861ef129ca456d9a7d3180"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0019.bin",
+      "sha256": "ff2b3d75eaababfd7008267450dd1c99a10d3cbeba1ca98d759bfce91ab04608"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0020.bin",
+      "sha256": "e86e2398d8fd00a69afe85416b315d038aab0575057966489213238f34ef3e91"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0021.bin",
+      "sha256": "7f856ddb2f80920c6aae567f05b1ccbf7dc8e481903c72bde403ab529037cf2c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0022.bin",
+      "sha256": "b83ebac9003ebf858d1bba70f94c5e7df130f3372a4ed615759f7b2677e3b682"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0023.bin",
+      "sha256": "e8506ccc0e9ff2e886554f492150bf3004345b8d15c7b07ed7d5c664f03f597d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0024.bin",
+      "sha256": "5c84d42bda37f724d4d6a406e14f1005f9cb9b759e985fbe31a0792877890c12"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0025.bin",
+      "sha256": "74e0fb0c7a2ab12c6e2009c53dd66b6451cad361b0009be520708595f8b51066"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0026.bin",
+      "sha256": "528e418a8c0e0f9bceeed155b0ef14f3eac72244842c72d0bcee1874bfe744c0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0027.bin",
+      "sha256": "afb8aa5a5327f95424bc919f59e8b294e2e1d0d4cde23a2f8b09ae62e113b078"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0028.bin",
+      "sha256": "2927964e67700fbf9f8cf7d5622998cb8f347d1bbd44678c35894b7e6997683c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0029.bin",
+      "sha256": "e3d2ba7bd0280fc23ab2a55bc9b25ad83aaa7ca7e675b6944f0d75258a362800"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0030.bin",
+      "sha256": "86a1191d6f922d08bed91d48bcdd9491058bf10f5865f8314d76279da605691b"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0031.bin",
+      "sha256": "f4749c5952c8582e0db9d82f2aafe4aabefbb55e4552435d796edad963483e97"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0032.bin",
+      "sha256": "85b1d5852cfc7c10c10ddfecfaff9076fb810df2c44acdf89c6ae53cfaa0ee4c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0033.bin",
+      "sha256": "7396ffd413719c4ed9b7ae4482af90fd9d45fa6287a481d0f20e7c7b920ee82c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0034.bin",
+      "sha256": "4620ddd9296cfd8afd40da98ee226f104d0a5a4fd1e4dee4c48c3bd2e7b2a6d7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0035.bin",
+      "sha256": "20c1bc887584f247fde968ae4fa324514cd5eb6b392c41bef85158ab61f7c164"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0036.bin",
+      "sha256": "7e53a3e7f65653f8fd7c681e6458bc5e85f006305dfc555c74fbf01a8137ac8c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0037.bin",
+      "sha256": "c9070f6b27c8d540ea3bf7284f339cb682aa78f34a8133f1aa4eec57e3f5dda6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0038.bin",
+      "sha256": "7b3ed11320c44df4ed426c881f2186cb57108268d6d3d07ee29614780611b7cd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0039.bin",
+      "sha256": "51feb51de25020524697c85e89f9cbb8667abdeafc6f481372b097190d609491"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0040.bin",
+      "sha256": "8cee89dadf5e49c18c38add661d5b5ee180dbb03d262babc7f5125bb893eadab"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0041.bin",
+      "sha256": "d26cdc5ac51cc94abb27eaa1e9bfb1acb9a8c30622b3d2e02c4d40aa67aac604"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0042.bin",
+      "sha256": "761a95b2d1ba2dcf7cb7923f80af8896afdca1ca7722938f4fa3e7ce35f2a049"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0043.bin",
+      "sha256": "437b98bbc291f76f79c6108faab6728f9aa5603963b5ae90d45e34132b8a59d2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0044.bin",
+      "sha256": "f5c2f07d668caaf49efbf067fdee28d21c90a60bbc28298edf4b5d962d1d9d8a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0045.bin",
+      "sha256": "24b4be3f008ab2184b9737a67c89e6fc6c9f0e39f4b51590d4bcebc7c3e0efc9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0046.bin",
+      "sha256": "e6b5f9d364aeda4bf061bb6a905e833422fa7fe3bab1a63790b1004d0784c8f9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0047.bin",
+      "sha256": "06dcb53293f0d297f9982488aed523f88e427fb0144b9568b93dbf49444bbf2d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0048.bin",
+      "sha256": "179c3d8e69d79130cf6492b6a135372dceaa364269f8ecd0f4875600a61bad45"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0049.bin",
+      "sha256": "c393c77b2d6be28404a71726ef58cf526b77f2994447169621cc7030d25d09af"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0050.bin",
+      "sha256": "a9de24a362b5750b98c701ca5d02882ebd1e26544f1c63a7c8ca271f7f447aae"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0051.bin",
+      "sha256": "e7a992f8274bf779954f05b647a946a08600e395967d03dca6a5c388864d62e6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0052.bin",
+      "sha256": "927186d1ae5c4c16f80fd6ed1a3a3cf0dd46d1e7383827486fe286f6e600c23e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0053.bin",
+      "sha256": "89b304052bb4a4189b936d0271fca8a2e23dbfcfe207470ecc291db9688dd858"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0054.bin",
+      "sha256": "142164449e3e42ca0ee273f9e4ed551d8ac575e26dd572fadd9aee106bcb8bd5"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0055.bin",
+      "sha256": "e9476b14b965e7f12b61be48ad5bc20eaf85f768c1e8b4d747515b19e67c7ae9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0056.bin",
+      "sha256": "ca0fe46c15b6bc5bbfa28ed105f7253b3fd87ea3ac84b1a6369d6784ccea6ee3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0057.bin",
+      "sha256": "554a0cae250a5e768639b505e5bad419dce8637787840fed2703c1597a32ffec"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0058.bin",
+      "sha256": "51294a40074cc3d2e9ad8c7c8c8970ed19de9cad17a186556ce293b1fa2d0eef"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0059.bin",
+      "sha256": "e2420c90a63bb22e52e640c2288b97d747bdab4b72d5373e6b785453b8108b92"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0060.bin",
+      "sha256": "42e5b77f0ca65c6140dade5a97e98348a21d34e4e07d3b7ab45b2f227c9c72d9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0061.bin",
+      "sha256": "3446a54a460eee19fb9152feb475c2bfdae0c4e9aaa1c995bda1d79f7ccad40f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0062.bin",
+      "sha256": "5d14948fc0f44ac3e713cbe578d97777f356a08fedd05f36c52050fe94eec585"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0063.bin",
+      "sha256": "3deeaa11321d2b7f1224c0b19d826b8709eb6d1eb606debaad93df79d81fc58b"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0064.bin",
+      "sha256": "6ef98c6588d4877e52404c47dec496eb5eb318ef7eace80058c055c1eef0be06"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0065.bin",
+      "sha256": "30787a046778d0a7440e065eeaa14128a6b4cd9177c8c2acccfcd96861b0c0e4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0066.bin",
+      "sha256": "501b15a4e496580e3f55d848ac4007d7325cd4a19fbf1a85e23fa726e6b29b13"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0067.bin",
+      "sha256": "c283db183e1867efbbf557d9a9652015c245b0a040836dc394c31ccb0389941e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0068.bin",
+      "sha256": "e2f86ceb1a6a6a37c5d110e3590c63fc34596796af3f2e40b143d157a33c3700"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0069.bin",
+      "sha256": "edd9dd460b5d4c2f36171d332b47715196d7b431ae478eba6c991fc182e5ae17"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0070.bin",
+      "sha256": "98a8f6945e13862d74c9580fadc7714fe1db4d03859dfcd4ddd46232cac8ee7f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0071.bin",
+      "sha256": "b98bbd61ae6bdc0d5bfb72dcb76cd0744ff908a679296103717e252491150833"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0072.bin",
+      "sha256": "5eb98513a406f987568c8f6e703bb18d67e15c29ec667eb2882daf7669d7eb3e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0073.bin",
+      "sha256": "b5ebcb49f47793d291f1014624c715a5e61cdfaf63f7bcbcc44bb572a5f10759"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0074.bin",
+      "sha256": "2629dbc485f322398dd3fff542f31bcc5d42c0c4b6f00c3d034524ec1dd39206"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0075.bin",
+      "sha256": "31c36eace63e9e22eeb2a9b0edfb486c4e1f50bdeeeeb4d05d9905307a801690"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0076.bin",
+      "sha256": "9dad379c8f127a454b35b523a5d439745d984bfc82502535c30f9bf171490ba9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0077.bin",
+      "sha256": "b842e2afa3e433691a65d6441b9e4f3c67c14ed6c5764e1c0b3619b91b4d0ee2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0078.bin",
+      "sha256": "e98117fc176e5ee24843073a014ed588dd54bc20aeb135345d97909e6d6e07b3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0079.bin",
+      "sha256": "5600a819ffff121eaf849d2a0417439678399fdde1696a1e4575e28d7c179f53"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0080.bin",
+      "sha256": "7885a5635bcd9358e8e5b653362d9703b030592255c91d4447d38e97290cb0c0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0081.bin",
+      "sha256": "9e15c1f86c770c135f73da5e6eee4e3cd947b6d80dbddaf15b7e37f555cb2ee9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0082.bin",
+      "sha256": "f08406fab5dd31e0c9fd9bc459b4717c83b46ac4696d75753409667036ff3a0c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0083.bin",
+      "sha256": "a648f4cf76692f036f5d65a0b490507c725592b00cc4c9d87a178a380ac1b3e7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0084.bin",
+      "sha256": "4666baa2e3b71740f0045e109b3f73b4a9412812bf7f6b00e3442bc26fdbf55d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0085.bin",
+      "sha256": "bd816ec4cc7be91a098f5d69e08f85e49f428669a8773c4c771ebf51c8eab5f4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0086.bin",
+      "sha256": "0b414fe48dc72343240649e2ce7b7c6e3eccaaa8b0dde52e8054703f97ee83d7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0087.bin",
+      "sha256": "64a8f61e0980516b7e9f67bb16ff2e1ca732cb432ae03a874f080095da9c95d5"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0088.bin",
+      "sha256": "7d4533879b96f788b2ab8c65babb86849c0d33cadc915b09b72d5928d609d633"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0089.bin",
+      "sha256": "db4a74267c90691af7d1916dfe401773a346a05809f3f9b0f168afc1685b2485"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0090.bin",
+      "sha256": "e46c3fbe7f7ad8913d1e439f818bfa5bbd085b6ffa0beaad313204c05b9f9b8d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0091.bin",
+      "sha256": "bd7c7d7b982aa5df8b27f0c48283524e2e2fb38eab93ce2fd90cb5b51a6a22ea"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0092.bin",
+      "sha256": "8c70ca0c6c0e0c198763da00c3af6579e6e8bc0a5290ac546d750a14d49be555"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0093.bin",
+      "sha256": "bf9ed52348f39cb168caa2383212628b81799f9d1229680de3066b9cc7454dcd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0094.bin",
+      "sha256": "a7cf16c58eabe96a5f154bbe94390e0ea1fc45d753a9e41c453638b9f3c215e2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0095.bin",
+      "sha256": "ed90a0001ea9a4dc38c669161886c5d51b761fe59bdecd70d3ef0c9be72f26d6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0096.bin",
+      "sha256": "d3921f349666af894a985321995b7647dbd59a6168aaba9f0d693486fbc3c173"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0097.bin",
+      "sha256": "a17832b7c3ec53fb041a0916eceb513c8d38571898a7edc2169b7e3058fc0aed"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0098.bin",
+      "sha256": "da68eff0e993dc6e6ac25de43d476bd46bd0b0afc1bde8064730f6b44cadc7e4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0099.bin",
+      "sha256": "c23ca08d2154033376cf29c9312c09c52817149f5a2d903495440ff83572b585"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0100.bin",
+      "sha256": "14dd879288368d26cef2d583e4f0f23475b7a92ea6554f91b48f2cb8b5956b3b"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0101.bin",
+      "sha256": "31c3f23dfa55399aaf883d2d43284df18a83926a348d9f22440c2c7ac866fafd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0102.bin",
+      "sha256": "cef7f577162eefb8214ffce3906280578eebf72c13358ef4a808ee645bf0a507"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0103.bin",
+      "sha256": "2e25dda2993f1f93cfa10f2b8bf211ce4a155e5379716db5f7918509e2955ddd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0104.bin",
+      "sha256": "2a7285b86e5f4fc3fd0b530739440de01202450520ca6495c7460fb16e4f53f7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0105.bin",
+      "sha256": "d0f52030dac4c2edb12f0b71da7fc38a104e14150c7de79f5895458ceaad0b35"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0106.bin",
+      "sha256": "cd3c9b052f4342bad3a3dd67745030e905438934572f8fbfeaef9314af9fd445"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0107.bin",
+      "sha256": "647c9583e0d613765148deed8517a17f5ee6676906619d564b95fbae0eb271b5"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0108.bin",
+      "sha256": "8e3a048e03cfcbf58e10dae45f4c3cdadb0f749d485639d7c3f056dcded7352f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0109.bin",
+      "sha256": "1db88051bc1ab7f3e161408d6a14a98a1700db512604352e53ba54eb0b558c03"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0110.bin",
+      "sha256": "1425d82e8b8c48f4af599575ad9162e863e95b46efc26859d289e1f6bff0cd89"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0111.bin",
+      "sha256": "7b88c2997243313a27c577ff28133d2746ded8ba37355dffd2e6a4ddfc77f063"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0112.bin",
+      "sha256": "3af66ad85c6864a36a474b7488fdd46a7dd47d105cf7b5e36c75f9450eee5ac8"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0113.bin",
+      "sha256": "ee7115a4eef8a4d1196a4b3a25aac2a34f038f68cf7966b45e493030b31dab56"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0114.bin",
+      "sha256": "2dbe8937392a0e38c028f42a1770f68718edb56926a4a1fe19424b83fcad9c6a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0115.bin",
+      "sha256": "2859a6fcd6cf332dbad08f081939f47688beb8d9f3d853db5aaa775addc53da9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0116.bin",
+      "sha256": "e7c2442dae30381a8d690cb24c2f01e33fdf323635be9324dd4aef0f962d4df3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0117.bin",
+      "sha256": "d07e95a3e38f1f6eeb51a455d70ee40621ef4aedf135670636ed0c0d7ca2be82"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0118.bin",
+      "sha256": "903b722527f37a228e07007b6c1e87cfde5f98fcc317eafabd3e3cda68a6e93c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0119.bin",
+      "sha256": "700ef297e60f3288fb3b1b7a0f287b2946e403b30a92bb1cc3bcd57d7fbf0a5c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0120.bin",
+      "sha256": "a90e078ba9476e409e379374eaa64d09457a71b3e1169c956e1f90dca5a451b7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0121.bin",
+      "sha256": "87cb6b37cc3a09b9b55f98bc3353fb7f76cfd071568f259088c54d15d058f61d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0122.bin",
+      "sha256": "3af7dba43b862179da13032ea95171557e84bc70ef0331fcd8ce950a8efc445f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0123.bin",
+      "sha256": "3ca1fcedd07f39329e133f46bf3f40ca0640819e474c17d0da99c25aca58729f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0124.bin",
+      "sha256": "bc5cb138f7a67d2c0862160e94f6d7323ea313534cce44cd39b675dd8098d85a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0125.bin",
+      "sha256": "b69c1f6b6293ca1e48753c0a1e99f59afa3588ba0dbfcc083a8f4c2ca92b062a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0126.bin",
+      "sha256": "0d66873e8c388f4161f5bb7fcbd0c2392c8b82c81fbe08c0f1093dae240ee595"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0127.bin",
+      "sha256": "5e3b526908360c26fd1a129bfcf9d74eca3e0d2ed3616bd1a167e0fd2ba68f1a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0128.bin",
+      "sha256": "c180fd181443624fcf2fe65f2734b916b68f8da5d0d183814ca4afb0891a22e7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0129.bin",
+      "sha256": "212cc7e0b4398a323a9d1ba8b938007e250c0c9609d3353f0ae7e17511a5b202"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0130.bin",
+      "sha256": "8e87fa6873579001b00bd4c52fa236c8dd7d3957d0b5ac20e6ba728e9bb9a2c0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0131.bin",
+      "sha256": "1d880e6f1b0205458ec269a25dcd417d6bf835206bbf6e62a17ae55b38e770ba"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0132.bin",
+      "sha256": "2383e2cc2ca1a97c3f1d660cdbb1c5f8e2fd2ce5b39e70eb1ed85376dcbc44ff"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0133.bin",
+      "sha256": "68154e04f2e5acd2cb66e79c07a5919b4668b44cd325439949f378d000b4e3d1"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-responses/0134.bin",
+      "sha256": "4867c8c952718074b80f895cbf6e1b2f42fb1b32260939daff374244f3588007"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0001.bin",
+      "sha256": "0f791b80b066d77b647bcaab7ae20d5494ce0e4a497313d692a235e49ebbabff"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0002.bin",
+      "sha256": "4e10f6d105094c9383e2ed3d2150899368b8bd6e656a29074983680c860c43cf"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0003.bin",
+      "sha256": "33c52c7677d682cf14dfb5eca31bb3d3101118b4abb3d88f5914fece7bbbd744"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0004.bin",
+      "sha256": "2b85f533c77e61e8357babc9fa10ce67957df1f79d59a5200b813ac6c40559fe"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0005.bin",
+      "sha256": "6f6313b7b02cb48f9ab98a221b86add09e46abfeae919cfe756787d0daa62ba3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0006.bin",
+      "sha256": "7327d5db7ed8d9c5d497ccb8a63e4daf46bb9aa2c86d0066a563917ce5cb74b2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0007.bin",
+      "sha256": "a9b4d925be517e6a0736ae32b6854b47f83b6eeff6d37653ac19ebd0f0cfe57c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0008.bin",
+      "sha256": "dab4f011f19218bd2f0dca0612c758f44358d30d5410c8a5768162e9a6561533"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0009.bin",
+      "sha256": "1cfc93766eabc9f4bb5dfe47e5911d42ed6a14364694b6018d3c2ff9347f5afb"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0010.bin",
+      "sha256": "3e3e5af6362192485372606d735b95e2dc1a28d04cde36446d534c1e27687d5d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0011.bin",
+      "sha256": "0f202859a6e44c72f13c64e90263ec3994975cbd849c523cc8dce22b1689c46d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0012.bin",
+      "sha256": "354f0b85bd6f615880439c67b8dfaf70cd306585988dc187a68c5f0b547b96c7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0013.bin",
+      "sha256": "fc6173ea87d2a281ad77e398883ecf41548129ce2857ae7918e88e353f423ed6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0014.bin",
+      "sha256": "a394d7c82067d23a43c0cab88441eddd1ebf3a4cdf9226a84179c9575a47ef89"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0015.bin",
+      "sha256": "de0859e8a96fb351fbf1f1cb3ed98929efd15d6d14c8173ce0677eed7edae454"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0016.bin",
+      "sha256": "25723e94b3a7a765e2803f3a1fc3376e761b930644f134f0679fc2a6d9daec1a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0017.bin",
+      "sha256": "914c0cbb5c7a1aba5676dc1751b0e997be0b7ab9e5416421f630ffaf7f6be8a0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0018.bin",
+      "sha256": "f38bc152a0f5e424f09a06d6de3b16c92e12c902c0861ef129ca456d9a7d3180"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0019.bin",
+      "sha256": "ff2b3d75eaababfd7008267450dd1c99a10d3cbeba1ca98d759bfce91ab04608"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0020.bin",
+      "sha256": "e86e2398d8fd00a69afe85416b315d038aab0575057966489213238f34ef3e91"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0021.bin",
+      "sha256": "7f856ddb2f80920c6aae567f05b1ccbf7dc8e481903c72bde403ab529037cf2c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0022.bin",
+      "sha256": "b83ebac9003ebf858d1bba70f94c5e7df130f3372a4ed615759f7b2677e3b682"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0023.bin",
+      "sha256": "e8506ccc0e9ff2e886554f492150bf3004345b8d15c7b07ed7d5c664f03f597d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0024.bin",
+      "sha256": "5c84d42bda37f724d4d6a406e14f1005f9cb9b759e985fbe31a0792877890c12"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0025.bin",
+      "sha256": "74e0fb0c7a2ab12c6e2009c53dd66b6451cad361b0009be520708595f8b51066"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0026.bin",
+      "sha256": "528e418a8c0e0f9bceeed155b0ef14f3eac72244842c72d0bcee1874bfe744c0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0027.bin",
+      "sha256": "afb8aa5a5327f95424bc919f59e8b294e2e1d0d4cde23a2f8b09ae62e113b078"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0028.bin",
+      "sha256": "2927964e67700fbf9f8cf7d5622998cb8f347d1bbd44678c35894b7e6997683c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0029.bin",
+      "sha256": "e3d2ba7bd0280fc23ab2a55bc9b25ad83aaa7ca7e675b6944f0d75258a362800"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0030.bin",
+      "sha256": "86a1191d6f922d08bed91d48bcdd9491058bf10f5865f8314d76279da605691b"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0031.bin",
+      "sha256": "f4749c5952c8582e0db9d82f2aafe4aabefbb55e4552435d796edad963483e97"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0032.bin",
+      "sha256": "85b1d5852cfc7c10c10ddfecfaff9076fb810df2c44acdf89c6ae53cfaa0ee4c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0033.bin",
+      "sha256": "7396ffd413719c4ed9b7ae4482af90fd9d45fa6287a481d0f20e7c7b920ee82c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0034.bin",
+      "sha256": "4620ddd9296cfd8afd40da98ee226f104d0a5a4fd1e4dee4c48c3bd2e7b2a6d7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0035.bin",
+      "sha256": "20c1bc887584f247fde968ae4fa324514cd5eb6b392c41bef85158ab61f7c164"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0036.bin",
+      "sha256": "7e53a3e7f65653f8fd7c681e6458bc5e85f006305dfc555c74fbf01a8137ac8c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0037.bin",
+      "sha256": "c9070f6b27c8d540ea3bf7284f339cb682aa78f34a8133f1aa4eec57e3f5dda6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0038.bin",
+      "sha256": "7b3ed11320c44df4ed426c881f2186cb57108268d6d3d07ee29614780611b7cd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0039.bin",
+      "sha256": "51feb51de25020524697c85e89f9cbb8667abdeafc6f481372b097190d609491"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0040.bin",
+      "sha256": "8cee89dadf5e49c18c38add661d5b5ee180dbb03d262babc7f5125bb893eadab"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0041.bin",
+      "sha256": "d26cdc5ac51cc94abb27eaa1e9bfb1acb9a8c30622b3d2e02c4d40aa67aac604"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0042.bin",
+      "sha256": "761a95b2d1ba2dcf7cb7923f80af8896afdca1ca7722938f4fa3e7ce35f2a049"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0043.bin",
+      "sha256": "437b98bbc291f76f79c6108faab6728f9aa5603963b5ae90d45e34132b8a59d2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0044.bin",
+      "sha256": "f5c2f07d668caaf49efbf067fdee28d21c90a60bbc28298edf4b5d962d1d9d8a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0045.bin",
+      "sha256": "24b4be3f008ab2184b9737a67c89e6fc6c9f0e39f4b51590d4bcebc7c3e0efc9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0046.bin",
+      "sha256": "e6b5f9d364aeda4bf061bb6a905e833422fa7fe3bab1a63790b1004d0784c8f9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0047.bin",
+      "sha256": "06dcb53293f0d297f9982488aed523f88e427fb0144b9568b93dbf49444bbf2d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0048.bin",
+      "sha256": "179c3d8e69d79130cf6492b6a135372dceaa364269f8ecd0f4875600a61bad45"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0049.bin",
+      "sha256": "c393c77b2d6be28404a71726ef58cf526b77f2994447169621cc7030d25d09af"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0050.bin",
+      "sha256": "a9de24a362b5750b98c701ca5d02882ebd1e26544f1c63a7c8ca271f7f447aae"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0051.bin",
+      "sha256": "e7a992f8274bf779954f05b647a946a08600e395967d03dca6a5c388864d62e6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0052.bin",
+      "sha256": "927186d1ae5c4c16f80fd6ed1a3a3cf0dd46d1e7383827486fe286f6e600c23e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0053.bin",
+      "sha256": "89b304052bb4a4189b936d0271fca8a2e23dbfcfe207470ecc291db9688dd858"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0054.bin",
+      "sha256": "142164449e3e42ca0ee273f9e4ed551d8ac575e26dd572fadd9aee106bcb8bd5"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0055.bin",
+      "sha256": "e9476b14b965e7f12b61be48ad5bc20eaf85f768c1e8b4d747515b19e67c7ae9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0056.bin",
+      "sha256": "ca0fe46c15b6bc5bbfa28ed105f7253b3fd87ea3ac84b1a6369d6784ccea6ee3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0057.bin",
+      "sha256": "554a0cae250a5e768639b505e5bad419dce8637787840fed2703c1597a32ffec"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0058.bin",
+      "sha256": "51294a40074cc3d2e9ad8c7c8c8970ed19de9cad17a186556ce293b1fa2d0eef"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0059.bin",
+      "sha256": "e2420c90a63bb22e52e640c2288b97d747bdab4b72d5373e6b785453b8108b92"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0060.bin",
+      "sha256": "42e5b77f0ca65c6140dade5a97e98348a21d34e4e07d3b7ab45b2f227c9c72d9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0061.bin",
+      "sha256": "3446a54a460eee19fb9152feb475c2bfdae0c4e9aaa1c995bda1d79f7ccad40f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0062.bin",
+      "sha256": "5d14948fc0f44ac3e713cbe578d97777f356a08fedd05f36c52050fe94eec585"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0063.bin",
+      "sha256": "3deeaa11321d2b7f1224c0b19d826b8709eb6d1eb606debaad93df79d81fc58b"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0064.bin",
+      "sha256": "6ef98c6588d4877e52404c47dec496eb5eb318ef7eace80058c055c1eef0be06"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0065.bin",
+      "sha256": "30787a046778d0a7440e065eeaa14128a6b4cd9177c8c2acccfcd96861b0c0e4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0066.bin",
+      "sha256": "501b15a4e496580e3f55d848ac4007d7325cd4a19fbf1a85e23fa726e6b29b13"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0067.bin",
+      "sha256": "c283db183e1867efbbf557d9a9652015c245b0a040836dc394c31ccb0389941e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0068.bin",
+      "sha256": "e2f86ceb1a6a6a37c5d110e3590c63fc34596796af3f2e40b143d157a33c3700"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0069.bin",
+      "sha256": "edd9dd460b5d4c2f36171d332b47715196d7b431ae478eba6c991fc182e5ae17"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0070.bin",
+      "sha256": "98a8f6945e13862d74c9580fadc7714fe1db4d03859dfcd4ddd46232cac8ee7f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0071.bin",
+      "sha256": "b98bbd61ae6bdc0d5bfb72dcb76cd0744ff908a679296103717e252491150833"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0072.bin",
+      "sha256": "5eb98513a406f987568c8f6e703bb18d67e15c29ec667eb2882daf7669d7eb3e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0073.bin",
+      "sha256": "b5ebcb49f47793d291f1014624c715a5e61cdfaf63f7bcbcc44bb572a5f10759"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0074.bin",
+      "sha256": "2629dbc485f322398dd3fff542f31bcc5d42c0c4b6f00c3d034524ec1dd39206"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0075.bin",
+      "sha256": "31c36eace63e9e22eeb2a9b0edfb486c4e1f50bdeeeeb4d05d9905307a801690"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0076.bin",
+      "sha256": "9dad379c8f127a454b35b523a5d439745d984bfc82502535c30f9bf171490ba9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0077.bin",
+      "sha256": "b842e2afa3e433691a65d6441b9e4f3c67c14ed6c5764e1c0b3619b91b4d0ee2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0078.bin",
+      "sha256": "e98117fc176e5ee24843073a014ed588dd54bc20aeb135345d97909e6d6e07b3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0079.bin",
+      "sha256": "5600a819ffff121eaf849d2a0417439678399fdde1696a1e4575e28d7c179f53"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0080.bin",
+      "sha256": "7885a5635bcd9358e8e5b653362d9703b030592255c91d4447d38e97290cb0c0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0081.bin",
+      "sha256": "9e15c1f86c770c135f73da5e6eee4e3cd947b6d80dbddaf15b7e37f555cb2ee9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0082.bin",
+      "sha256": "f08406fab5dd31e0c9fd9bc459b4717c83b46ac4696d75753409667036ff3a0c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0083.bin",
+      "sha256": "a648f4cf76692f036f5d65a0b490507c725592b00cc4c9d87a178a380ac1b3e7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0084.bin",
+      "sha256": "4666baa2e3b71740f0045e109b3f73b4a9412812bf7f6b00e3442bc26fdbf55d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0085.bin",
+      "sha256": "bd816ec4cc7be91a098f5d69e08f85e49f428669a8773c4c771ebf51c8eab5f4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0086.bin",
+      "sha256": "0b414fe48dc72343240649e2ce7b7c6e3eccaaa8b0dde52e8054703f97ee83d7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0087.bin",
+      "sha256": "64a8f61e0980516b7e9f67bb16ff2e1ca732cb432ae03a874f080095da9c95d5"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0088.bin",
+      "sha256": "7d4533879b96f788b2ab8c65babb86849c0d33cadc915b09b72d5928d609d633"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0089.bin",
+      "sha256": "db4a74267c90691af7d1916dfe401773a346a05809f3f9b0f168afc1685b2485"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0090.bin",
+      "sha256": "e46c3fbe7f7ad8913d1e439f818bfa5bbd085b6ffa0beaad313204c05b9f9b8d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0091.bin",
+      "sha256": "bd7c7d7b982aa5df8b27f0c48283524e2e2fb38eab93ce2fd90cb5b51a6a22ea"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0092.bin",
+      "sha256": "8c70ca0c6c0e0c198763da00c3af6579e6e8bc0a5290ac546d750a14d49be555"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0093.bin",
+      "sha256": "bf9ed52348f39cb168caa2383212628b81799f9d1229680de3066b9cc7454dcd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0094.bin",
+      "sha256": "a7cf16c58eabe96a5f154bbe94390e0ea1fc45d753a9e41c453638b9f3c215e2"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0095.bin",
+      "sha256": "ed90a0001ea9a4dc38c669161886c5d51b761fe59bdecd70d3ef0c9be72f26d6"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0096.bin",
+      "sha256": "d3921f349666af894a985321995b7647dbd59a6168aaba9f0d693486fbc3c173"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0097.bin",
+      "sha256": "a17832b7c3ec53fb041a0916eceb513c8d38571898a7edc2169b7e3058fc0aed"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0098.bin",
+      "sha256": "da68eff0e993dc6e6ac25de43d476bd46bd0b0afc1bde8064730f6b44cadc7e4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0099.bin",
+      "sha256": "c23ca08d2154033376cf29c9312c09c52817149f5a2d903495440ff83572b585"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0100.bin",
+      "sha256": "14dd879288368d26cef2d583e4f0f23475b7a92ea6554f91b48f2cb8b5956b3b"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0101.bin",
+      "sha256": "31c3f23dfa55399aaf883d2d43284df18a83926a348d9f22440c2c7ac866fafd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0102.bin",
+      "sha256": "cef7f577162eefb8214ffce3906280578eebf72c13358ef4a808ee645bf0a507"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0103.bin",
+      "sha256": "2e25dda2993f1f93cfa10f2b8bf211ce4a155e5379716db5f7918509e2955ddd"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0104.bin",
+      "sha256": "2a7285b86e5f4fc3fd0b530739440de01202450520ca6495c7460fb16e4f53f7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0105.bin",
+      "sha256": "d0f52030dac4c2edb12f0b71da7fc38a104e14150c7de79f5895458ceaad0b35"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0106.bin",
+      "sha256": "cd3c9b052f4342bad3a3dd67745030e905438934572f8fbfeaef9314af9fd445"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0107.bin",
+      "sha256": "647c9583e0d613765148deed8517a17f5ee6676906619d564b95fbae0eb271b5"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0108.bin",
+      "sha256": "8e3a048e03cfcbf58e10dae45f4c3cdadb0f749d485639d7c3f056dcded7352f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0109.bin",
+      "sha256": "1db88051bc1ab7f3e161408d6a14a98a1700db512604352e53ba54eb0b558c03"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0110.bin",
+      "sha256": "1425d82e8b8c48f4af599575ad9162e863e95b46efc26859d289e1f6bff0cd89"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0111.bin",
+      "sha256": "7b88c2997243313a27c577ff28133d2746ded8ba37355dffd2e6a4ddfc77f063"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0112.bin",
+      "sha256": "3af66ad85c6864a36a474b7488fdd46a7dd47d105cf7b5e36c75f9450eee5ac8"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0113.bin",
+      "sha256": "ee7115a4eef8a4d1196a4b3a25aac2a34f038f68cf7966b45e493030b31dab56"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0114.bin",
+      "sha256": "2dbe8937392a0e38c028f42a1770f68718edb56926a4a1fe19424b83fcad9c6a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0115.bin",
+      "sha256": "2859a6fcd6cf332dbad08f081939f47688beb8d9f3d853db5aaa775addc53da9"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0116.bin",
+      "sha256": "e7c2442dae30381a8d690cb24c2f01e33fdf323635be9324dd4aef0f962d4df3"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0117.bin",
+      "sha256": "d07e95a3e38f1f6eeb51a455d70ee40621ef4aedf135670636ed0c0d7ca2be82"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0118.bin",
+      "sha256": "903b722527f37a228e07007b6c1e87cfde5f98fcc317eafabd3e3cda68a6e93c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0119.bin",
+      "sha256": "700ef297e60f3288fb3b1b7a0f287b2946e403b30a92bb1cc3bcd57d7fbf0a5c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0120.bin",
+      "sha256": "a90e078ba9476e409e379374eaa64d09457a71b3e1169c956e1f90dca5a451b7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0121.bin",
+      "sha256": "87cb6b37cc3a09b9b55f98bc3353fb7f76cfd071568f259088c54d15d058f61d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0122.bin",
+      "sha256": "3af7dba43b862179da13032ea95171557e84bc70ef0331fcd8ce950a8efc445f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0123.bin",
+      "sha256": "3ca1fcedd07f39329e133f46bf3f40ca0640819e474c17d0da99c25aca58729f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0124.bin",
+      "sha256": "bc5cb138f7a67d2c0862160e94f6d7323ea313534cce44cd39b675dd8098d85a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0125.bin",
+      "sha256": "b69c1f6b6293ca1e48753c0a1e99f59afa3588ba0dbfcc083a8f4c2ca92b062a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0126.bin",
+      "sha256": "0d66873e8c388f4161f5bb7fcbd0c2392c8b82c81fbe08c0f1093dae240ee595"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0127.bin",
+      "sha256": "5e3b526908360c26fd1a129bfcf9d74eca3e0d2ed3616bd1a167e0fd2ba68f1a"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0128.bin",
+      "sha256": "c180fd181443624fcf2fe65f2734b916b68f8da5d0d183814ca4afb0891a22e7"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0129.bin",
+      "sha256": "212cc7e0b4398a323a9d1ba8b938007e250c0c9609d3353f0ae7e17511a5b202"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0130.bin",
+      "sha256": "8e87fa6873579001b00bd4c52fa236c8dd7d3957d0b5ac20e6ba728e9bb9a2c0"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0131.bin",
+      "sha256": "1d880e6f1b0205458ec269a25dcd417d6bf835206bbf6e62a17ae55b38e770ba"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0132.bin",
+      "sha256": "2383e2cc2ca1a97c3f1d660cdbb1c5f8e2fd2ce5b39e70eb1ed85376dcbc44ff"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0133.bin",
+      "sha256": "68154e04f2e5acd2cb66e79c07a5919b4668b44cd325439949f378d000b4e3d1"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-responses/0134.bin",
+      "sha256": "4867c8c952718074b80f895cbf6e1b2f42fb1b32260939daff374244f3588007"
     }
   ],
+  "local_run_evidence": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116",
+  "unresolved": [],
   "limitations": [
-    "2 unresolved; 25 represented, 24 complete families. Full AC-04 and data readiness remain unapproved when incomplete.",
-    "No network or original generator/.NET execution in this versioning run; acquisition HTTP evidence was read and hashed, not independently re-fetched.",
-    "Replay reads a copy of normalized source-day SQLite, not raw HTTP or final NPZ; it proves current processing reproducibility, not historical quotation identity.",
-    "Original requested intraday timestamps, executed generator commit, original effective config and cache remain unknown. Historical AST is association evidence only."
+    "174 datasets/362 cases/zero unresolved and25 complete data families establish data completeness only; TASK-001 AC-04 requires independent review and root final evidence. TASK-003 indicator/tolerance/warmup checks are not completed by this corpus.",
+    "No actual network or original generator/.NET execution in this versioning run. Saved acquisition observations/decoded bodies and hashes are locally verified, not independent server attestation.",
+    "Original requested intraday timestamps, executed generator commit, original effective config/cache and historical quotation identity remain unknown. Historical AST is association evidence only.",
+    "CCXT metadata came earlier than prices from one authentic completed8192byte HTTP206prefix, not complete exchangeInfo. Other markets/full metadata absent. contractSize and fee defaults come from real CCXT parser/options, not exchange literal fields."
   ],
   "independent_verified_counts": {
-    "datasets": 173,
-    "cases": 360,
+    "datasets": 174,
+    "cases": 362,
     "expected": 362,
-    "unresolved": 2,
+    "unresolved": 0,
     "families_represented": 25,
-    "families_complete": 24
+    "families_complete": 25,
+    "acquisition_request_records": 175,
+    "acquisition_bindings": 362
   },
   "reconstruction_evidence": {
     "architecture_report": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-remaining-reconstruction-design-20261116/report.md",
@@ -524,6 +1693,156 @@
     "new_input_id": "ohlcv-294495aba797269288f6a520dc2599a2425d8e12a6cb534f778a592662ff779a-90ac8f506387a2e9c6ee1f3b386bbc8fa96f751674135301b6d49605f7f9bf68",
     "axis_basis": "100 ordered distinct UTC daily opens in inclusive 2024-10-24..2025-01-31 uniquely fill the grid",
     "independent_replay": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/ichimoku-independent-replay.json",
-    "metadata_scope": "Single authentic HTTP206 prefix -> explicitly derived filtered metadata -> real CCXT fetch_markets/parse_market/set_markets; other markets absent; two OHLCV cases unresolved."
+    "metadata_scope": "Single authentic HTTP206prefix -> exact completeBTCUSDTobject and explicit derived filtered view -> real CCXT fetch_markets/parse_market/set_markets; two literal OHLCV requests now bound; other markets/full original metadata absent."
+  },
+  "historical_versioning_snapshots": [
+    {
+      "artifact": "versioned independently audited current-processing partial corpus; full task readiness not established",
+      "source_artifact": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/final-corpus",
+      "manifest_sha256": "0b59f9af09a76158a234aabeeb2191a366f091a616e1c5b174a856f7b6ca2d2f",
+      "preparation_report_sha256": "374080653f30318331ea5f6c776af034d2f587bdf35cd3f5c4fc93d5bfac97b4",
+      "local_run_evidence": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116",
+      "unresolved": [
+        {
+          "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+          "reason": [
+            "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000&endTime=1683590399999"
+          ]
+        },
+        {
+          "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+          "reason": [
+            "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000"
+          ]
+        }
+      ],
+      "limitations": [
+        "2 unresolved; 25 represented, 24 complete families. Full AC-04 and data readiness remain unapproved when incomplete.",
+        "No network or original generator/.NET execution in this versioning run; acquisition HTTP evidence was read and hashed, not independently re-fetched.",
+        "Replay reads a copy of normalized source-day SQLite, not raw HTTP or final NPZ; it proves current processing reproducibility, not historical quotation identity.",
+        "Original requested intraday timestamps, executed generator commit, original effective config and cache remain unknown. Historical AST is association evidence only."
+      ],
+      "independent_verified_counts": {
+        "datasets": 173,
+        "cases": 360,
+        "expected": 362,
+        "unresolved": 2,
+        "families_represented": 25,
+        "families_complete": 24
+      },
+      "reconstruction_evidence": {
+        "architecture_report": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-remaining-reconstruction-design-20261116/report.md",
+        "reconstruction_boundary": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-integration-20261116/reconstruction-boundary.json",
+        "original_requested_timestamps": "unknown",
+        "executed_generator": null,
+        "original_effective_config": "unknown",
+        "historical_association_commit": "82a4a6ede1dfa9952f8861e6abd4d08e90b2114d",
+        "actual_new_request": [
+          "binance",
+          "um/btcusdt",
+          "1d",
+          [
+            "2024-10-24",
+            "2025-01-31"
+          ]
+        ],
+        "acquisition_time_utc": "2026-11-16T13:29:16.739282+00:00",
+        "new_input_id": "ohlcv-294495aba797269288f6a520dc2599a2425d8e12a6cb534f778a592662ff779a-90ac8f506387a2e9c6ee1f3b386bbc8fa96f751674135301b6d49605f7f9bf68",
+        "axis_basis": "100 ordered distinct UTC daily opens in inclusive 2024-10-24..2025-01-31 uniquely fill the grid",
+        "independent_replay": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/ichimoku-independent-replay.json",
+        "metadata_scope": "Single authentic HTTP206 prefix -> explicitly derived filtered metadata -> real CCXT fetch_markets/parse_market/set_markets; other markets absent; two OHLCV cases unresolved."
+      },
+      "transport_preparation_only": {
+        "process_local_page_caps": [
+          100,
+          50
+        ],
+        "scope": "Explicit earlier preparation on official Binance endpoints; no parser, restoration, config or committed src edits; not used by offline validation/tests. CCXT transport unchanged."
+      },
+      "source_cache_boundary": "Normalized source-day SQLite after SourceData fix_errors/check_day_data/save_to_cache_verified, before Indicators check_bar_data/restore_bar_data; neither raw HTTP bytes nor final restored NPZ."
+    }
+  ],
+  "ccxt_literal_request_provenance": {
+    "acquisition_index": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/current-acquired/index.json",
+    "acquisition_index_sha256": "da8a80dd08fe258575c0be54018664fcdbe59f95ed11c8d9c9205eb54526d973",
+    "records": [
+      {
+        "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+        "request_record": {
+          "id": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-346265a9f724768d907e039094b7e997361921ec3f18aea54960df85da70946c",
+          "path": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947.npz",
+          "sha256": "11cc529fc558392001559bf24ca7f0ad8e24fb6409fd7393ce8adfdecb229119",
+          "rows": 1339,
+          "time_unit": "ms",
+          "source": "ccxt.binanceusdm",
+          "symbol": "BTCUSDT",
+          "timeframe": "1d",
+          "requested_range": [
+            "2019-09-08",
+            "2023-05-08"
+          ],
+          "actual_range": [
+            "2019-09-08T00:00:00.000Z",
+            "2023-05-08T00:00:00.000Z"
+          ],
+          "preprocessing": {
+            "restore_empty_bars": true,
+            "max_empty_bars_fraction": 1,
+            "max_empty_bars_consecutive": -1,
+            "endpoints_required": false,
+            "with_incomplete_bar": false,
+            "aggregation": "current LTI OHLCV requested timeframe"
+          },
+          "lti_commit": "87560a164a3e1e9fbd1afdab4728e000cab70878",
+          "acquired_at_utc": "2026-11-16T14:20:51.332191+00:00",
+          "provenance": "reconstructed"
+        },
+        "content_dataset_id": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-346265a9f724768d907e039094b7e997361921ec3f18aea54960df85da70946c",
+        "observation_path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-01-limit10-full-observations.json",
+        "observation_sha256": "1e39ded2030c79b34b7245f43aabc4010fe3d38eab8efa74c4d18bce23d1db6f"
+      },
+      {
+        "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
+        "request_record": {
+          "id": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-0ed9fc0d629db35b2679d9eea76c3436a83172154a7434f11a8c0330f21109a6",
+          "path": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947.npz",
+          "sha256": "11cc529fc558392001559bf24ca7f0ad8e24fb6409fd7393ce8adfdecb229119",
+          "rows": 1339,
+          "time_unit": "ms",
+          "source": "ccxt.binanceusdm",
+          "symbol": "BTC/USDT:USDT",
+          "timeframe": "1d",
+          "requested_range": [
+            "2019-09-08",
+            "2023-05-08"
+          ],
+          "actual_range": [
+            "2019-09-08T00:00:00.000Z",
+            "2023-05-08T00:00:00.000Z"
+          ],
+          "preprocessing": {
+            "restore_empty_bars": true,
+            "max_empty_bars_fraction": 1,
+            "max_empty_bars_consecutive": -1,
+            "endpoints_required": false,
+            "with_incomplete_bar": false,
+            "aggregation": "current LTI OHLCV requested timeframe"
+          },
+          "lti_commit": "87560a164a3e1e9fbd1afdab4728e000cab70878",
+          "acquired_at_utc": "2026-11-16T14:21:48.812816+00:00",
+          "provenance": "reconstructed"
+        },
+        "content_dataset_id": "ohlcv-5d9b89d9680ce51b654c69fba74abed138f08bcad566e216eba488678cca3947-346265a9f724768d907e039094b7e997361921ec3f18aea54960df85da70946c",
+        "observation_path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/small-02-limit10-full-observations.json",
+        "observation_sha256": "bea0883024ee61ff967a3e97e90de08a087d06cc8d599ae38bccc205bea8b678"
+      }
+    ],
+    "deduplication": "175request records/362bindings ->174content datasets; two literals independently acquired, all time/dtype/shape/array bytes equal; import keeps representativeBTCUSDT metadata while this provenance preserves both request records and actual acquired_at_utc.",
+    "metadata_acquired_at_utc": "2026-11-16T13:03:37.275891+00:00",
+    "metadata_not_price_acquisition_time": true,
+    "original_document_complete": false,
+    "raw_body_semantics": "requests decoded response.content, not compressed/wire bytes",
+    "saved_price_response_count": 268,
+    "independent_raw_body_replay": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/ccxt-offline-replay.json"
   }
 }
