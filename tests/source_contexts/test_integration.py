@@ -164,7 +164,8 @@ def test_real_accepted_reports_reject_mutations_against_retained_caller_identity
     from .test_report_validation import mutate_context
     reports, hnodes, identities = complete_invocations
     api = importlib.import_module('tests.source_contexts.context')
-    for report, identity in zip(reports, identities, strict=True):
+    assert len(reports) == len(identities), 'each report must retain its own caller identity'
+    for report, identity in zip(reports, identities):
         assert api.validate_report(report, expected_producer_nodes=hnodes, expected_runtime_nodes=RUNTIME_NODES,
                                    expected_identity=identity) == dict(producer=len(hnodes), runtime=len(RUNTIME_NODES))
         for label in ('producer', 'runtime'):
