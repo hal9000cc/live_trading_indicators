@@ -58,8 +58,18 @@ where = ["src"]
 version = {attr = "live_trading_indicators.__version__"}
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+addopts = [
+    "--import-mode=prepend",
+    "-m", "not benchmark",
+    # The legacy benchmark has no marker yet; keep functional tests selected.
+    "--deselect=tests/test_benchmark.py::test_benchmark",
+]
 markers = [
-    "slow: long-running live-interval tests (skipped in tox by default)",
-    "live: tests that require live market data (use -m 'not live' to skip)",
+    "network: tests requiring network access (also require --run-network; collection stays offline)",
+    "benchmark: performance benchmarks excluded from the default run",
+    "slow: long-running tests (does not grant network access)",
+    "live: tests of live intervals (does not grant network access)",
 ]
 
