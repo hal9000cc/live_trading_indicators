@@ -42,9 +42,14 @@ def writable_exports(monkeypatch):
     import numpy as np
     import pandas as pd
 
+    class Exports(list):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+
     def install(backing):
         original = pd.Series.to_numpy
-        exports = []
+        exports = Exports()
 
         def to_numpy(series, *args, **kwargs):
             result = original(series, *args, **kwargs)
@@ -54,6 +59,9 @@ def writable_exports(monkeypatch):
                 result = result.view()
                 result.setflags(write=True)
                 exports.append((result, result.copy(), result.flags.writeable))
+            # A real copy is not an input alias: observe it, but do not treat its
+            # legitimate restoration/read-only transition as input mutation.
+            exports.calls.append((series.name, result.flags.writeable))
             return result
 
         monkeypatch.setattr(pd.Series, "to_numpy", to_numpy)

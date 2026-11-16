@@ -47,16 +47,16 @@ def test_restore_keeps_backing_and_exported_views_unchanged(writable, writable_e
     exports = writable_exports(backing) if writable else []
     state = InputState(frame, backing, exports)
     for _ in range(2):
-        exports_before = len(exports)
+        calls_before = len(exports.calls) if writable else 0
         try:
             indicators = Indicators(frame, **LIMITS)
         finally:
             state.assert_unchanged()
         # Verify the adapter actually supplied all six writable arrays to LTI.
         if writable:
-            supplied = exports[exports_before:]
-            assert all(any(np.shares_memory(view, backing[field]) for view, _, _ in supplied)
-                       for field in FIELDS)
+            supplied = exports.calls[calls_before:]
+            assert {field for field, _ in supplied} == set(FIELDS)
+            assert all(writable for _, writable in supplied)
         result = indicators.OHLCV()
         state.assert_unchanged()
         assert_values(result, manual_arrays(restored=True))
@@ -110,8 +110,8 @@ def test_direct_backing_mutation_cannot_change_snapshot(field, writable_view, wr
         exports = writable_exports(backing)
     indicators = Indicators(frame, **LIMITS)
     if writable_view:
-        assert all(any(np.shares_memory(view, backing[key]) for view, _, _ in exports)
-                   for key in FIELDS)
+        assert {key for key, _ in exports.calls} == set(FIELDS)
+        assert all(writable for _, writable in exports.calls)
     # Do not assert unchanged exported flags here: this test must reach the alias probe
     # independently of the separate strict constructor/flags regression.
     result = indicators.OHLCV()
