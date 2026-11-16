@@ -1,9 +1,9 @@
 {
   "task_id": "TASK-001",
-  "artifact": "versioned reviewed current-processing partial corpus; not full AC-04 or task READY",
-  "manifest_sha256": "102b730eead2615105f43e806074e6596fd7e12aa761411399e7583974c1b092",
-  "preparation_report_sha256": "a034c7f3c9dfb1c1bcbe01037cef2bf04429b5df16e0d6bd0c01ecca2caddd5d",
-  "source_artifact": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/final-partial-corpus",
+  "artifact": "versioned independently audited current-processing partial corpus; full task readiness not established",
+  "manifest_sha256": "0b59f9af09a76158a234aabeeb2191a366f091a616e1c5b174a856f7b6ca2d2f",
+  "preparation_report_sha256": "374080653f30318331ea5f6c776af034d2f587bdf35cd3f5c4fc93d5bfac97b4",
+  "source_artifact": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/final-corpus",
   "source_inventory_commit": "8b0287ec427898abead5a15e6c5042e019ab3b75",
   "historical_AST_commit": "ed7787ae4bc363f540a062a71ec397b42bb95ee1",
   "historical_used_cases": [
@@ -249,8 +249,8 @@
     "scope": "Explicit earlier preparation on official Binance endpoints; no parser, restoration, config or committed src edits; not used by offline validation/tests. CCXT transport unchanged."
   },
   "legacy_report_unchanged": true,
-  "report_format": "Existing fixture preparation-report form, not corpus schema; schema-v1 manifest and NPZ copied byte-for-byte. verified_pair_family_count/families and represented_pair_family_count/families count represented families (as in the legacy fixture); complete_pair_family_count/families count fully paired families.",
-  "comparison_scope": "All 362 archived expected files independently decoded and compared in this versioning run; finite float64 elements and NaN positions include nullable arrays; nullable and category counts additionally describe their values. All non-NaN float64 bits checked including signed zero. No expected calculated.",
+  "report_format": "Existing preparation-report form; completeness derived from verified pairs and unresolved. Provenance additions are evidence only; strict schema v1 unchanged.",
+  "comparison_scope": "All 362 archive expected independently decoded: float64 entire bytes (including NaN payloads and signed zero), dtype/shape/NaN masks, every category and nullable flag exact. All 362 previous expected NPZ bytes unchanged. No expected recalculated.",
   "source_documents": [
     {
       "ref": "87560a164a3e1e9fbd1afdab4728e000cab70878:src/live_trading_indicators/datasources/__init__.py",
@@ -393,30 +393,137 @@
     {
       "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-tester-20261116/historical-audit.json",
       "sha256": "d06cdf2e886cd64bb8e8d13ae3ff3d7d0df7d59ab1486ee9a89687c20d9e4e9c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-remaining-reconstruction-design-20261116/report.md",
+      "sha256": "c41ee816c089ee420f8db717a5226e4d612cc0367caaebbf40f27c105122c5ae"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-integration-20261116/reconstruction-boundary.json",
+      "sha256": "0b1e17576d512f8746f8073337f160a53f4ce6cc09c45e4af45940444729b443"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/independent-audit.json",
+      "sha256": "d2d998f9d905e0067ec2f9adfb623f1786e5d5783ee40ffc5b7c2d96865d939d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/expected-bit-audit.json",
+      "sha256": "733dd2f389d57307acf02e39826a82636911f68b489a5c7fd40e506952848c75"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/ichimoku-independent-replay.json",
+      "sha256": "649f3f42b900bd1130722afcdfb199849328aee7a324c347493f0562d4987816"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/previous359-independent-replay.json",
+      "sha256": "19e39973ae41291780263a90333f5e634e5f814446e9d69339110580453a804e"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/independent-metadata-audit.json",
+      "sha256": "5e3003d1d3d82c80aae7910107991ce9d029c37b4cc696e8b5c3fe3b3eb57e77"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/final-corpus/manifest.json",
+      "sha256": "0b59f9af09a76158a234aabeeb2191a366f091a616e1c5b174a856f7b6ca2d2f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/final-import-report.json",
+      "sha256": "bb89a9e7571baa3512bbd41dfc4778a7241e7af8f6a0224e5c7833618c4c339c"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/explicit-inventory.json",
+      "sha256": "4204e65b07e6be29f5097650673f348cdbae0d52ef7e7f8a68de85f717163815"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/ichimoku-mapping.json",
+      "sha256": "1fc4190d2761c54630a67729e6bb3e0db8b99a3d7470b16bcfb30ae9afaf1325"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/current-acquired/index.json",
+      "sha256": "65b69618eef1d30e3bbcf267f2ec63109fef0071e062f0c943b958f8b0e3496f"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/acquire-01-observations.json",
+      "sha256": "c9e3a1789b09f153a4cd1fec514cad1a25ad77e11718eab1c8b11e4914666bf4"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/metadata-derivation-proof.json",
+      "sha256": "b4a41c465874d9907e755c65b88e14f636ea49d2a71d580956f61f944d852302"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/offline-parser-proof.json",
+      "sha256": "67a19a277a83784c177f842debd469babe245d0981f913c05fc870a19e244994"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/source-metadata/range-raw.bin",
+      "sha256": "5dd588a5ab73d140820c1289725ecdb185cae638f53cef3208d6e24ed9d00903"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/source-metadata/range-metadata.json",
+      "sha256": "ab617d81386e5b3198b8b515a22fc54ccfb89f287196fa0376079ce0000dd4ca"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/derived-filtered-metadata.json",
+      "sha256": "1c8510af6feead40b9c8b80b05bb03185af7cdffbdcda6c6f39dd2cea25e1245"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/acquire-01-responses/001.bin",
+      "sha256": "c52202cb2a90eb9b41028b062b87c3774bf8e2a99e40603230cc1811f927b99d"
+    },
+    {
+      "path": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/acquire-01-responses/002.bin",
+      "sha256": "8bb64f0297dad323932dba18f0cc4f8d4a6b10e9132e2afd749b738107e0e45f"
     }
   ],
-  "local_run_evidence": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-current-partial-20261116",
+  "local_run_evidence": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116",
   "unresolved": [
-    {
-      "legacy_filename": "get_ichimoku-um_btcusdt-1d-2024-10-24-2025-01-319,26,52,25,27.test_dat",
-      "reason": "No exact static test key"
-    },
     {
       "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
       "reason": [
-        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/exchangeInfo"
+        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000&endTime=1683590399999"
       ]
     },
     {
       "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
       "reason": [
-        "No acquired OHLCV binding"
+        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000"
       ]
     }
   ],
   "limitations": [
-    "3 unresolved; 25 represented, 23 complete families; data-readiness not approved.",
-    "No new network, original generator or .NET execution; archive original files not imported into Git.",
-    "Review/replay cited here belong to earlier reviewer; this run copies and checks artifacts offline, not replay or acceptance."
-  ]
+    "2 unresolved; 25 represented, 24 complete families. Full AC-04 and data readiness remain unapproved when incomplete.",
+    "No network or original generator/.NET execution in this versioning run; acquisition HTTP evidence was read and hashed, not independently re-fetched.",
+    "Replay reads a copy of normalized source-day SQLite, not raw HTTP or final NPZ; it proves current processing reproducibility, not historical quotation identity.",
+    "Original requested intraday timestamps, executed generator commit, original effective config and cache remain unknown. Historical AST is association evidence only."
+  ],
+  "independent_verified_counts": {
+    "datasets": 173,
+    "cases": 360,
+    "expected": 362,
+    "unresolved": 2,
+    "families_represented": 25,
+    "families_complete": 24
+  },
+  "reconstruction_evidence": {
+    "architecture_report": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-remaining-reconstruction-design-20261116/report.md",
+    "reconstruction_boundary": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-integration-20261116/reconstruction-boundary.json",
+    "original_requested_timestamps": "unknown",
+    "executed_generator": null,
+    "original_effective_config": "unknown",
+    "historical_association_commit": "82a4a6ede1dfa9952f8861e6abd4d08e90b2114d",
+    "actual_new_request": [
+      "binance",
+      "um/btcusdt",
+      "1d",
+      [
+        "2024-10-24",
+        "2025-01-31"
+      ]
+    ],
+    "acquisition_time_utc": "2026-11-16T13:29:16.739282+00:00",
+    "new_input_id": "ohlcv-294495aba797269288f6a520dc2599a2425d8e12a6cb534f778a592662ff779a-90ac8f506387a2e9c6ee1f3b386bbc8fa96f751674135301b6d49605f7f9bf68",
+    "axis_basis": "100 ordered distinct UTC daily opens in inclusive 2024-10-24..2025-01-31 uniquely fill the grid",
+    "independent_replay": "/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-ichimoku-20261116/ichimoku-independent-replay.json",
+    "metadata_scope": "Single authentic HTTP206 prefix -> explicitly derived filtered metadata -> real CCXT fetch_markets/parse_market/set_markets; other markets absent; two OHLCV cases unresolved."
+  }
 }

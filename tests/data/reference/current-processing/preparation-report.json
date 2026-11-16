@@ -11,14 +11,12 @@
   "families": 25,
   "original_test_files": 50,
   "original_test_definitions": 124,
-  "verified_complete_pairs": 359,
-  "verified_input_datasets": 172,
+  "verified_complete_pairs": 360,
+  "verified_input_datasets": 173,
   "verified_expected": 362,
-  "unresolved_count": 3,
+  "unresolved_count": 2,
   "unresolved_reason_counts": {
-    "no_exact_static_key": 1,
-    "ccxt_request_timeout": 1,
-    "no_acquired_ohlcv_binding": 1
+    "ccxt_request_timeout": 2
   },
   "comparison_counts": {
     "finite_float64_bits": 853411,
@@ -30,7 +28,7 @@
     "category_none": 7096
   },
   "all_primary_files_unchanged": true,
-  "input_verification_limit": "Reviewed current-processing reconstructed inputs (87560a1), schema, full time grids and static request bindings; legacy inventory pin 8b0287e, 17 historical STMX cases from ed7787a. Actual generator, executed commit/config and historical quotation identity remain unknown. 3 unresolved still block full AC-04 and data-readiness.",
+  "input_verification_limit": "Current-processing reconstructed inputs (87560a164a3e1e9fbd1afdab4728e000cab70878), strict schema and full time grids; legacy inventory pin unchanged. Independent source-day replay and archive bit audit recorded in provenance. Ichimoku uses a new full-day request 2024-10-24..2025-01-31, not recovered original timestamps. Executed generator/config and historical quotation identity remain unknown. 2 unresolved; no task acceptance or readiness inferred.",
   "expected_files": [
     {
       "legacy_filename": "get_adl-btcusdt-5m-2022-07-01-2022-07-0514.test_dat",
@@ -2518,7 +2516,7 @@
           "kind": "number"
         }
       ],
-      "paired": false,
+      "paired": true,
       "independent_verification": "exact finite bits / NaN masks / categories"
     },
     {
@@ -9627,19 +9625,15 @@
   ],
   "unresolved": [
     {
-      "legacy_filename": "get_ichimoku-um_btcusdt-1d-2024-10-24-2025-01-319,26,52,25,27.test_dat",
-      "reason": "No exact static test key"
-    },
-    {
       "legacy_filename": "get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
       "reason": [
-        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/exchangeInfo"
+        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000&endTime=1683590399999"
       ]
     },
     {
       "legacy_filename": "get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat",
       "reason": [
-        "No acquired OHLCV binding"
+        "RequestTimeout: binanceusdm GET https://fapi.binance.com/fapi/v1/klines?interval=1d&limit=50&symbol=BTCUSDT&startTime=1580860800000"
       ]
     }
   ],
@@ -9654,7 +9648,7 @@
     "get_cci": 2,
     "get_chandelier": 4,
     "get_ema": 5,
-    "get_ichimoku": 2,
+    "get_ichimoku": 3,
     "get_keltner": 3,
     "get_macd": 4,
     "get_mfi": 3,
@@ -9672,7 +9666,7 @@
     "get_zig_zag": 88
   },
   "processing_commit": "87560a164a3e1e9fbd1afdab4728e000cab70878",
-  "complete_pair_family_count": 23,
+  "complete_pair_family_count": 24,
   "complete_pair_families": {
     "get_adl": 24,
     "get_adx": 22,
@@ -9683,6 +9677,7 @@
     "get_cci": 2,
     "get_chandelier": 4,
     "get_ema": 5,
+    "get_ichimoku": 3,
     "get_keltner": 3,
     "get_macd": 4,
     "get_mfi": 3,
@@ -9709,7 +9704,7 @@
     "get_cci": 2,
     "get_chandelier": 4,
     "get_ema": 5,
-    "get_ichimoku": 2,
+    "get_ichimoku": 3,
     "get_keltner": 3,
     "get_macd": 4,
     "get_mfi": 3,
@@ -9774,8 +9769,8 @@
     },
     "get_ichimoku": {
       "all_archived": 3,
-      "prepared_pairs": 2,
-      "complete": false
+      "prepared_pairs": 3,
+      "complete": true
     },
     "get_keltner": {
       "all_archived": 3,

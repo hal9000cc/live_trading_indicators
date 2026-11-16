@@ -86,7 +86,9 @@ def test_versioned_corpus_validates_offline_and_is_not_mutated(reference):
     assert result == {'datasets': report['verified_input_datasets'], 'cases': report['verified_complete_pairs']}
     assert report['verified_expected'] == report['archive_expected'] == 362
     assert report['archive_files'] == report['archive_expected'] + report['archive_zip']
-    assert report['complete'] is False and report['blocking_incomplete_pairs'] is True
+    assert report['complete'] is (result['cases'] == report['archive_expected']
+                                  and not report['unresolved'])
+    assert report['blocking_incomplete_pairs'] is bool(report['unresolved'])
     assert result['cases'] + report['unresolved_count'] == report['archive_expected']
     assert len(report['unresolved']) == report['unresolved_count']
     manifest = json.loads((reference / 'manifest.json').read_text())

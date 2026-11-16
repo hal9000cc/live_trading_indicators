@@ -1423,6 +1423,35 @@
       "provenance": "reconstructed"
     },
     {
+      "id": "ohlcv-294495aba797269288f6a520dc2599a2425d8e12a6cb534f778a592662ff779a-90ac8f506387a2e9c6ee1f3b386bbc8fa96f751674135301b6d49605f7f9bf68",
+      "path": "inputs/ohlcv-294495aba797269288f6a520dc2599a2425d8e12a6cb534f778a592662ff779a-90ac8f506387a2e9c6ee1f3b386bbc8fa96f751674135301b6d49605f7f9bf68.npz",
+      "sha256": "498529e3567d2d64d0e90abc94ecc3d8645f915e3fcdeb249389e735e7cf7819",
+      "rows": 100,
+      "time_unit": "ms",
+      "source": "binance",
+      "symbol": "um/btcusdt",
+      "timeframe": "1d",
+      "requested_range": [
+        "2024-10-24",
+        "2025-01-31"
+      ],
+      "actual_range": [
+        "2024-10-24T00:00:00.000Z",
+        "2025-01-31T00:00:00.000Z"
+      ],
+      "preprocessing": {
+        "restore_empty_bars": true,
+        "max_empty_bars_fraction": 1,
+        "max_empty_bars_consecutive": -1,
+        "endpoints_required": false,
+        "with_incomplete_bar": false,
+        "aggregation": "current LTI OHLCV requested timeframe"
+      },
+      "lti_commit": "87560a164a3e1e9fbd1afdab4728e000cab70878",
+      "acquired_at_utc": "2026-11-16T13:29:16.739282+00:00",
+      "provenance": "reconstructed"
+    },
+    {
       "id": "ohlcv-2f1963bf23d5fb7f68a1c9ecf2e2b82870b96cbc87a6233f78f0609857acfc1b-cee44f9565b976a6bded0e3ae5d892e79511d368178c9c6459c93edb687024bb",
       "path": "inputs/ohlcv-2f1963bf23d5fb7f68a1c9ecf2e2b82870b96cbc87a6233f78f0609857acfc1b-cee44f9565b976a6bded0e3ae5d892e79511d368178c9c6459c93edb687024bb.npz",
       "sha256": "10218b647405bb89ea6c7b32f8bdbe7cbf1b616d660cbab6f308f26aaa3e8be7",
@@ -11380,6 +11409,113 @@
         }
       ],
       "purpose": "Preserve tests/test_Ichimoku.py::test_ichimoku@15"
+    },
+    {
+      "id": "legacy-69fe0848f024910b-395ca70cc80a",
+      "dataset_id": "ohlcv-294495aba797269288f6a520dc2599a2425d8e12a6cb534f778a592662ff779a-90ac8f506387a2e9c6ee1f3b386bbc8fa96f751674135301b6d49605f7f9bf68",
+      "indicator": "Ichimoku",
+      "parameters": {
+        "period_short": 9,
+        "period_mid": 26,
+        "period_long": 52,
+        "offset_senkou": 25,
+        "offset_chikou": 27
+      },
+      "expected_path": "expected/legacy-69fe0848f024910b-395ca70cc80a.npz",
+      "expected_sha256": "3fd65bea603ad9065408ec8cb7973b4adfedbaae53fca08a52321f2a1f908baa",
+      "legacy_filename": "get_ichimoku-um_btcusdt-1d-2024-10-24-2025-01-319,26,52,25,27.test_dat",
+      "legacy_sha256": "69fe0848f024910bc8bee17ade7568fef462a3da02d99a4588c4dada94ca2016",
+      "generator_version": null,
+      "outputs": [
+        {
+          "name": "tenkan_sen",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "kijun_sen",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "senkou_span_a",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "senkou_span_b",
+          "dtype": "float64",
+          "kind": "number"
+        },
+        {
+          "name": "chikou_span",
+          "dtype": "float64",
+          "kind": "number"
+        }
+      ],
+      "comparison": [
+        {
+          "actual": "chikou",
+          "expected": "chikou_span",
+          "atol": 1e-08,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Original compare_with_nan slice and absolute tolerance."
+        },
+        {
+          "actual": "kijun",
+          "expected": "kijun_sen",
+          "atol": 1e-08,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Original compare_with_nan slice and absolute tolerance."
+        },
+        {
+          "actual": "senkou_a",
+          "expected": "senkou_span_a",
+          "atol": 1e-08,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Original compare_with_nan slice and absolute tolerance."
+        },
+        {
+          "actual": "senkou_b",
+          "expected": "senkou_span_b",
+          "atol": 1e-08,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Original compare_with_nan slice and absolute tolerance."
+        },
+        {
+          "actual": "tenkan",
+          "expected": "tenkan_sen",
+          "atol": 1e-08,
+          "rtol": 0.0,
+          "start": 0,
+          "stop": null,
+          "nan": "exact",
+          "time_shift": 0,
+          "actual_scale": 1.0,
+          "reason": "Original compare_with_nan slice and absolute tolerance."
+        }
+      ],
+      "purpose": "Preserve 82a4a6ede1dfa9952f8861e6abd4d08e90b2114d:tests/test_Ichimoku.py::test_ichimoku@14; 82a4a6ede1dfa9952f8861e6abd4d08e90b2114d:tests/common_test.py::get_ref_values@35; 82a4a6ede1dfa9952f8861e6abd4d08e90b2114d:tests/conftest.py::test_symbol@21; reconstructed explicit full-day request; original requested intraday timestamps and executed generator unknown; /home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-complete-reconstruction-20261116/ichimoku-mapping.json"
     },
     {
       "id": "legacy-a1afd2daf4bdce77-01fb04696dc7",
