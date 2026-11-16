@@ -1,8 +1,12 @@
 """Two complete real invocations only; report mutations live in validator unit tests."""
 import importlib
+from copy import deepcopy
+import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -22,6 +26,58 @@ RUNTIME_NODES = [
 ]
 
 
+def _expected_identity(parent_repo, output, report, reverse, started, finished):
+    """Bind real reports to persisted invocation and independent Git/payload inputs.
+
+    Paths/nonce/times are invocation observations, not constants; source identities,
+    module hashes, H/R inventories and code hashes are supplied independently.
+    Child spec files were written before pytest and retain the audited real roots.
+    """
+    directories = list(output.glob('source-context-report-*'))
+    assert len(directories) == 1, 'one fresh invocation directory is required'
+    directory = directories[0]
+    trusted = json.loads((directory / 'invocation.json').read_text())
+    assert trusted['report_dir'] == str(directory)
+    assert trusted['reverse'] is reverse
+    assert trusted['executable'] == sys.executable and trusted['python_version'] == sys.version
+    assert started <= dt.datetime.fromisoformat(trusted['started_at']) <= dt.datetime.fromisoformat(trusted['finished_at']) <= finished
+    assert trusted['contract_sha256'] == 'b3f2a0b4ef75bb2c56f316e5ba2d29f4c0c17aecb6f5f2c8ba99ee3b99f2c4e8'
+    head = subprocess.check_output(['git', '-C', str(parent_repo), 'rev-parse', 'HEAD'], text=True).strip()
+    files = ['context.py', 'run_contexts.py', 'producer_nodes.json', 'current_cases.py', 'conftest.py', '__init__.py']
+    expected_code = {'tests/source_contexts/' + name: hashlib.sha256(
+        (parent_repo / 'tests/source_contexts' / name).read_bytes()).hexdigest() for name in files}
+    assert trusted['code'] == dict(head=head, files=expected_code)
+    for relative in expected_code:
+        assert (parent_repo / relative).read_bytes() == subprocess.check_output(
+            ['git', '-C', str(parent_repo), 'show', head + ':' + relative])
+    for label, source_head, tree, relation in (
+            ('producer', PRODUCER, PROCESSING_TREE, 'pinned'), ('runtime', RUNTIME, RUNTIME_TREE, 'foreign')):
+        identity = trusted['contexts'][label]
+        assert (identity['head'], identity['src_tree'], identity['relation']) == (source_head, tree, relation)
+        for phase in ('collection', 'execution'):
+            spec = json.loads((directory / f'{label}-{phase}-spec.json').read_text())
+            assert spec['root'] == identity['root']
+            assert spec['run_id'] == trusted['run_id']
+        for name, relative in dict(lti='src/live_trading_indicators/__init__.py',
+                                   config='src/live_trading_indicators/config.py',
+                                   prepare='tools/testdata/prepare.py').items():
+            raw = subprocess.check_output(['git', '-C', str(parent_repo), 'show', source_head + ':' + relative])
+            assert identity['source_files'][name] == dict(path=str(Path(identity['root']) / relative),
+                                                        sha256=hashlib.sha256(raw).hexdigest())
+        if label == 'runtime':
+            payload = {name: expected_code[name] for name in expected_code
+                       if Path(name).name in ('current_cases.py', 'conftest.py', '__init__.py')}
+        else:
+            names = subprocess.check_output(['git', '-C', str(parent_repo), 'ls-tree', '-r', '--name-only',
+                                             PRODUCER, '--', 'tests/testdata'], text=True).splitlines()
+            payload = {name: hashlib.sha256(subprocess.check_output(
+                ['git', '-C', str(parent_repo), 'show', PRODUCER + ':' + name])).hexdigest() for name in names}
+        assert identity['payload'] == payload
+    # Copy before mutations; passing report['identity'] itself would not test binding.
+    assert report['identity'] == trusted
+    return deepcopy(trusted)
+
+
 @pytest.fixture(scope='module')
 def complete_invocations(parent_repo, tmp_path_factory):
     api = importlib.import_module('tests.source_contexts.context')
@@ -30,6 +86,8 @@ def complete_invocations(parent_repo, tmp_path_factory):
     protected = subprocess.check_output(['git', '-C', str(parent_repo), 'status', '--porcelain=v1', '--',
                                          'src', 'tools/testdata', 'tests/testdata', 'tests/data', 'tests/conftest.py'])
     reports = []
+    identities = []
+    failures = []
     foreign = output / 'unaudited-import-root'
     (foreign / 'live_trading_indicators').mkdir(parents=True)
     (foreign / 'live_trading_indicators/__init__.py').write_text(
@@ -38,14 +96,30 @@ def complete_invocations(parent_repo, tmp_path_factory):
         patch.setenv('PYTHONPATH', str(foreign))
         patch.setenv('PYTEST_ADDOPTS', '-k task012_no_nodes_should_match')
         patch.setenv('PYTEST_PLUGINS', 'task012_nonexistent_inherited_plugin')
+        patch.setenv('PYTHONHOME', str(foreign))
+        patch.setenv('PYTHONUSERBASE', str(foreign))
+        patch.setenv('PYTHONSTARTUP', str(foreign / 'must-not-be-executed.py'))
         for reverse in (False, True):
-            report = api.run_contexts(parent_repo, RUNTIME, report_dir=output / ('reverse' if reverse else 'normal'), reverse=reverse)
+            directory = output / ('reverse' if reverse else 'normal')
+            started = dt.datetime.now(dt.timezone.utc)
+            try:
+                report = api.run_contexts(parent_repo, RUNTIME, report_dir=directory, reverse=reverse)
+            except api.ContextError as exc:
+                # Attempt both actual orders, retaining hard failure. Never make a
+                # missing report into a success or a skipped integration check.
+                failures.append(f'reverse={reverse}: {exc}')
+                continue
+            identity = _expected_identity(parent_repo, directory, report, reverse, started, dt.datetime.now(dt.timezone.utc))
             assert api.validate_report(report, expected_producer_nodes=producer_nodes,
-                                       expected_runtime_nodes=RUNTIME_NODES, expected_identity=report['identity']) == {'producer': 140, 'runtime': 8}
+                                       expected_runtime_nodes=RUNTIME_NODES, expected_identity=identity) == {
+                                           'producer': len(producer_nodes), 'runtime': len(RUNTIME_NODES)}
             reports.append(report)
+            identities.append(identity)
     assert subprocess.check_output(['git', '-C', str(parent_repo), 'status', '--porcelain=v1', '--',
                                     'src', 'tools/testdata', 'tests/testdata', 'tests/data', 'tests/conftest.py']) == protected
-    return reports, producer_nodes
+    assert not failures, '\n'.join(failures)
+    assert len(reports) == 2
+    return reports, producer_nodes, identities
 
 
 def _assert_context(context, expected_head, expected_tree, expected_nodes, parent_repo):
@@ -65,7 +139,7 @@ def _assert_context(context, expected_head, expected_tree, expected_nodes, paren
 
 
 def test_actual_complete_producer_and_foreign_runtime_in_both_orders(complete_invocations, parent_repo):
-    reports, producer_nodes = complete_invocations
+    reports, producer_nodes, _ = complete_invocations
     for report in reports:
         assert report['schemaVersion'] == 1
         _assert_context(report['producer'], PRODUCER, PROCESSING_TREE, producer_nodes, parent_repo)
@@ -83,4 +157,21 @@ def test_fresh_invocation_identity_and_checkouts_prevent_report_replay(complete_
     api = importlib.import_module('tests.source_contexts.context')
     with pytest.raises(api.ContextError):
         api.validate_report(normal, expected_producer_nodes=complete_invocations[1],
-                            expected_runtime_nodes=RUNTIME_NODES, expected_identity=reverse['identity'])
+                            expected_runtime_nodes=RUNTIME_NODES, expected_identity=complete_invocations[2][1])
+
+
+def test_real_accepted_reports_reject_mutations_against_retained_caller_identity(complete_invocations):
+    from .test_report_validation import mutate_context
+    reports, hnodes, identities = complete_invocations
+    api = importlib.import_module('tests.source_contexts.context')
+    for report, identity in zip(reports, identities, strict=True):
+        assert api.validate_report(report, expected_producer_nodes=hnodes, expected_runtime_nodes=RUNTIME_NODES,
+                                   expected_identity=identity) == dict(producer=len(hnodes), runtime=len(RUNTIME_NODES))
+        for label in ('producer', 'runtime'):
+            for mutation in ('missing-result', 'duplicate-result', 'renamed-result', 'xml-wrong-classname',
+                             'raw-index', 'file-mode', 'cache-created', 'artifact-escape', 'xpass'):
+                damaged = deepcopy(report)
+                mutate_context(damaged[label], mutation)
+                with pytest.raises(api.ContextError):
+                    api.validate_report(damaged, expected_producer_nodes=hnodes, expected_runtime_nodes=RUNTIME_NODES,
+                                        expected_identity=identity)
