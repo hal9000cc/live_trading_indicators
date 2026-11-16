@@ -13,8 +13,9 @@ SYMBOLS = ('etcusdt', 'um/etcusdt', 'cm/ethusd_perp')
 @pytest.mark.parametrize('date,days', [(20220701, 1), ('2022-07-01', 2)], ids=['int', 'str'])
 def test_dates(binance_http, symbol, timeframe, at_constructor, date, days):
     end = date if days == 1 else '2022-07-02'
+    public_timeframe = lti.Timeframe.cast(timeframe)
     indicators = lti.Indicators('binance', date, end) if at_constructor else lti.Indicators('binance')
-    out = indicators.MA(symbol, timeframe, period=1) if at_constructor else indicators.MA(symbol, timeframe, date, end, period=1)
+    out = indicators.MA(symbol, public_timeframe, period=1) if at_constructor else indicators.MA(symbol, public_timeframe, date, end, period=1)
     minutes = int(timeframe[:-1]) * {'m': 1, 'h': 60, 'd': 1440}[timeframe[-1]]
     count = days * 1440 // minutes
     expected_time = np.datetime64('2022-07-01', 'ms') + np.arange(count) * np.timedelta64(minutes, 'm')

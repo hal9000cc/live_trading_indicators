@@ -66,10 +66,10 @@ pandas может выбрать свою единицу datetime, провер�
 | test_bad_parameters.py::test_bad_data (2018, um/ethusdt, endpoints=True) | test_bad_parameters.py::test_bad_data[20180701-um/ethusdt-True-True] | replaced: пустые котировки → QuotationDataNotFound |
 | test_bad_parameters.py::test_bad_data1, первое тело (перекрыто вторым!), 2020 um/etcusdt, endpoints=False, даты в pool / indicator | test_bad_parameters.py::test_bad_data[20200115-um/etcusdt-True/False-False] | replaced: возвращены оба потерянных Python-overwrite случая, настоящий restore отвергает все NaN |
 | test_bad_parameters.py::test_bad_data1, второе тело, endpoints=True, даты в pool / indicator | test_bad_parameters.py::test_bad_data[20200115-um/etcusdt-True/False-True] | replaced: оба исходных raises сохранены; матрица расширена для 2018 |
-| test_input_parameters.py::test_date_indicators_int, 3 symbols × 11 TF | test_input_parameters.py::test_dates[int-pool-*] | replaced: включительный однодневный диапазон, исходная длина; добавлены время/dtype/значения period=1 |
-| test_input_parameters.py::test_date_indicator_int, 3 × 11 | test_input_parameters.py::test_dates[int-indicator-*] | replaced: то же через даты в MA |
-| test_input_parameters.py::test_date_indicators_str, 3 × 11 | test_input_parameters.py::test_dates[str-pool-*] | replaced: включительный двухдневный диапазон и значения |
-| test_input_parameters.py::test_date_indicator_str, 3 × 11 | test_input_parameters.py::test_dates[str-indicator-*] | replaced: то же через даты в MA |
+| test_input_parameters.py::test_date_indicators_int, 3 symbols × 11 TF | test_input_parameters.py::test_dates[int-pool-*] | replaced: сохранён аргумент Timeframe enum; включительный однодневный диапазон, исходная длина; добавлены время/dtype/значения period=1 |
+| test_input_parameters.py::test_date_indicator_int, 3 × 11 | test_input_parameters.py::test_dates[int-indicator-*] | replaced: Timeframe enum через даты в MA |
+| test_input_parameters.py::test_date_indicators_str, 3 × 11 | test_input_parameters.py::test_dates[str-pool-*] | replaced: Timeframe enum, включительный двухдневный диапазон и значения |
+| test_input_parameters.py::test_date_indicator_str, 3 × 11 | test_input_parameters.py::test_dates[str-indicator-*] | replaced: Timeframe enum через даты в MA |
 | test_input_parameters.py::test_timeframe_str, 1m/5m/15m/30m/1h/2h/4h/6h/8h/12h/1d | test_input_parameters.py::test_timeframe_str | replaced: сохранены все 11 строковых TF, длины; добавлен точный шаг |
 | test_common.py::test_timeframe_cast | test_common.py::test_timeframe_cast | preserved: str/int час и исключение для None |
 | test_common.py::test_help | test_common.py::test_help | replaced: вместо print проверяется содержимое help(2), все имена |
