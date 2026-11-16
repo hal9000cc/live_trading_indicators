@@ -64,4 +64,3 @@ def test_two_ccxt(clear_data, history):
     np.testing.assert_array_equal(ohlcv1.close, np.full(48, 102.0))
     np.testing.assert_array_equal(ohlcv2.close, np.full(48, 103.0))
     assert (np.abs(ohlcv1.close - ohlcv2.close).max() < 100).all()
-
