@@ -246,9 +246,20 @@ def _xml_results(content, collection):
         mapping[key] = node
     root = ET.fromstring(content)
     _require(root.tag in ('testsuites', 'testsuite'), 'invalid JUnit root')
+    # Accept the flat pytest JUnit shape explicitly. Never silently ignore a nested
+    # testcase/outcome (including one hidden inside otherwise harmless metadata).
+    children = {'testsuites': {'testsuite'},
+                'testsuite': {'testcase', 'properties', 'system-out', 'system-err'},
+                'testcase': {'properties', 'failure', 'error', 'skipped', 'system-out', 'system-err'},
+                'properties': {'property'}, 'property': set(), 'failure': set(),
+                'error': set(), 'skipped': set(), 'system-out': set(), 'system-err': set()}
+    for element in root.iter():
+        _require(element.tag in children and all(child.tag in children[element.tag] for child in element),
+                 'unsupported JUnit nesting or element')
     suites = [root] if root.tag == 'testsuite' else list(root)
     _require(bool(suites) and all(suite.tag == 'testsuite' for suite in suites), 'invalid JUnit suites')
     records = []
+    totals = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
     for suite in suites:
         cases = suite.findall('testcase')
         _require(len(cases) > 0, 'empty JUnit suite')
@@ -266,6 +277,11 @@ def _xml_results(content, collection):
             records.append({'nodeid': mapping[key], 'outcome': outcome})
         for name, count in counts.items():
             _require(suite.get(name) == str(count), f'JUnit counter mismatch: {name}')
+            totals[name] += count
+    if root.tag == 'testsuites':
+        for name, count in totals.items():
+            # Pytest omits aggregate attributes; if supplied, they must be truthful.
+            _require(root.get(name) in (None, str(count)), f'JUnit aggregate counter mismatch: {name}')
     _nodes([record['nodeid'] for record in records], 'JUnit results')
     return records
 

@@ -139,6 +139,13 @@ source/code/payload/nonce и неизменность файлов. Незави
 identity отдельно: отчёт не аутентифицирует злоумышленника, подделавшего и report,
 и trusted expectation. Числа summary и текст «all passed» не служат доказательством.
 
+JUnit принимается в плоской форме pytest: `testsuite` либо `testsuites` с прямыми
+`testsuite`, а в них прямые `testcase`. Разрешены стандартные metadata properties,
+system-out/system-err и прямые outcomes; вложенные suites/testcases/outcomes и
+неизвестные элементы отклоняются целиком. Счётчики каждого suite обязательны;
+aggregate counters у `testsuites` необязательны (pytest их не пишет), но при наличии
+должны совпадать с суммой фактических testcase/outcomes во всех прямых suites.
+
 Nonzero child, missing/partial/stale output, duplicate/missing nodes, errors, skips,
 xfail/xpass/deselection, foreign import или несоответствие аудита дают `ContextError`
 и ненулевой CLI. При ошибке сохраняются logs/specs и `failure.json` в свежем каталоге;
