@@ -101,6 +101,7 @@ def valid_document(tmp_path):
         for phase in ('collection', 'execution'):
             audit = dict(run_id=identity['run_id'], phase=phase, root=str(root), head=head, src_tree=tree,
                          source_files=deepcopy(source_files), source_before=deepcopy(source_files),
+                         pytest_source_files=deepcopy(source_files), pytest_import_attempts=list(SOURCES), audit_imports=[],
                          code_sha256=identity['code']['files']['tests/source_contexts/context.py'], exit_code=0,
                          python_version=sys.version, pythonpath=[str(directory / 'bootstrap'), str(root),
                                                                str(root / 'src'), str(root / 'tests')],
@@ -108,6 +109,10 @@ def valid_document(tmp_path):
                              sha256=files['tests/conftest.py']['sha256'],
                              network_module=str(root / 'tests/support/network.py'),
                              environment_module=str(root / 'tests/support/environment.py')))
+            if label == 'runtime' and phase == 'collection':
+                audit['pytest_source_files']['prepare'] = None
+                audit['pytest_import_attempts'] = ['lti', 'config']
+                audit['audit_imports'] = ['prepare']
             ctx['audit'][phase] = audit
             ctx['artifacts'][phase + '_audit'] = artifact(directory, label + '-' + phase + '.json', json.dumps(audit))
         ctx['artifacts'].update(
@@ -158,6 +163,9 @@ AUDIT_MUTATIONS = [
     'absent', 'nonce', 'head', 'src', 'root', 'actual-file', 'actual-hash', 'source-before',
     'driver-hash', 'exit', 'python-version', 'inherited-root', 'missing-conftest',
     'wrong-conftest', 'foreign-network', 'foreign-environment', 'unbound-audit',
+    'missing-pytest-state', 'missing-pytest-lti', 'missing-pytest-config', 'foreign-pytest-file',
+    'foreign-pytest-hash', 'missing-audit-imports', 'hidden-audit-import', 'missing-attempts',
+    'unknown-attempt', 'bad-attempt-shape',
 ] + ['guard-' + name for name in GUARDS]
 
 
@@ -193,7 +201,9 @@ def mutate_context(ctx, mutation):
         replace_content(ctx['artifacts']['xml'], '<broken')
     elif mutation.startswith('xml-'):
         entry = ctx['artifacts']['xml']
-        suite = ET.fromstring(entry['content'])
+        root = ET.fromstring(entry['content'])
+        suite = root if root.tag == 'testsuite' else root.find('testsuite')
+        assert suite is not None
         case = suite.find('testcase')
         if mutation == 'xml-wrong-classname': case.set('classname', 'foreign.source.module')
         elif mutation == 'xml-wrong-file': case.set('file', 'foreign/source.py')
@@ -212,7 +222,7 @@ def mutate_context(ctx, mutation):
             status = mutation.removeprefix('xml-')
             ET.SubElement(case, status)
             suite.set(dict(failure='failures', error='errors', skipped='skipped')[status], '1')
-        replace_content(entry, ET.tostring(suite, encoding='unicode'))
+        replace_content(entry, ET.tostring(root, encoding='unicode'))
     elif mutation.startswith('forged-'):
         field = mutation.removeprefix('forged-')
         if field == 'head': ctx['head'] = 'fe' * 20
@@ -261,6 +271,16 @@ def mutate_audit(ctx, phase, mutation):
     elif mutation == 'wrong-conftest': audit['root_conftest']['sha256'] = 'bf' * 32
     elif mutation == 'foreign-network': audit['root_conftest']['network_module'] = '/foreign/network.py'
     elif mutation == 'foreign-environment': audit['root_conftest']['environment_module'] = '/foreign/environment.py'
+    elif mutation == 'missing-pytest-state': del audit['pytest_source_files']
+    elif mutation == 'missing-pytest-lti': audit['pytest_source_files']['lti'] = None
+    elif mutation == 'missing-pytest-config': audit['pytest_source_files']['config'] = None
+    elif mutation == 'foreign-pytest-file': audit['pytest_source_files']['lti']['path'] += '-foreign'
+    elif mutation == 'foreign-pytest-hash': audit['pytest_source_files']['lti']['sha256'] = 'ef' * 32
+    elif mutation == 'missing-audit-imports': del audit['audit_imports']
+    elif mutation == 'hidden-audit-import': audit['audit_imports'] = ['lti']
+    elif mutation == 'missing-attempts': del audit['pytest_import_attempts']
+    elif mutation == 'unknown-attempt': audit['pytest_import_attempts'].append('foreign')
+    elif mutation == 'bad-attempt-shape': audit['pytest_import_attempts'] = 'prepare'
     elif mutation.startswith('guard-'): audit['guard'][mutation.removeprefix('guard-')] = False
     elif mutation == 'unbound-audit':
         # Intentionally leave the embedded artifact unchanged.
@@ -353,6 +373,26 @@ def test_bad_nested_json_shape_raises_declared_error(api, valid_document, field)
 
 def test_context_error_is_the_documented_value_error(api):
     assert issubclass(api.ContextError, ValueError)
+
+
+@pytest.mark.parametrize('defect', ['execution-repair', 'attempted-missing-prepare', 'hidden-collection-probe',
+                                  'unnecessary-collection-probe'])
+def test_lazy_collection_audit_cannot_repair_execution_or_failed_import(api, valid_document, defect):
+    report, expected, hnodes, rnodes = valid_document
+    assert validate(api, report, expected, hnodes, rnodes) == dict(producer=len(hnodes), runtime=len(rnodes))
+    phase = 'execution' if defect == 'execution-repair' else 'collection'
+    ctx = report['runtime']
+    audit = ctx['audit'][phase]
+    if defect == 'execution-repair':
+        audit['pytest_source_files']['prepare'] = None
+        audit['pytest_import_attempts'] = ['lti', 'config']
+        audit['audit_imports'] = ['prepare']
+    elif defect == 'attempted-missing-prepare': audit['pytest_import_attempts'].append('prepare')
+    elif defect == 'hidden-collection-probe': audit['audit_imports'] = []
+    else: audit['pytest_source_files']['prepare'] = deepcopy(ctx['source_files']['prepare'])
+    bind_audit(ctx, phase)
+    with pytest.raises(api.ContextError):
+        validate(api, report, expected, hnodes, rnodes)
 
 
 @pytest.mark.parametrize('counter', ['tests', 'failures', 'errors', 'skipped'])

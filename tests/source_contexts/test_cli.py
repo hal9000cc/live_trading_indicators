@@ -162,3 +162,40 @@ print('inert context import verified')
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'inert context import verified' in result.stdout
     assert 'Error in sitecustomize' not in result.stderr
+
+
+def test_supervisor_guard_denies_app_sleep_and_preserves_actual_process_exit(parent_repo, child_env):
+    import sys
+    code = '''
+import subprocess, sys, time
+def _wait():
+    time.sleep(0)
+for call in (lambda: time.sleep(0), _wait):
+    try:
+        call()
+    except AssertionError as exc:
+        assert 'real sleep forbidden' in str(exc)
+    else:
+        raise AssertionError('application sleep was allowed')
+child = subprocess.Popen([sys.executable, '-B', '-c',
+    'import sys; sys.stdin.buffer.read(1); sys.exit(7)'], stdin=subprocess.PIPE)
+try:
+    try:
+        child.wait(timeout=0.01)
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        raise AssertionError('blocked child must time out')
+    child.communicate(input=b'x', timeout=30)
+    assert child.returncode == 7, child.returncode
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+print('app sleep denied; real timeout and exit7 verified')
+'''
+    result = subprocess.run([sys.executable, '-B', '-c', code], cwd=parent_repo, env=child_env,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'app sleep denied; real timeout and exit7 verified' in result.stdout
+    assert 'Error in sitecustomize' not in result.stderr
