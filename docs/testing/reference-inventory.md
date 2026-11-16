@@ -1,0 +1,612 @@
+# Инвентаризация архивных эталонов TASK-001
+
+Дата: 2026-11-16. Исходный код LTI и исходные тесты:
+`8b0287ec427898abead5a15e6c5042e019ab3b75`. Это отчёт реализации инструментов,
+не приёмка задачи и не подтверждение численного совпадения текущей LTI с архивом.
+Нормативная основа: [спецификация](../architecture/spec.md),
+[интерфейсы schema v1](../architecture/architecture.md),
+[постановка M1](../tasks/stages/M1.md). Эти документы опубликованы отдельно
+в архитектурной ветке `428ecbc`; их отсутствие в этой изолированной ветке ожидаемо.
+
+## Источники и полнота
+
+Read-only источник VM: `/home/t3agent/.t3/projects/live_trading_indicators.copy/tests/data`.
+В нём **362 `.test_dat` и дополнительно 10 ZIP**, всего 372 файла. Все перечислены ниже.
+25 семейств, 50 исходных `test_*.py`, 124 определения тестовых функций.
+Инвентаризация читает тесты через `git show` именно исходного SHA, без pytest collection,
+импорта тестов, зависимости от .NET и выполнения динамических дат.
+`common_test.py` и `conftest.py` прочитаны как описание исторического ключа,
+фикстур и абсолютных допусков. Версия генератора каждого эталона **неизвестна (`null`)**.
+
+343 файла имеют единственное точное соответствие статически воспроизводимому ключу
+теста: символ, timeframe, обе даты, порядок и строковое представление аргументов,
+набор полей и длина полной временной сетки. Это сопоставление, а не доказательство
+идентичности исторических котировок. Для 19 файлов точного ключа нет;
+они остаются `unresolved`. Отсутствие ключа не разрешает удалять архив.
+
+Для 17 файлов со `um_stmxusdt` текущий `test_symbols()` уже не задаёт этот символ;
+динамический Ichimoku датирован 2024-10-24…2025-01-31; `get_zig_zag-BTCUSDT-…`
+не совпадает с точным текущим символом `BTC/USDT:USDT`. Ни источник, ни параметры
+этих записей не восстанавливаются эвристикой. Raw suffix сохранён ниже и в JSON evidence.
+
+## Воспроизводимые команды для тестировщика
+
+Из корня своего checkout с интегрированными инструментами и неизменённым `src/`
+относительно исходного SHA. Используйте свой venv с установленной LTI и NumPy;
+для единственного длинного CCXT сценария также нужен extra `ccxt`.
+Подготовка окружения выполняется отдельно, вне pytest.
+
+```bash
+python3 -m venv /tmp/lti-task001-tester-venv
+/tmp/lti-task001-tester-venv/bin/python -m pip install -e '.[ccxt,pandas]' pytest
+```
+
+Следующие команды предполагают, что `python` — интерпретатор этого venv.
+Для промежуточных файлов выбирается новый каталог, не архив и не `~/.lti`.
+
+```bash
+work=$(mktemp -d /tmp/lti-task001-tester-XXXXXX)
+archive=/home/t3agent/.t3/projects/live_trading_indicators.copy/tests/data
+python -m tools.testdata inventory --archive "$archive" --output "$work/inventory.json"
+python -m tools.testdata acquire --inventory "$work/inventory.json" \
+  --cache "$work/cache" --output "$work/acquired"
+```
+
+`acquire` — **явная команда с сетью**, единственный сетевой entry point.
+Она использует только `Indicators(...).OHLCV(...)`, не вызывает расчёты индикаторов.
+Перед созданием Indicators перенаправляется существующая точка `config.get_home_folder`;
+HOME не меняется, пользовательские настройки не читаются. Кэш, источники, логи и БД
+пишутся в явно заданный каталог; настройки восстановления записываются в dataset.
+Проверяются pinned Git tree `src/`, отсутствие изменений `src/` и путь импортированной LTI.
+Повторить незавершённые запросы, сохранив успешные входы, можно явно:
+
+```bash
+python -m tools.testdata acquire --inventory "$work/inventory.json" \
+  --cache "$work/cache" --output "$work/acquired" --resume
+```
+
+Можно передать повторяемый `--only '<точное имя .test_dat>'` для одного сценария;
+остальные при импорте будут явно неполными. Отказ HTTP 403/451 регистрируется для
+всех запросов того же источника/рынка в этом запуске; таймауты не считаются
+доказательством постоянного отказа. Новый явный запуск `--resume` пробует их снова.
+Дальнейшие команды автономны:
+
+```bash
+python -m tools.testdata import --inventory "$work/inventory.json" --archive "$archive" \
+  --inputs-index "$work/acquired/index.json" --output "$work/corpus" --report "$work/import-report.json"
+python -m tools.testdata validate "$work/corpus/manifest.json"
+```
+
+Коды CLI: 0 — операция выполнена, 1 — нарушение схемы/данных/файлов,
+2 — подготовка завершена с `unresolved`. Код 2 нельзя засчитывать как полный перенос.
+`import` сохраняет все 362 результата и проверяет их, но в manifest включает
+только полные пары; несопоставленные expected NPZ остаются в отчёте с путём.
+`validate` проверяет целостность перечисленных пар, **не полноту архивного покрытия**:
+для неё обязательно читать `import-report.json`. Пустой корпус не проходит validate.
+`import` требует новый output, чтобы не смешать старые и новые файлы.
+
+Тестировщик независимо сверяет архив/NPZ, проверяет отрицательные случаи и лишь
+затем переносит пригодные файлы из `$work/corpus` в свой назначенный
+`tests/data/reference/`. Не переносите кэш, intermediate index и корпус с неразрешёнными
+парами как будто всё покрытие выполнено. Архив не нужен обычному pytest.
+
+## Python API и wire format
+
+Все функции инертны при import, без скрытого acquisition:
+
+- `tools.testdata.inventory.inventory(archive, source_root)` → JSON-совместимый inventory;
+  `scan_tests(source_root)` → `(tests, candidates)` исходного SHA.
+- `tools.testdata.prepare.fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)`
+  → acquisition index; **сам вызов явно разрешает сеть**. `only` — набор точных имён.
+- `tools.testdata.prepare.import_corpus(inventory, archive, inputs_index, output, report_path)`
+  → отчёт; `inputs_index` — путь к acquisition JSON.
+- `tools.testdata.schema.load_manifest(path)` проверяет JSON и верхний уровень;
+  `validate_corpus(path)` проверяет весь корпус и возвращает `datasets`, `cases`.
+- `read_legacy(path, case_id)`, `encode_outputs(values, case_id)`,
+  `verify_import(original, imported, case_id)` в `tools.testdata.legacy` — явные
+  операции одноразового локального импорта. Используется ограниченный NumPy unpickler,
+  без загрузки модулей генератора. Не применять к недоверенным pickle.
+- `CorpusError(ValueError)` содержит ID сценария; ошибка общего JSON имеет контекст
+  `manifest`, ошибка разделяемого dataset перечисляет связанные ID сценариев.
+
+Acquisition JSON: `lti_commit`, `datasets` (поля schema v1, относительный NPZ path),
+`bindings` (`legacy_filename` → dataset id), `unresolved` (имя, request, причина).
+Inventory JSON содержит `source_commit`, `fixture_domains`, `tests`, `files`,
+`unarchived_static_keys`; у архивного expected — hash, длина, outputs, legacy_key,
+все candidates и точная причина unresolved. Новый inventory всегда строится
+с исходного SHA, включая после интеграции новых тестов.
+
+Manifest имеет только `schema_version: 1`, `datasets`, `cases`.
+Обязательные поля соответствуют architecture.md; неизвестные поля отклоняются.
+`requested_range` — две включительные ISO даты; `actual_range` — первый и последний
+UTC timestamp с `Z`/`+00:00`, точно соответствующие целочисленной оси.
+Поддерживаются единицы `s/ms/us/ns` и фиксированные `m/h/d/w` timeframes этого архива.
+`preprocessing` явно содержит `restore_empty_bars`, `max_empty_bars_fraction`,
+`max_empty_bars_consecutive`, `endpoints_required`, `with_incomplete_bar`, `aggregation`.
+Полученные входы имеют `provenance: "reconstructed"`, полный SHA LTI и фактическое UTC-время.
+
+Input: ровно `time: int64`, `open/high/low/close/volume: float64`, все 1D одной длины.
+Сетка строго возрастает с шагом timeframe. Acquisition дополнительно требует полных
+включительных суток исходного статического сценария. При чтении сверяются actual_range,
+requested_range, длина и все hash; object NPZ запрещены (`allow_pickle=False`).
+Общий input id строится по полному содержимому: единица времени, порядок полей, dtype, shape, bytes,
+включая время. Совпадение имени и диапазона не является дедупликацией.
+
+Expected: все числа `float64` без приведения dtype; `is_reversal` — исходный
+`float64` с NaN, 0 и 1. `point_type` — `int8`: `0=None`, `1=H`, `-1=L`.
+`outputs` — список `{name, dtype, kind}`, где kind — `number`, `nullable_bool`,
+`category`; только category имеет `categories: {"0": null, "1": "H", "-1": "L"}`.
+Неподдерживаемый dtype/категория вызывает ошибку; отсутствие не превращается в false.
+Все исходные массивы хранятся целиком, включая прогрев и неиспользовавшиеся выходы.
+
+`parameters` — именованные аргументы публичного индикатора из исходного теста,
+с исходными JSON-типами; например `MA: {period: 2, ma_type: "ema"}`.
+`indicator` — имя публичного индикатора, family генератора остаётся в legacy_filename.
+`purpose` ссылается на все исходные node/строки, в том числе повторяющиеся вызовы.
+Case id детерминирован по hash архива и имени; имена входов определяются содержимым.
+
+`comparison` — список по каждому expected полю с ключами `actual`, `expected`,
+`atol`, `rtol: 0`, `start`, `stop` (null = конец), `nan: "exact"`, `time_shift: 0`,
+`actual_scale`, `reason`. Пустой срез запрещён. `actual: null` означает
+**сохранённый, но исходно не проверявшийся выход**, а не разрешение пропустить
+новую обязательную проверку. `actual_scale: 100` сохраняет исходное сравнение ROC.
+Сами expected не масштабируются. SAR требует отдельного правила TASK-003:
+исходный тест сравнивал `abs(signal)` с флагом после временного заполнения отсутствия нулём;
+в корпусе этот NaN сохраняется. Не применять к SAR обычное числовое сравнение без
+обсуждения этой исторической семантики. Для ZigZag нет выдуманного численного допуска:
+исходное выражение `< 0.02` не было assertion, остальные выходы не сравнивались.
+TASK-003 должен явно устранить недостаток проверки без удаления данных/ослабления контракта.
+
+Абсолютные допуски исходного helper: обычно `1e-8`; CCI/VWMA `1e-9`, ADL/VWAP `1e-6`,
+ADX pdi/mdi `1e-5` после 200 баров. ATR tr — после 1, atr/atrp — после 300;
+Keltner upper/lower/width — после 400; Chandelier и Supertrend — после 500.
+Остальные срезы — от 0. Stochastic oscillator исходно проверялся только при smooth=1.
+Никакой relative tolerance автоматически не добавляется; история входа не обрезается.
+
+## Фактический пробный запуск кодера
+
+Временный корпус: `/tmp/lti-task001-coder-corpus`; acquisition index:
+`/tmp/lti-task001-coder-acquired/index.json`; изолированный кэш:
+`/tmp/lti-task001-coder-cache`. Они находятся вне Git; копирование корпуса в
+назначенные тестировщику пути здесь не выполнялось.
+
+Получены **107 общих входов для 180 полных пар**. `validate` этих пар проходит.
+Всего **182 unresolved**: 19 без точного статического ключа, 162 таймаута чтения
+Binance, 1 `ccxt.binanceusdm RequestTimeout` при `exchangeInfo` для длинного ZigZag.
+После первого получения выполнялась явная повторная попытка для отсутствовавших
+входов. Ошибки текущего источника не доказывают отсутствие исторических котировок;
+нужен успешный повторный acquisition либо отдельное решение по оставшимся записям.
+
+Временный корпус содержит expected NPZ **всех 362** архивов, включая неполные пары.
+Отдельная сверка подтвердила 853411 конечных значений float64 (побитово),
+10017 NaN (точные маски), 9278 категорий ZigZag и сохранение 35 отсутствующих флагов.
+SHA-256 всех 372 первичных файлов сохранился. Ничего не рассчитывалось через
+проверяемые индикаторы или .NET. Это аудит импорта кодером, независимый тестировщик
+должен провести собственную сверку.
+
+18 проверок кодера включают инертный import при запрещённых socket constructors,
+NaN/signed zero/nullable bool/H-L-None, неоднозначный ключ, объединение одинаковых
+входов и ошибки файлов/хешей/схемы/dtype/времени/длины. `compileall` и `diff --check`
+проходят. `python -m pytest tests/testdata -q` выполнена: exit 4, каталог отсутствует
+в исходной ветке и принадлежит независимому тестировщику. Этот запуск не считается
+успешной проверкой task-tests. Численная регрессия текущих индикаторов не запускалась.
+
+## Evidence и выполненные проверки
+
+Ресурс VM (в Git не переносится):
+[/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-coder-preparation-20261116/](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-coder-preparation-20261116/).
+
+В нём inventory с SHA-256 каждого исходного файла, полный import-report,
+независимый от процедуры encode аудит чисел/масок/категорий, отчёты отрицательных
+проверок, исходные команды и фактические результаты acquisition. Это проверки кодера;
+независимое тестирование и ревью выполняются другими исполнителями.
+Наличие неполных пар блокирует соответствующее покрытие TASK-003, а не скрывается skip/xfail.
+
+## Семейства
+
+| Семейство | Архивов | matched | unresolved |
+| --- | ---: | ---: | ---: |
+| `get_adl` | 24 | 22 | 2 |
+| `get_adx` | 22 | 20 | 2 |
+| `get_aroon` | 33 | 30 | 3 |
+| `get_atr` | 2 | 2 | 0 |
+| `get_awesome` | 4 | 4 | 0 |
+| `get_bollinger_bands` | 5 | 5 | 0 |
+| `get_cci` | 2 | 2 | 0 |
+| `get_chandelier` | 4 | 4 | 0 |
+| `get_ema` | 5 | 5 | 0 |
+| `get_ichimoku` | 3 | 2 | 1 |
+| `get_keltner` | 3 | 3 | 0 |
+| `get_macd` | 4 | 4 | 0 |
+| `get_mfi` | 3 | 3 | 0 |
+| `get_obv` | 1 | 1 | 0 |
+| `get_parabolic_sar` | 6 | 6 | 0 |
+| `get_roc` | 2 | 2 | 0 |
+| `get_rsi` | 5 | 5 | 0 |
+| `get_stoch` | 105 | 105 | 0 |
+| `get_super_trend` | 2 | 2 | 0 |
+| `get_tema` | 4 | 4 | 0 |
+| `get_trix` | 4 | 4 | 0 |
+| `get_vwap` | 22 | 20 | 2 |
+| `get_vwma` | 2 | 2 | 0 |
+| `get_williams_r` | 5 | 5 | 0 |
+| `get_zig_zag` | 90 | 81 | 9 |
+
+## Каждый первичный файл
+
+Для matched показаны именованные параметры LTI; для unresolved — исходный suffix без догадок.
+
+| Файл | Строк | Статус | Параметры / пояснение |
+| --- | ---: | --- | --- |
+| `BTCUSDT-1h-2022-09-07.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `BTCUSDT-1h-2022-09-08.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `BTCUSDT-1m-2022-09-05.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `BTCUSDT-1m-2022-09-06.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `BTCUSD_PERP-1m-2022-10-24.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `BTCUSD_PERP-1m-2022-10-25.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `ETHUSDT-1h-2022-08-24.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `ETHUSDT-1h-2022-08-25.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `ETHUSDT-1m-2022-08-14.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `ETHUSDT-1m-2022-08-15.zip` | — | retained-original | Исходный ZIP OHLCV; не эталон индикатора |
+| `get_adl-btcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-btcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-cm_btcusd_perp-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-cm_btcusd_perp-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-cm_etcusd_perp-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-cm_etcusd_perp-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-cm_ethusd_perp-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-cm_ethusd_perp-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-etcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-etcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-ethusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-ethusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-um_btcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-um_btcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-um_etcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-um_etcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-um_ethusdt-1m-2022-07-10-2022-07-1514.test_dat` | 8640 | matched | {"ma_period": 14} |
+| `get_adl-um_ethusdt-1m-2022-07-10-2022-07-152.test_dat` | 8640 | matched | {"ma_period": 2} |
+| `get_adl-um_ethusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-um_ethusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adl-um_stmxusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | unresolved | No exact static test key; suffix=14 |
+| `get_adl-um_stmxusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | unresolved | No exact static test key; suffix=2 |
+| `get_adl-um_xrpusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"ma_period": 14} |
+| `get_adl-um_xrpusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"ma_period": 2} |
+| `get_adx-btcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-btcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-cm_btcusd_perp-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-cm_btcusd_perp-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-cm_etcusd_perp-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-cm_etcusd_perp-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-cm_ethusd_perp-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-cm_ethusd_perp-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-etcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-etcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-ethusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-ethusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-um_btcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-um_btcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-um_etcusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-um_etcusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-um_ethusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-um_ethusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_adx-um_stmxusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | unresolved | No exact static test key; suffix=14 |
+| `get_adx-um_stmxusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | unresolved | No exact static test key; suffix=2 |
+| `get_adx-um_xrpusdt-5m-2022-07-01-2022-07-0514.test_dat` | 1440 | matched | {"period": 14, "smooth": 14} |
+| `get_adx-um_xrpusdt-5m-2022-07-01-2022-07-052.test_dat` | 1440 | matched | {"period": 2, "smooth": 2} |
+| `get_aroon-btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-btcusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-btcusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-cm_btcusd_perp-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-cm_btcusd_perp-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-cm_btcusd_perp-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-cm_etcusd_perp-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-cm_etcusd_perp-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-cm_etcusd_perp-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-cm_ethusd_perp-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-cm_ethusd_perp-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-cm_ethusd_perp-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-etcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-etcusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-etcusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-ethusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-ethusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-ethusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-um_btcusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-um_btcusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-um_etcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-um_etcusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-um_etcusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-um_ethusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-um_ethusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-um_ethusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_aroon-um_stmxusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | unresolved | No exact static test key; suffix=2 |
+| `get_aroon-um_stmxusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | unresolved | No exact static test key; suffix=7 |
+| `get_aroon-um_stmxusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | unresolved | No exact static test key; suffix=14 |
+| `get_aroon-um_xrpusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_aroon-um_xrpusdt-5m-2022-07-02-2022-07-107.test_dat` | 2592 | matched | {"period": 7} |
+| `get_aroon-um_xrpusdt-5m-2022-07-03-2022-07-1014.test_dat` | 2304 | matched | {"period": 14} |
+| `get_atr-um_btcusdt-5m-2022-07-01-2022-07-1014.test_dat` | 2880 | matched | {"smooth": 14} |
+| `get_atr-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"smooth": 2} |
+| `get_awesome-um_btcusdt-5m-2022-07-01-2022-07-1012,20.test_dat` | 2880 | matched | {"period_fast": 12, "period_slow": 20} |
+| `get_awesome-um_btcusdt-5m-2022-07-01-2022-07-1015,20.test_dat` | 2880 | matched | {"period_fast": 15, "period_slow": 20} |
+| `get_awesome-um_btcusdt-5m-2022-07-01-2022-07-102,5.test_dat` | 2880 | matched | {"period_fast": 2, "period_slow": 5} |
+| `get_awesome-um_btcusdt-5m-2022-07-01-2022-07-103,7.test_dat` | 2880 | matched | {"period_fast": 3, "period_slow": 7} |
+| `get_bollinger_bands-um_btcusdt-1h-2022-07-01-2022-07-054,2.test_dat` | 120 | matched | {"period": 4, "deviation": 2} |
+| `get_bollinger_bands-um_btcusdt-5m-2022-07-01-2022-07-102,1.test_dat` | 2880 | matched | {"period": 2, "deviation": 1} |
+| `get_bollinger_bands-um_btcusdt-5m-2022-07-01-2022-07-102,2.test_dat` | 2880 | matched | {"period": 2, "deviation": 2} |
+| `get_bollinger_bands-um_btcusdt-5m-2022-07-01-2022-07-1020,1.test_dat` | 2880 | matched | {"period": 20, "deviation": 1} |
+| `get_bollinger_bands-um_btcusdt-5m-2022-07-01-2022-07-1020,3.test_dat` | 2880 | matched | {"period": 20, "deviation": 3} |
+| `get_cci-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_cci-um_btcusdt-5m-2022-07-01-2022-07-1020.test_dat` | 2880 | matched | {"period": 20} |
+| `get_chandelier-um_btcusdt-5m-2022-07-01-2022-07-102,3,LONG.test_dat` | 2880 | matched | {"period": 2, "multiplier": 3} |
+| `get_chandelier-um_btcusdt-5m-2022-07-01-2022-07-102,3,SHORT.test_dat` | 2880 | matched | {"period": 2, "multiplier": 3} |
+| `get_chandelier-um_btcusdt-5m-2022-07-01-2022-07-1020,2.5,LONG.test_dat` | 2880 | matched | {"period": 20, "multiplier": 2.5} |
+| `get_chandelier-um_btcusdt-5m-2022-07-01-2022-07-1020,2.5,SHORT.test_dat` | 2880 | matched | {"period": 20, "multiplier": 2.5} |
+| `get_ema-um_btcusdt-5m-2022-07-01-2022-07-101.test_dat` | 2880 | matched | {"period": 1, "ma_type": "ema"} |
+| `get_ema-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2, "ma_type": "ema"} |
+| `get_ema-um_btcusdt-5m-2022-07-01-2022-07-105.test_dat` | 2880 | matched | {"period": 5, "ma_type": "ema"} |
+| `get_ema-um_btcusdt-5m-2022-07-01-2022-07-2210.test_dat` | 6336 | matched | {"period": 10, "ma_type": "ema"} |
+| `get_ema-um_btcusdt-5m-2022-07-01-2022-07-318.test_dat` | 8928 | matched | {"period": 8, "ma_type": "ema"} |
+| `get_ichimoku-um_btcusdt-1d-2022-07-01-2023-01-139,26,52,25,27.test_dat` | 197 | matched | {"period_short": 9, "period_mid": 26, "period_long": 52, "offset_senkou": 25, "offset_chikou": 27} |
+| `get_ichimoku-um_btcusdt-1d-2022-07-01-2023-01-139,26,52,26,26.test_dat` | 197 | matched | {"period_short": 9, "period_mid": 26, "period_long": 52, "offset_senkou": 26, "offset_chikou": 26} |
+| `get_ichimoku-um_btcusdt-1d-2024-10-24-2025-01-319,26,52,25,27.test_dat` | 100 | unresolved | No exact static test key; suffix=9,26,52,25,27 |
+| `get_keltner-um_btcusdt-5m-2022-07-01-2022-07-1010,3,7.test_dat` | 2880 | matched | {"period": 10, "multiplier": 3, "period_atr": 7} |
+| `get_keltner-um_btcusdt-5m-2022-07-01-2022-07-102,1,2.test_dat` | 2880 | matched | {"period": 2, "multiplier": 1, "period_atr": 2} |
+| `get_keltner-um_btcusdt-5m-2022-07-01-2022-07-105,2,5.test_dat` | 2880 | matched | {"period": 5, "multiplier": 2, "period_atr": 5} |
+| `get_macd-um_btcusdt-5m-2022-07-01-2022-07-1014,21,3.test_dat` | 2880 | matched | {"period_short": 14, "period_long": 21, "period_signal": 3, "ma_type_signal": "ema"} |
+| `get_macd-um_btcusdt-5m-2022-07-01-2022-07-102,3,1.test_dat` | 2880 | matched | {"period_short": 2, "period_long": 3, "period_signal": 1, "ma_type_signal": "ema"} |
+| `get_macd-um_btcusdt-5m-2022-07-01-2022-07-102,3,2.test_dat` | 2880 | matched | {"period_short": 2, "period_long": 3, "period_signal": 2, "ma_type_signal": "ema"} |
+| `get_macd-um_btcusdt-5m-2022-07-01-2022-07-108,14,1.test_dat` | 2880 | matched | {"period_short": 8, "period_long": 14, "period_signal": 1, "ma_type_signal": "ema"} |
+| `get_mfi-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_mfi-um_btcusdt-5m-2022-07-01-2022-07-1020.test_dat` | 2880 | matched | {"period": 20} |
+| `get_mfi-um_btcusdt-5m-2022-07-01-2022-07-103.test_dat` | 2880 | matched | {"period": 3} |
+| `get_obv-um_btcusdt-5m-2022-07-01-2022-07-10.test_dat` | 2880 | matched | {} |
+| `get_parabolic_sar-um_btcusdt-5m-2022-07-01-2022-07-100.02,0.2,0.02.test_dat` | 2880 | matched | {"start": 0.02, "maximum": 0.2, "increment": 0.02} |
+| `get_parabolic_sar-um_btcusdt-5m-2022-07-02-2022-07-100.02,0.2,0.01.test_dat` | 2592 | matched | {"start": 0.01, "maximum": 0.2, "increment": 0.02} |
+| `get_parabolic_sar-um_btcusdt-5m-2022-07-03-2022-07-100.01,0.3,0.02.test_dat` | 2304 | matched | {"start": 0.02, "maximum": 0.3, "increment": 0.01} |
+| `get_parabolic_sar-um_btcusdt-5m-2022-07-04-2022-07-100.02,0.2,0.02.test_dat` | 2016 | matched | {"start": 0.02, "maximum": 0.2, "increment": 0.02} |
+| `get_parabolic_sar-um_btcusdt-5m-2022-07-05-2022-07-100.02,0.2,0.01.test_dat` | 1728 | matched | {"start": 0.01, "maximum": 0.2, "increment": 0.02} |
+| `get_parabolic_sar-um_btcusdt-5m-2022-07-06-2022-07-100.01,0.3,0.02.test_dat` | 1440 | matched | {"start": 0.02, "maximum": 0.3, "increment": 0.01} |
+| `get_roc-um_btcusdt-5m-2022-07-01-2022-07-1014,14.test_dat` | 2880 | matched | {"period": 14} |
+| `get_roc-um_btcusdt-5m-2022-07-01-2022-07-102,14.test_dat` | 2880 | matched | {"period": 2} |
+| `get_rsi-um_btcusdt-5m-2022-07-01-2022-07-101.test_dat` | 2880 | matched | {"period": 1} |
+| `get_rsi-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_rsi-um_btcusdt-5m-2022-07-01-2022-07-105.test_dat` | 2880 | matched | {"period": 5} |
+| `get_rsi-um_btcusdt-5m-2022-07-01-2022-07-2222.test_dat` | 6336 | matched | {"period": 22} |
+| `get_rsi-um_btcusdt-5m-2022-07-01-2022-07-3122.test_dat` | 8928 | matched | {"period": 22} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-101,5,3.test_dat` | 20 | matched | {"period": 1, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-102,5,3.test_dat` | 20 | matched | {"period": 2, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-221,1,1.test_dat` | 44 | matched | {"period": 1, "period_d": 1, "smooth": 1} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-221,5,1.test_dat` | 44 | matched | {"period": 1, "period_d": 5, "smooth": 1} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2212,5,3.test_dat` | 44 | matched | {"period": 12, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2213,5,3.test_dat` | 44 | matched | {"period": 13, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2214,5,3.test_dat` | 44 | matched | {"period": 14, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2215,5,3.test_dat` | 44 | matched | {"period": 15, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2216,5,3.test_dat` | 44 | matched | {"period": 16, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2217,5,3.test_dat` | 44 | matched | {"period": 17, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2218,5,3.test_dat` | 44 | matched | {"period": 18, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2219,5,3.test_dat` | 44 | matched | {"period": 19, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2220,5,3.test_dat` | 44 | matched | {"period": 20, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-2221,5,3.test_dat` | 44 | matched | {"period": 21, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-12h-2022-07-01-2022-07-3122,5,3.test_dat` | 62 | matched | {"period": 22, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-101,5,3.test_dat` | 10 | matched | {"period": 1, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-102,5,3.test_dat` | 10 | matched | {"period": 2, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-221,1,1.test_dat` | 22 | matched | {"period": 1, "period_d": 1, "smooth": 1} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-221,5,1.test_dat` | 22 | matched | {"period": 1, "period_d": 5, "smooth": 1} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2212,5,3.test_dat` | 22 | matched | {"period": 12, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2213,5,3.test_dat` | 22 | matched | {"period": 13, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2214,5,3.test_dat` | 22 | matched | {"period": 14, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2215,5,3.test_dat` | 22 | matched | {"period": 15, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2216,5,3.test_dat` | 22 | matched | {"period": 16, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2217,5,3.test_dat` | 22 | matched | {"period": 17, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2218,5,3.test_dat` | 22 | matched | {"period": 18, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2219,5,3.test_dat` | 22 | matched | {"period": 19, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2220,5,3.test_dat` | 22 | matched | {"period": 20, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-2221,5,3.test_dat` | 22 | matched | {"period": 21, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1d-2022-07-01-2022-07-3122,5,3.test_dat` | 31 | matched | {"period": 22, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-101,5,3.test_dat` | 240 | matched | {"period": 1, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-102,5,3.test_dat` | 240 | matched | {"period": 2, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-221,1,1.test_dat` | 528 | matched | {"period": 1, "period_d": 1, "smooth": 1} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-221,5,1.test_dat` | 528 | matched | {"period": 1, "period_d": 5, "smooth": 1} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2212,5,3.test_dat` | 528 | matched | {"period": 12, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2213,5,3.test_dat` | 528 | matched | {"period": 13, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2214,5,3.test_dat` | 528 | matched | {"period": 14, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2215,5,3.test_dat` | 528 | matched | {"period": 15, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2216,5,3.test_dat` | 528 | matched | {"period": 16, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2217,5,3.test_dat` | 528 | matched | {"period": 17, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2218,5,3.test_dat` | 528 | matched | {"period": 18, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2219,5,3.test_dat` | 528 | matched | {"period": 19, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2220,5,3.test_dat` | 528 | matched | {"period": 20, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-2221,5,3.test_dat` | 528 | matched | {"period": 21, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-1h-2022-07-01-2022-07-3122,5,3.test_dat` | 744 | matched | {"period": 22, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-101,5,3.test_dat` | 120 | matched | {"period": 1, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-102,5,3.test_dat` | 120 | matched | {"period": 2, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-221,1,1.test_dat` | 264 | matched | {"period": 1, "period_d": 1, "smooth": 1} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-221,5,1.test_dat` | 264 | matched | {"period": 1, "period_d": 5, "smooth": 1} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2212,5,3.test_dat` | 264 | matched | {"period": 12, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2213,5,3.test_dat` | 264 | matched | {"period": 13, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2214,5,3.test_dat` | 264 | matched | {"period": 14, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2215,5,3.test_dat` | 264 | matched | {"period": 15, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2216,5,3.test_dat` | 264 | matched | {"period": 16, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2217,5,3.test_dat` | 264 | matched | {"period": 17, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2218,5,3.test_dat` | 264 | matched | {"period": 18, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2219,5,3.test_dat` | 264 | matched | {"period": 19, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2220,5,3.test_dat` | 264 | matched | {"period": 20, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-2221,5,3.test_dat` | 264 | matched | {"period": 21, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-2h-2022-07-01-2022-07-3122,5,3.test_dat` | 372 | matched | {"period": 22, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-101,5,3.test_dat` | 60 | matched | {"period": 1, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-102,5,3.test_dat` | 60 | matched | {"period": 2, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-221,1,1.test_dat` | 132 | matched | {"period": 1, "period_d": 1, "smooth": 1} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-221,5,1.test_dat` | 132 | matched | {"period": 1, "period_d": 5, "smooth": 1} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2212,5,3.test_dat` | 132 | matched | {"period": 12, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2213,5,3.test_dat` | 132 | matched | {"period": 13, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2214,5,3.test_dat` | 132 | matched | {"period": 14, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2215,5,3.test_dat` | 132 | matched | {"period": 15, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2216,5,3.test_dat` | 132 | matched | {"period": 16, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2217,5,3.test_dat` | 132 | matched | {"period": 17, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2218,5,3.test_dat` | 132 | matched | {"period": 18, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2219,5,3.test_dat` | 132 | matched | {"period": 19, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2220,5,3.test_dat` | 132 | matched | {"period": 20, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-2221,5,3.test_dat` | 132 | matched | {"period": 21, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-4h-2022-07-01-2022-07-3122,5,3.test_dat` | 186 | matched | {"period": 22, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-101,5,3.test_dat` | 40 | matched | {"period": 1, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-102,5,3.test_dat` | 40 | matched | {"period": 2, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-221,1,1.test_dat` | 88 | matched | {"period": 1, "period_d": 1, "smooth": 1} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-221,5,1.test_dat` | 88 | matched | {"period": 1, "period_d": 5, "smooth": 1} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2212,5,3.test_dat` | 88 | matched | {"period": 12, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2213,5,3.test_dat` | 88 | matched | {"period": 13, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2214,5,3.test_dat` | 88 | matched | {"period": 14, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2215,5,3.test_dat` | 88 | matched | {"period": 15, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2216,5,3.test_dat` | 88 | matched | {"period": 16, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2217,5,3.test_dat` | 88 | matched | {"period": 17, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2218,5,3.test_dat` | 88 | matched | {"period": 18, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2219,5,3.test_dat` | 88 | matched | {"period": 19, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2220,5,3.test_dat` | 88 | matched | {"period": 20, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-2221,5,3.test_dat` | 88 | matched | {"period": 21, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-6h-2022-07-01-2022-07-3122,5,3.test_dat` | 124 | matched | {"period": 22, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-101,5,3.test_dat` | 30 | matched | {"period": 1, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-102,5,3.test_dat` | 30 | matched | {"period": 2, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-221,1,1.test_dat` | 66 | matched | {"period": 1, "period_d": 1, "smooth": 1} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-221,5,1.test_dat` | 66 | matched | {"period": 1, "period_d": 5, "smooth": 1} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2212,5,3.test_dat` | 66 | matched | {"period": 12, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2213,5,3.test_dat` | 66 | matched | {"period": 13, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2214,5,3.test_dat` | 66 | matched | {"period": 14, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2215,5,3.test_dat` | 66 | matched | {"period": 15, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2216,5,3.test_dat` | 66 | matched | {"period": 16, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2217,5,3.test_dat` | 66 | matched | {"period": 17, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2218,5,3.test_dat` | 66 | matched | {"period": 18, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2219,5,3.test_dat` | 66 | matched | {"period": 19, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2220,5,3.test_dat` | 66 | matched | {"period": 20, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-2221,5,3.test_dat` | 66 | matched | {"period": 21, "period_d": 5, "smooth": 3} |
+| `get_stoch-um_btcusdt-8h-2022-07-01-2022-07-3122,5,3.test_dat` | 93 | matched | {"period": 22, "period_d": 5, "smooth": 3} |
+| `get_super_trend-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_super_trend-um_btcusdt-5m-2022-07-01-2022-07-1020.test_dat` | 2880 | matched | {"period": 20} |
+| `get_tema-um_btcusdt-5m-2022-07-01-2022-07-101.test_dat` | 2880 | matched | {"period": 1} |
+| `get_tema-um_btcusdt-5m-2022-07-01-2022-07-1014.test_dat` | 2880 | matched | {"period": 14} |
+| `get_tema-um_btcusdt-5m-2022-07-01-2022-07-1022.test_dat` | 2880 | matched | {"period": 22} |
+| `get_tema-um_btcusdt-5m-2022-07-01-2022-07-105.test_dat` | 2880 | matched | {"period": 5} |
+| `get_trix-um_btcusdt-5m-2022-07-01-2022-07-101.test_dat` | 2880 | matched | {"period": 1} |
+| `get_trix-um_btcusdt-5m-2022-07-01-2022-07-1014.test_dat` | 2880 | matched | {"period": 14} |
+| `get_trix-um_btcusdt-5m-2022-07-01-2022-07-1022.test_dat` | 2880 | matched | {"period": 22} |
+| `get_trix-um_btcusdt-5m-2022-07-01-2022-07-105.test_dat` | 2880 | matched | {"period": 5} |
+| `get_vwap-btcusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-btcusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-cm_btcusd_perp-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-cm_btcusd_perp-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-cm_etcusd_perp-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-cm_etcusd_perp-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-cm_ethusd_perp-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-cm_ethusd_perp-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-etcusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-etcusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-ethusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-ethusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-um_btcusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-um_btcusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-um_etcusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-um_etcusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-um_ethusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-um_ethusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwap-um_stmxusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | unresolved | No exact static test key; suffix= |
+| `get_vwap-um_stmxusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | unresolved | No exact static test key; suffix= |
+| `get_vwap-um_xrpusdt-1h-2022-07-10-2022-07-15.test_dat` | 144 | matched | {} |
+| `get_vwap-um_xrpusdt-5m-2022-07-01-2022-07-05.test_dat` | 1440 | matched | {} |
+| `get_vwma-um_btcusdt-5m-2022-07-01-2022-07-1014.test_dat` | 2880 | matched | {"period": 14} |
+| `get_vwma-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_williams_r-um_btcusdt-5m-2022-07-01-2022-07-101.test_dat` | 2880 | matched | {"period": 1} |
+| `get_williams_r-um_btcusdt-5m-2022-07-01-2022-07-102.test_dat` | 2880 | matched | {"period": 2} |
+| `get_williams_r-um_btcusdt-5m-2022-07-01-2022-07-105.test_dat` | 2880 | matched | {"period": 5} |
+| `get_williams_r-um_btcusdt-5m-2022-07-01-2022-07-2222.test_dat` | 6336 | matched | {"period": 22} |
+| `get_williams_r-um_btcusdt-5m-2022-07-01-2022-07-3122.test_dat` | 8928 | matched | {"period": 22} |
+| `get_zig_zag-BTCUSDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat` | 1339 | unresolved | No exact static test key; suffix=HIGH_LOW,50.0 |
+| `get_zig_zag-BTC_USDT:USDT-1d-2019-09-08-2023-05-08HIGH_LOW,50.0.test_dat` | 1339 | matched | {"delta": 0.5} |
+| `get_zig_zag-btcusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-btcusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-btcusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-btcusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-btcusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-btcusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-btcusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-btcusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_btcusd_perp-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_etcusd_perp-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-cm_ethusd_perp-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-etcusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-etcusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-etcusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-etcusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-etcusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-etcusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-etcusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-etcusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-ethusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-ethusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-ethusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-ethusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-ethusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-ethusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-ethusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-ethusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_btcusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_etcusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_ethusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | unresolved | No exact static test key; suffix=HIGH_LOW,1.0 |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | unresolved | No exact static test key; suffix=HIGH_LOW,2.0 |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | unresolved | No exact static test key; suffix=HIGH_LOW,1.0 |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | unresolved | No exact static test key; suffix=HIGH_LOW,1.0 |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | unresolved | No exact static test key; suffix=HIGH_LOW,1.0 |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | unresolved | No exact static test key; suffix=HIGH_LOW,1.0 |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | unresolved | No exact static test key; suffix=HIGH_LOW,1.0 |
+| `get_zig_zag-um_stmxusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | unresolved | No exact static test key; suffix=HIGH_LOW,1.0 |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-01-2022-07-01HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-02-2022-07-03HIGH_LOW,2.0.test_dat` | 48 | matched | {"delta": 0.02} |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-02-2022-07-07HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-03-2022-07-08HIGH_LOW,1.0.test_dat` | 144 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-04-2022-07-07HIGH_LOW,1.0.test_dat` | 96 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-05-2022-07-07HIGH_LOW,1.0.test_dat` | 72 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-06-2022-07-07HIGH_LOW,1.0.test_dat` | 48 | matched | {"delta": 0.01} |
+| `get_zig_zag-um_xrpusdt-1h-2022-07-07-2022-07-07HIGH_LOW,1.0.test_dat` | 24 | matched | {"delta": 0.01} |
