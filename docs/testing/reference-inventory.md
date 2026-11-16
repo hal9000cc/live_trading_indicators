@@ -1,7 +1,10 @@
 # Инвентаризация архивных эталонов TASK-001
 
-Дата: 2026-11-16. Исходный код LTI и исходные тесты:
-`8b0287ec427898abead5a15e6c5042e019ab3b75`. Это отчёт реализации инструментов,
+Дата актуализации: 2026-11-16. Исторические тесты (Git AST):
+`8b0287ec427898abead5a15e6c5042e019ab3b75` (50 файлов / 124 определения).
+Обработка входов принятой LTI: `87560a164a3e1e9fbd1afdab4728e000cab70878`.
+Это разные назначения SHA; интеграционный HEAD инструментов не является processing SHA.
+Это отчёт реализации инструментов,
 не приёмка задачи и не подтверждение численного совпадения текущей LTI с архивом.
 Нормативная основа: [спецификация](../architecture/spec.md),
 [интерфейсы schema v1](../architecture/architecture.md),
@@ -18,7 +21,7 @@ Read-only источник VM: `/home/t3agent/.t3/projects/live_trading_indicato
 `common_test.py` и `conftest.py` прочитаны как описание исторического ключа,
 фикстур и абсолютных допусков. Версия генератора каждого эталона **неизвестна (`null`)**.
 
-343 файла имеют единственное точное соответствие статически воспроизводимому ключу
+В базовой legacy инвентаризации 343 файла имеют единственное точное соответствие статически воспроизводимому ключу
 теста: символ, timeframe, обе даты, порядок и строковое представление аргументов,
 набор полей и длина полной временной сетки. Это сопоставление, а не доказательство
 идентичности исторических котировок. Для 19 файлов точного ключа нет;
@@ -32,7 +35,7 @@ Read-only источник VM: `/home/t3agent/.t3/projects/live_trading_indicato
 ## Воспроизводимые команды для тестировщика
 
 Из корня своего checkout с интегрированными инструментами и неизменённым `src/`
-относительно исходного SHA. Используйте свой venv с установленной LTI и NumPy;
+относительно processing SHA `87560a164a3e1e9fbd1afdab4728e000cab70878`. Используйте свой venv с установленной LTI и NumPy;
 для единственного длинного CCXT сценария также нужен extra `ccxt`.
 Подготовка окружения выполняется отдельно, вне pytest.
 
@@ -59,7 +62,15 @@ HOME не меняется, пользовательские настройки 
 пишутся в явно заданный каталог. Политика восстановления передаётся явно, даже при наличии
 конфигурации в рабочем кэше; в dataset записываются эффективные настройки объекта Indicators.
 Проверяются pinned Git tree `src/`, отсутствие изменений `src/` и путь импортированной LTI.
-Повторить незавершённые запросы, сохранив успешные входы, можно явно:
+`inventory.source_commit` всегда остаётся legacy test SHA; `assert_source`, acquisition
+`index.lti_commit` и каждый `dataset.lti_commit` используют отдельный processing pin.
+Для текущей обработки `resume` и `import` отвергают старый либо смешанный index,
+включая неиспользуемые dataset records, до записи результатов и пропуска готовых bindings.
+Старые SHA не переписываются: выбирайте новый output и выполняйте реальную обработку.
+Общая `validate_corpus` проверяет schema v1 и целостность старого valid corpus без
+принудительной миграции на processing pin; её успех не подтверждает актуальность обработки.
+
+Повторить незавершённые запросы, сохранив успешные входы текущей обработки, можно явно:
 
 ```bash
 python -m tools.testdata acquire --inventory "$work/inventory.json" \
@@ -115,7 +126,7 @@ Acquisition JSON: `lti_commit`, `datasets` (поля schema v1, относите
 Inventory JSON содержит `source_commit`, `fixture_domains`, `tests`, `files`,
 `unarchived_static_keys`; у архивного expected — hash, длина, outputs, legacy_key,
 все candidates и точная причина unresolved. Новый inventory всегда строится
-с исходного SHA, включая после интеграции новых тестов.
+с legacy test SHA, включая после интеграции новых тестов.
 
 Manifest имеет только `schema_version: 1`, `datasets`, `cases`.
 Обязательные поля соответствуют architecture.md; неизвестные поля отклоняются.
@@ -176,7 +187,114 @@ Keltner upper/lower/width — после 400; Chandelier и Supertrend — по�
 Остальные срезы — от 0. Stochastic oscillator исходно проверялся только при smooth=1.
 Никакой relative tolerance автоматически не добавляется; история входа не обрезается.
 
-## Фактический пробный запуск кодера
+## Новая процедура подготовки на принятой LTI
+
+Ресурс VM с воспроизводимыми scripts, точными argv/env, кодами выхода, логами,
+хешами исходников и outputs:
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-coder-20261116/`.
+Он хранится отдельно от Git corpus. Старые 107 inputs / 180 bindings и metadata ниже
+остаются историческими; изменение pin не делает их результатом новой обработки.
+
+Новая подготовка сначала строит legacy inventory, копирует только исходную SQLite БД
+в новый рабочий cache и проходит реальную принятую LTI через
+`Sqlite3Cache.load_day → SourceData.get_bar_data → Indicators.get_bar_data_online`.
+SQLite содержит дневные source bars, сохранённые до `check_bar_data` и
+`restore_bar_data` в Indicators; это не конечные expected/input NPZ. Копирование
+конфигурации или готового результата OHLCV вместо этого пути запрещено.
+`raw-cache-provenance.json` фиксирует оригинал, SHA-256 копии до обработки и группы
+source/symbol/timeframe. `offline-observations.json` фиксирует фактические вызовы
+source/restore и effective config. Оригинальная БД открывается read-only и не меняется.
+Котировки из cache не объявляются свежей сетевой загрузкой; `acquired_at_utc` — время
+новой обработки. Версия генератора архива остаётся `null`, provenance — `reconstructed`.
+
+Явная policy перед первым Indicators: `restore_empty_bars=true`,
+`max_empty_bars_fraction=1`, `max_empty_bars_consecutive=-1`,
+`endpoints_required=false`, `with_incomplete_bar=false`; aggregation — штатная LTI
+для requested timeframe. Параметры не восстанавливают неизвестный historical config.
+
+Для ограниченной сетевой подготовки проверены официальные Spot/USD-M/COIN-M URL:
+обычные caps 1000/1500/500 дали HTTP 200 с timeout незавершённого тела;
+cap 100 вернул полные JSON. Production файлы не меняются. Только отдельный explicit
+preparation process может установить transport page cap перед штатным acquire.
+Сохраните следующий script вне production и передайте ему те же аргументы
+`acquire --inventory ... --cache ... --output ...`, при необходимости с точными `--only`:
+
+```python
+import sys
+
+from tools.testdata.__main__ import main
+from live_trading_indicators.datasources import binance
+
+binance.REQUEST_BAR_LIMITS = {market: 100 for market in binance.REQUEST_BAR_LIMITS}
+raise SystemExit(main(sys.argv[1:]))
+```
+
+Это ограничивает число баров одной страницы на тех же официальных endpoints;
+декодирование, пагинация, проверка, восстановление и агрегация остаются настоящими.
+`transport-probe.json`, `network-audit.log` и `network-*-observations.json` сохраняют
+URL, ответы/ошибки, исходное и process-local значение константы и реальный module path
+`src/live_trading_indicators/datasources/binance.py`. Не использовать этот snippet при pytest.
+Начальный бюджет — 15 минут / 10 разных отсутствующих request keys, остановка при
+трёх последовательных систематических сбоях. Расширение допустимо только после
+устойчивого успеха и реального продвижения, максимум 25 минут суммарно.
+При отказе доступа источник не заменяется и proxy не используется.
+
+Обычный pytest остаётся offline с `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.
+Проверки подготовки дополнительно используют отдельный audit guard для сети и
+пользовательского `~/.lti`, не меняют HOME. `provenance-checks.json` проверяет отказ
+старого/mixed processing index до записи и сохранение общей валидности legacy corpus.
+Базовый inventory сохраняет исторические 19 unresolved. После независимого аудита root
+разрешил использовать 18 static associations / 14 request keys для реконструкции
+(ресурс VM `remaining-base-refresh-applied-20261116/static-mapping-decision.json`).
+В отдельном `historical-inventory.json` применяется прежний формат candidates;
+legacy `source_commit`, все 124 test definitions и archive hashes сохраняются.
+AST прочитан из `ed7787ae4bc363f540a062a71ec397b42bb95ee1`, с доказанной historical fixture
+`um/stmxusdt`; `source_nodes` содержат commit/file/function/line. Источники решения,
+хеши независимого аудита и каждой association записаны в
+`historical-inventory-provenance.json`. Это request keys, а не доказательство executed
+commit/generator/config или исходной оси. Точные динамические timestamps Ichimoku
+остаются неизвестными; этот ключ не добавляется.
+
+Итог current-processing подготовки: **172 datasets / 359 cases**, **3 unresolved**,
+представлены **25/25 семейств**, полностью — **23/25**. Новый корпус:
+`final-partial-corpus/manifest.json` в указанном evidence-каталоге; tracked corpus не заменён.
+
+Первый проход 10 missing request keys завершился без ошибок за 61,6 с (+101 binding);
+это послужило основанием разрешённого расширения. Далее проверены ещё 42 ключа
+прямого Binance. Три timeout (один TLS handshake и два чтения тела) сохранены в логах;
+все три ключа позже успешно восстановлены с cap 50. По разрешённому historical
+mapping восстановлены 17 STMX bindings / 13 request keys. Старый CCXT/BTCUSDT
+завершился `RequestTimeout` на официальном `fapi/v1/exchangeInfo`; cap прямого Binance
+на CCXT не действует и CCXT transport не менялся. Общая сетевая фаза закрыта через
+827,6 с от первого диагностического запроса, в пределах 25 минут; новых попыток нет.
+
+Остались точный динамический Ichimoku и два длинных CCXT ZigZag: historical BTCUSDT
+(timeout exchangeInfo) и BTC/USDT:USDT (в этой подготовке отдельно не запрашивался,
+нет binding). Нельзя считать их успешно перенесёнными по аналогии с другими входами.
+Все 362 expected импортированы с точной сверкой finite bits / NaN / категорий и
+побайтово совпали с прежними expected NPZ; сохранён учёт 10 ZIP. Историческая
+политика генерации неизвестна. Первые 107 inputs / 180 bindings заново прошли
+принятую LTI с той же явной policy и сохранили все биты массивов.
+
+`final-import-command.json`: exit 2, 359 pairs / 3 unresolved;
+`final-validate-command.json`: exit 0, 172 datasets / 359 cases;
+`final-verify-command.json`: exit 0, все 362 expected проверены.
+Это новый **partial** corpus: READY и полнота TASK-001 не заявляются.
+Промежуточные корпуса 339/356 pairs сохранены только как evidence отдельных фаз.
+
+Неизменённые локальные `tests/testdata` дали 93 passed / 14 failed: fixtures и один
+assertion ещё используют legacy SHA как processing pin. Независимые обновлённые
+тесты из commit `da97405a66202912de0c904c438971f86c1096e0` запущены read-only из
+integration checkout с tools этого coder worktree и настоящим accepted LTI/src
+integration checkout: **139 passed**, без skip/xfail. Точные пути импортов записаны
+в `read-only-import-paths-stdout.log`. Тесты своего worktree не изменялись;
+канонический task-check до интеграции тестов не считается пройденным.
+Дополнительные **15 provenance checks** прошли offline: old/mixed/missing processing
+pins отвергаются до записи; import/resume с текущими pins успешны; general schema v1
+сохраняет валидность старого corpus. Dirty source и неверный импорт проверяются
+перед созданием output/cache.
+
+## Исторический пробный запуск кодера (legacy processing)
 
 Временный корпус: `/tmp/lti-task001-coder-corpus`; acquisition index:
 `/tmp/lti-task001-coder-acquired/index.json`; изолированный кэш:

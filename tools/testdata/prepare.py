@@ -17,6 +17,8 @@ from .legacy import encode_outputs, read_legacy, verify_import
 from .schema import (fail, input_fingerprint, read_json, sha256, text_field, timeframe_step, validate_corpus,
                      validate_dataset, validate_expected, write_json)
 
+PINNED_PROCESSING_COMMIT = '87560a164a3e1e9fbd1afdab4728e000cab70878'
+
 PREPROCESSING = {'restore_empty_bars': True, 'max_empty_bars_fraction': 1,
                  'max_empty_bars_consecutive': -1, 'endpoints_required': False,
                  'with_incomplete_bar': False, 'aggregation': 'current LTI OHLCV requested timeframe'}
@@ -47,10 +49,20 @@ def assert_source(root):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 
-    if git('rev-parse', 'HEAD:src') != git('rev-parse', BASE_COMMIT + ':src'):
-        fail('acquire', f'LTI source differs from pinned {BASE_COMMIT}')
+    if git('rev-parse', 'HEAD:src') != git('rev-parse', PINNED_PROCESSING_COMMIT + ':src'):
+        fail('acquire', f'LTI source differs from processing pin {PINNED_PROCESSING_COMMIT}')
     if git('status', '--porcelain', '--untracked-files=all', '--', 'src'):
         fail('acquire', 'LTI source tree is dirty')
+
+
+def _assert_processing_index(index, context):
+    # Check even unused records before resume can skip bindings or import can write expected files.
+    if index.get('lti_commit') != PINNED_PROCESSING_COMMIT:
+        fail(context, f'acquisition index lti_commit differs from processing pin {PINNED_PROCESSING_COMMIT}')
+    for dataset in index['datasets']:
+        if dataset.get('lti_commit') != PINNED_PROCESSING_COMMIT:
+            fail(f'{context}:{dataset.get("id")}',
+                 f'dataset lti_commit differs from processing pin {PINNED_PROCESSING_COMMIT}')
 
 
 @contextlib.contextmanager
@@ -60,11 +72,11 @@ def isolated_lti(cache, source_root):
     cache = Path(cache).resolve()
     if cache == Path.home() / '.lti' or Path.home() / '.lti' in cache.parents:
         fail('acquire', 'cache must be separate from ~/.lti')
-    cache.mkdir(parents=True, exist_ok=True)
     lti = importlib.import_module('live_trading_indicators')
     loaded = Path(lti.__file__).resolve()
     if not loaded.is_relative_to(Path(source_root).resolve() / 'src'):
         fail('acquire', f'LTI import is outside pinned source: {loaded}')
+    cache.mkdir(parents=True, exist_ok=True)
     config = importlib.import_module('live_trading_indicators.config')
     original, timeout = config.get_home_folder, socket.getdefaulttimeout()
     config.get_home_folder = lambda: str(cache)
@@ -83,13 +95,12 @@ def isolated_lti(cache, source_root):
 def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False):
     """Network is authorized only by an explicit caller/CLI acquire invocation."""
     if inventory.get('source_commit') != BASE_COMMIT:
-        fail('acquire', 'inventory source_commit differs from pinned LTI')
+        fail('acquire', f'inventory source_commit differs from legacy test pin {BASE_COMMIT}')
     output = Path(output)
     if only is not None:
         unknown = set(only) - {entry['filename'] for entry in inventory['files']}
         if unknown:
             fail(','.join(sorted(unknown)), 'unknown --only scenario')
-    output.mkdir(parents=True, exist_ok=resume)
     index_path = _output_path(output, 'index.json', 'acquire')
     matched = [f for f in inventory['files'] if f['status'] == 'matched']
     requests = {}
@@ -97,9 +108,10 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
         candidate = entry['candidates'][0]
         if only is None or entry['filename'] in only:
             requests.setdefault(request_key(candidate), []).append(entry)
-    report = {'lti_commit': BASE_COMMIT, 'datasets': [], 'bindings': {}, 'unresolved': []}
+    report = {'lti_commit': PINNED_PROCESSING_COMMIT, 'datasets': [], 'bindings': {}, 'unresolved': []}
     if resume:
         report = read_json(index_path)
+        _assert_processing_index(report, 'resume')
         report['unresolved'] = [entry for entry in report['unresolved']
                                 if only is not None and entry['legacy_filename'] not in only]
     report['unresolved'].extend(
@@ -116,6 +128,7 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
         seen[fingerprint] = dataset['path']
         records[fingerprint, request_key(dataset)] = dataset['id']
     with isolated_lti(cache, source_root) as (lti, config):
+        output.mkdir(parents=True, exist_ok=resume)
         for key, entries in sorted(requests.items()):
             if all(e['filename'] in report['bindings'] for e in entries):
                 continue
@@ -145,7 +158,7 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
                            'actual_range': [str(result.time[0]) + 'Z', str(result.time[-1]) + 'Z'],
                            'preprocessing': {name: indicators.config[name] if name in config else value
                                              for name, value in PREPROCESSING.items()},
-                           'lti_commit': BASE_COMMIT,
+                           'lti_commit': PINNED_PROCESSING_COMMIT,
                            'acquired_at_utc': dt.datetime.now(dt.timezone.utc).isoformat(),
                            'provenance': 'reconstructed'}
                 validate_dataset(dataset, output, entries[0]['filename'])
@@ -179,9 +192,10 @@ def fetch_inputs(inventory, output, cache, source_root, only=None, resume=False)
 def import_corpus(inventory, archive, inputs_index, output, report_path):
     """Offline import; all missing/ambiguous pairs are reported and never become covered cases."""
     if inventory.get('source_commit') != BASE_COMMIT:
-        fail('import', 'inventory source_commit differs from pinned LTI')
+        fail('import', f'inventory source_commit differs from legacy test pin {BASE_COMMIT}')
     archive, output = Path(archive), Path(output)
     index = read_json(inputs_index)
+    _assert_processing_index(index, 'import')
     input_root = Path(inputs_index).parent
     manifest = {'schema_version': 1, 'datasets': [], 'cases': []}
     report = {'imported': [], 'unresolved': [], 'verified_archives': [], 'originals_unchanged': False}
