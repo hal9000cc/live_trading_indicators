@@ -69,14 +69,40 @@ def test_indicator_data_output_series_and_slice():
     assert indicator_data[:1].output_series == output_series
 
 
-def test_indicator_result_contains_output_series(config_default, test_source, test_symbol):
-    indicators = lti.Indicators(test_source, '2022-07-01', '2022-07-10', **config_default)
-    bollinger_bands = indicators.BollingerBands(test_symbol, Timeframe.t5m, period=20, deviation=2)
-
-    assert bollinger_bands.output_series == (
+def test_indicator_result_contains_output_series(local_frame):
+    # Close 1, 3, 5 gives period-2 means 2, 4 and population std = 1.
+    local_frame = local_frame.iloc[:3].copy()
+    local_frame['open'] = [1., 3., 5.]
+    local_frame['close'] = [1., 3., 5.]
+    local_frame['high'] = [2., 4., 6.]
+    local_frame['low'] = [0.5, 2., 4.]
+    indicators = lti.Indicators(local_frame)
+    out = indicators.BollingerBands(period=2, deviation=2)
+    assert out.output_series == (
         {'name': 'mid_line', 'type': 'price', 'range': None},
         {'name': 'up_line', 'type': 'price', 'range': None},
         {'name': 'down_line', 'type': 'price', 'range': None},
         {'name': 'z_score', 'type': 'none', 'range': None},
     )
-    assert bollinger_bands[:10].output_series == bollinger_bands.output_series
+    expected = {
+        'mid_line': [np.nan, 2., 4.], 'up_line': [np.nan, 4., 6.],
+        'down_line': [np.nan, 0., 2.], 'z_score': [np.nan, 1., 1.],
+    }
+    assert set(out.data_keys()) == {'time', *expected}
+    np.testing.assert_array_equal(out.time, local_frame.time.to_numpy(dtype='datetime64[ms]'))
+    assert out.time.dtype == np.dtype('datetime64[ms]')
+    for field, values in expected.items():
+        assert out.data[field].dtype == np.dtype('float64')
+        np.testing.assert_array_equal(out.data[field], values)
+        np.testing.assert_array_equal(out[1:].data[field], values[1:])
+    assert out[:2].output_series == out.output_series
+    assert out[1:].output_series == out.output_series
+
+
+def test_as_source_metadata_is_preserved(local_frame):
+    indicators = lti.Indicators(local_frame)
+    out = indicators.SMA(period=2, value='volume')
+    assert out.output_series == ({'name': 'sma', 'type': 'as_source', 'range': 'as_source'},)
+    assert out[1:].output_series == out.output_series
+    # First volume window [10, 11] has mean 10.5, warmup is NaN.
+    np.testing.assert_array_equal(out.sma[:3], [np.nan, 10.5, 11.5])
