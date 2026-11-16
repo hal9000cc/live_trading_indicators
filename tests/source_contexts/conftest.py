@@ -23,7 +23,13 @@ def child_env(tmp_path, parent_repo):
         env.pop(key, None)
     guard = tmp_path / 'portable-early-guard'
     guard.mkdir()
-    (guard / 'sitecustomize.py').write_text(_CHILD_GUARD)
+    # This environment supervises the CLI, not its pytest contexts. Python's
+    # subprocess.wait(timeout) uses time.sleep internally; blocking it prevents
+    # reaching even collection. The runner installs its full no-sleep policy in
+    # each actual test child before imports. Retain early network/cache/.NET
+    # protection here without replacing the supervisor's stdlib process waiting.
+    assert _CHILD_GUARD.endswith('time.sleep = _no_sleep\n')
+    (guard / 'sitecustomize.py').write_text(_CHILD_GUARD.removesuffix('time.sleep = _no_sleep\n'))
     env.update(PYTHONPATH=os.pathsep.join(map(str, (guard, parent_repo, parent_repo / 'src', parent_repo / 'tests'))),
                PYTHONDONTWRITEBYTECODE='1', PYTEST_DISABLE_PLUGIN_AUTOLOAD='1',
                LTI_EXPLICIT_PREPARATION_NETWORK='0', MPLBACKEND='Agg')
