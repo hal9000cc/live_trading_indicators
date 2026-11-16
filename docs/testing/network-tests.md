@@ -115,7 +115,8 @@ pytest `request.node.user_properties`, проверенный с xunit2. `lti_co
 Четыре legacy-файла оставлены как указатели без коллекционных дублей и skip.
 51 исходный параметризованный case перенесён в adapters; один volume/calendar
 case передан TASK-005 и не считается выполненным этой задачей. Итого исходных
-исполняемых кейсов 52. Общий `test-migration-map.md` обновляет оркестратор.
+исполняемых кейсов 52. Общий `test-migration-map.md` содержит эту карту
+и явно сохраняет передачу невыполненного calendar/volume-case TASK-005.
 
 Обозначения: A = `tests/adapters/`, D = `A/test_download_history.py`,
 TF11 = `1m,5m,15m,30m,1h,2h,4h,6h,8h,12h,1d`.
