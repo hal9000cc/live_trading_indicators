@@ -5,7 +5,7 @@ import pickle
 import numpy as np
 import pytest
 
-from .helpers import BASE, comparison, dataset, digest, input_arrays, write_json
+from .helpers import LEGACY_TEST_COMMIT, PROCESSING_COMMIT, comparison, dataset, digest, input_arrays, write_json
 
 
 @pytest.fixture
@@ -55,8 +55,8 @@ def import_material(tmp_path):
                           'outputs': list(values), 'comparison': [comparison(k) for k in values],
                           'source_nodes': [f'tests/test_example.py::test_example_{index}@1']} ]})
         bindings[name] = data['id']
-    inventory = {'source_commit': BASE, 'files': files}
-    index = {'lti_commit': BASE, 'datasets': [data], 'bindings': bindings, 'unresolved': []}
+    inventory = {'source_commit': LEGACY_TEST_COMMIT, 'files': files}
+    index = {'lti_commit': PROCESSING_COMMIT, 'datasets': [data], 'bindings': bindings, 'unresolved': []}
     index_path = acquired / 'index.json'
     write_json(index_path, index)
     return archive, index_path, deepcopy(inventory), index, values

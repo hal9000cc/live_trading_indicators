@@ -12,7 +12,7 @@ import pytest
 
 from tools.testdata.prepare import PREPROCESSING, fetch_inputs, import_corpus
 from tools.testdata.schema import CorpusError, validate_dataset
-from .helpers import BASE, write_json
+from .helpers import PROCESSING_COMMIT, write_json
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -54,7 +54,8 @@ def test_only_explicit_acquisition_fetches_and_uses_isolated_cache(import_materi
     assert len(result['datasets']) == 1 and len(result['bindings']) == 2
     assert len(http_boundary) > 0
     dataset = result['datasets'][0]
-    assert dataset['lti_commit'] == BASE and dataset['provenance'] == 'reconstructed'
+    assert result['lti_commit'] == dataset['lti_commit'] == PROCESSING_COMMIT
+    assert dataset['provenance'] == 'reconstructed'
     assert dataset['requested_range'] == ['2022-01-01', '2022-01-01']
     assert dataset['preprocessing']['with_incomplete_bar'] is False
     data = validate_dataset(dataset, output, 'acquisition')

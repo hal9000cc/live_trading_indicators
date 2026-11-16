@@ -5,7 +5,7 @@ import pickle
 import numpy as np
 import pytest
 
-from .helpers import digest
+from .helpers import LEGACY_TEST_COMMIT, digest
 
 module = importlib.import_module('tools.testdata.inventory')
 
@@ -31,11 +31,12 @@ def git_archive(tmp_path, monkeypatch):
     def git_read(argv, **kwargs):
         assert argv[:2] == ['git', '-C']
         if argv[3] == 'ls-tree':
+            assert LEGACY_TEST_COMMIT in argv
             result = '\n'.join(source)
         else:
             assert argv[3] == 'show'
             commit, path = argv[4].split(':', 1)
-            assert commit == module.BASE_COMMIT
+            assert commit == LEGACY_TEST_COMMIT
             result = source[path]
         return result if kwargs.get('text') else result.encode()
 
