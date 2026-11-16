@@ -87,7 +87,7 @@ class Indicators:
         if datasource.time.count() < 2:
             LTIExceptionBadDatasource('dataframe is empty')
 
-        time_series = datasource.time.to_numpy(dtype=TIME_TYPE)
+        time_series = datasource.time.to_numpy(dtype=TIME_TYPE, copy=True)
 
         self.offline_timeframe = Timeframe.cast(int((time_series[1] - time_series[0]).astype(np.int64)))
         self.time_begin = time_series[0]
@@ -105,11 +105,11 @@ class Indicators:
             'timeframe': self.offline_timeframe,
             'source': self.datasource_id,
             'time': time_series,
-            'open': datasource.open.to_numpy(dtype=PRICE_TYPE),
-            'high': datasource.high.to_numpy(dtype=PRICE_TYPE),
-            'low': datasource.low.to_numpy(dtype=PRICE_TYPE),
-            'close': datasource.close.to_numpy(dtype=PRICE_TYPE),
-            'volume': datasource.volume.to_numpy(dtype=VOLUME_TYPE)
+            'open': datasource.open.to_numpy(dtype=PRICE_TYPE, copy=True),
+            'high': datasource.high.to_numpy(dtype=PRICE_TYPE, copy=True),
+            'low': datasource.low.to_numpy(dtype=PRICE_TYPE, copy=True),
+            'close': datasource.close.to_numpy(dtype=PRICE_TYPE, copy=True),
+            'volume': datasource.volume.to_numpy(dtype=VOLUME_TYPE, copy=True)
         })
 
         self.check_bar_data(self.source_data)
