@@ -203,6 +203,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         expected_commit = _commit(args.expected_commit, "--expected-commit")
+    except NetworkReportError as exc:
+        parser.error(str(exc))
+
+    try:
         counts = validate_report(args.report.read_bytes(), expected_commit)
     except (OSError, NetworkReportError) as exc:
         print(f"network report rejected: {exc}", file=sys.stderr)
