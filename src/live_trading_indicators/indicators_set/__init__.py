@@ -480,7 +480,7 @@ class IndicatorProxyOffline(IndicatorProxy):
 
         return self.indicators.get_indicator_out(self.indicator_name, self.indicator_module, None,
                                                  self.indicators.offline_timeframe,
-                                                 kwargs, time_begin, time_end)
+                                                 kwargs, use_time_begin, use_time_end)
 
 
 def helo_append(help_list, doc_str):
