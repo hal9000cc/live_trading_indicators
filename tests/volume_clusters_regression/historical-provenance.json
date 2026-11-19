@@ -1,0 +1,152 @@
+[
+  {
+    "destination": "hist005/raw_source.py",
+    "source_commit": "423440efec5c1f76edfc134cf280feae079bc675",
+    "original_path": "tests/support/source.py",
+    "original_blob": "1064414ec74e73a727908e7c38bfe82ff73b544d",
+    "original_sha256": "8821c95f0ca9115270b039c7190d7b9847d700d2a367d300b2ae74248ab298a8",
+    "adapted_sha256": "8821c95f0ca9115270b039c7190d7b9847d700d2a367d300b2ae74248ab298a8",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist005/clock.py",
+    "source_commit": "423440efec5c1f76edfc134cf280feae079bc675",
+    "original_path": "tests/support/clock.py",
+    "original_blob": "25517d0f0943b4ae2e5330511b28b8764e735af4",
+    "original_sha256": "5100ccaf15804f3332aa08d1d4c3f4a5958edc719b97ee4efd4dcd9e4de55801",
+    "adapted_sha256": "5100ccaf15804f3332aa08d1d4c3f4a5958edc719b97ee4efd4dcd9e4de55801",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist005/data.py",
+    "source_commit": "423440efec5c1f76edfc134cf280feae079bc675",
+    "original_path": "tests/scenarios/data.py",
+    "original_blob": "99e20ba40ea7b0afa04a7878c1d28054a0c995ae",
+    "original_sha256": "c38f0aeafcc1e901f3824f470377ead827895976501e4bfe17ed0ee2defc3763",
+    "adapted_sha256": "c38f0aeafcc1e901f3824f470377ead827895976501e4bfe17ed0ee2defc3763",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist005/assertions.py",
+    "source_commit": "423440efec5c1f76edfc134cf280feae079bc675",
+    "original_path": "tests/scenarios/assertions.py",
+    "original_blob": "1e019a5396ed99821bdc8cdb73ab4067c02fd79a",
+    "original_sha256": "f4f36d6c185a97e0d7877664b598b04b837d9b363716bc1cdfe5c6c930eca1c3",
+    "adapted_sha256": "6275b84e3987c1c78beadb7791734c8b070ef9b6883aaaf57930998932ecee0b",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {
+      "from support.source import": "from .raw_source import"
+    }
+  },
+  {
+    "destination": "hist005/conftest.py",
+    "source_commit": "423440efec5c1f76edfc134cf280feae079bc675",
+    "original_path": "tests/scenarios/conftest.py",
+    "original_blob": "f75dfa3d628f657e837311facf2c5f6aec8f3e35",
+    "original_sha256": "e9a8f53610df70f697f93362a63b47c709afe56b6bfb25ecc761c9422d26624c",
+    "adapted_sha256": "a6e4f379636372a71217142b86de87b231aa45cbd946950b6efd838ba7cd0d9c",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {
+      "from support.clock import": "from .clock import",
+      "from support.source import": "from .raw_source import"
+    }
+  },
+  {
+    "destination": "hist005/test_clusters.py",
+    "source_commit": "423440efec5c1f76edfc134cf280feae079bc675",
+    "original_path": "tests/scenarios/test_clusters.py",
+    "original_blob": "cbbd1533c80b6a615d6597e495c395841da45801",
+    "original_sha256": "b5579ec46932b3dc33c39944214602c7e2b88d5d95e35be65779d5730399ba24",
+    "adapted_sha256": "a18c00cb7d032132fb44070123e8d5ca40d06e818d050155efbc2cb20d210971",
+    "selected_names": [
+      "test_clusters_multitimeframe",
+      "test_calendar_clusters"
+    ],
+    "prefix": "import numpy as np\nimport pytest\nfrom .assertions import assert_rows, assert_values\nfrom .data import SYMBOLS\n\n",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist005/test_boundary.py",
+    "source_commit": "423440efec5c1f76edfc134cf280feae079bc675",
+    "original_path": "tests/scenarios/test_independent_boundaries.py",
+    "original_blob": "bb97a94de5aebe5b8c1f08cd59fbd76cdb7af664",
+    "original_sha256": "16ceae0638e3b0861061080f0aa869e3c758afe8400f07ce18e66b709d50bb50",
+    "adapted_sha256": "80447013fb5fa444e52049e5a9efcd524694b14a4439de8774f6adc7bb48b8e5",
+    "selected_names": [
+      "assert_bars",
+      "test_two_bin_volume_peak_is_one_manual_price_per_bar"
+    ],
+    "prefix": "import numpy as np\nimport pytest\n\n",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist014/helpers.py",
+    "source_commit": "9facb4213ddc4a612757af4e772013d077faaba0",
+    "original_path": "tests/library_regressions/helpers.py",
+    "original_blob": "b27801433aad80332800fb582745de9602ebf3ee",
+    "original_sha256": "d77b831655e18359fa67b4b7fb43529c9f8ef0095ecc4278ccd86435d0249006",
+    "adapted_sha256": "d77b831655e18359fa67b4b7fb43529c9f8ef0095ecc4278ccd86435d0249006",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist014/conftest.py",
+    "source_commit": "9facb4213ddc4a612757af4e772013d077faaba0",
+    "original_path": "tests/library_regressions/conftest.py",
+    "original_blob": "3fb24161a5bd0dedab4d0bee49db0ddda5e2514b",
+    "original_sha256": "f6722c3251202d4483581ec3c5131457fe828d4e0d7f1bbc9644d021d3711ce5",
+    "adapted_sha256": "f6722c3251202d4483581ec3c5131457fe828d4e0d7f1bbc9644d021d3711ce5",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist014/test_short_clusters.py",
+    "source_commit": "9facb4213ddc4a612757af4e772013d077faaba0",
+    "original_path": "tests/library_regressions/test_short_clusters.py",
+    "original_blob": "ecdb07f5a230c841e1a483c46afcf823a0275fb8",
+    "original_sha256": "57c80f96663306bb18f4026d6bc0a7b72a6da85df760ded2ccd382880ede24f5",
+    "adapted_sha256": "57c80f96663306bb18f4026d6bc0a7b72a6da85df760ded2ccd382880ede24f5",
+    "selected_names": null,
+    "prefix": "",
+    "import_replacements": {}
+  },
+  {
+    "destination": "hist014/test_independent_controls.py",
+    "source_commit": "9facb4213ddc4a612757af4e772013d077faaba0",
+    "original_path": "tests/library_regressions/test_independent_controls.py",
+    "original_blob": "cae4f39d76cb880dbfa519415bf0f59a2b4e1acc",
+    "original_sha256": "08f7bd052781b45f861226d6c9d5b036b7e14d87645d4834b0179ba6de8f8066",
+    "adapted_sha256": "8c603a196a9700f16eab2571a0d76db347d4a35fe80d6108dd95ce5d6b6687ef",
+    "selected_names": [
+      "FIELDS",
+      "SOURCE",
+      "SYMBOL",
+      "HOUR",
+      "RawSource",
+      "live_pool",
+      "rows_of",
+      "columns",
+      "CLUSTER_START",
+      "CLUSTER_NOW",
+      "CLUSTER_PRICE",
+      "cluster_input",
+      "test_short_cluster_source",
+      "assert_cluster_axis",
+      "assert_cluster_shape",
+      "assert_cluster_midpoint",
+      "test_short_clusters"
+    ],
+    "prefix": "import datetime as dt\nimport importlib\nimport sys\nfrom pathlib import Path\nfrom types import ModuleType, SimpleNamespace\nimport numpy as np\nimport pytest\nfrom live_trading_indicators import Indicators\n\n",
+    "import_replacements": {}
+  }
+]

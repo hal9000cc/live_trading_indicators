@@ -1,0 +1,33 @@
+{
+  "task005": "423440efec5c1f76edfc134cf280feae079bc675",
+  "task014": "9facb4213ddc4a612757af4e772013d077faaba0",
+  "nodes": [
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-btcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-um/btcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-cm/btcusd_perp]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-ethusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-um/ethusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-cm/ethusd_perp]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-etcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-um/etcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-cm/etcusd_perp]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[False-um/xrpusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-btcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-um/btcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-cm/btcusd_perp]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-ethusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-um/ethusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-cm/ethusd_perp]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-etcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-um/etcusdt]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-cm/etcusd_perp]",
+    "tests/volume_clusters_regression/hist005/test_clusters.py::test_clusters_multitimeframe[True-um/xrpusdt]",
+    "tests/volume_clusters_regression/hist005/test_boundary.py::test_two_bin_volume_peak_is_one_manual_price_per_bar[VolumeClusters]",
+    "tests/volume_clusters_regression/hist014/test_short_clusters.py::test_short_volume_clusters_hour_axis",
+    "tests/volume_clusters_regression/hist014/test_short_clusters.py::test_short_volume_clusters_mv_price_shape",
+    "tests/volume_clusters_regression/hist014/test_short_clusters.py::test_short_volume_clusters_mv_price_midpoint",
+    "tests/volume_clusters_regression/hist014/test_independent_controls.py::test_short_clusters[axis]",
+    "tests/volume_clusters_regression/hist014/test_independent_controls.py::test_short_clusters[shape]",
+    "tests/volume_clusters_regression/hist014/test_independent_controls.py::test_short_clusters[midpoint]"
+  ]
+}
