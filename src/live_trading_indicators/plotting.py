@@ -250,12 +250,20 @@ def plot_ohlcv(axis, timeframe, time, open, high, low, close):
 
     width_bar = np.timedelta64(int(timeframe.approx_value * 0.8), TIME_TYPE_UNIT)
     width_tail = np.timedelta64(int(timeframe.approx_value * 0.2), TIME_TYPE_UNIT)
-    axis.bar(time[ix_up_candles], ranges_body[ix_up_candles], bottom=bottoms[ix_up_candles], color=COLOR_UP, width=width_bar)
-    axis.bar(time[ix_down_candles], ranges_body[ix_down_candles], bottom=bottoms[ix_down_candles], color=COLOR_DOWN, width=width_bar)
+    if np.any(ix_up_candles):
+        axis.bar(time[ix_up_candles], ranges_body[ix_up_candles], bottom=bottoms[ix_up_candles],
+                 color=COLOR_UP, width=width_bar)
+    if np.any(ix_down_candles):
+        axis.bar(time[ix_down_candles], ranges_body[ix_down_candles], bottom=bottoms[ix_down_candles],
+                 color=COLOR_DOWN, width=width_bar)
 
     ranges_all = abs(high - low)
-    axis.bar(time[ix_up_candles], ranges_all[ix_up_candles], bottom=low[ix_up_candles], color=COLOR_UP, width=width_tail)
-    axis.bar(time[ix_down_candles], ranges_all[ix_down_candles], bottom=low[ix_down_candles], color=COLOR_DOWN, width=width_tail)
+    if np.any(ix_up_candles):
+        axis.bar(time[ix_up_candles], ranges_all[ix_up_candles], bottom=low[ix_up_candles],
+                 color=COLOR_UP, width=width_tail)
+    if np.any(ix_down_candles):
+        axis.bar(time[ix_down_candles], ranges_all[ix_down_candles], bottom=low[ix_down_candles],
+                 color=COLOR_DOWN, width=width_tail)
 
 
 def plot_volumes(axis, timeframe, time, open, close, volume):
@@ -265,5 +273,7 @@ def plot_volumes(axis, timeframe, time, open, close, volume):
     ix_up_candles = close > open
     ix_down_candles = ~ix_up_candles
 
-    axis.bar(time[ix_up_candles], volume[ix_up_candles], color=COLOR_UP, width=width_bar)
-    axis.bar(time[ix_down_candles], volume[ix_down_candles], color=COLOR_DOWN, width=width_bar)
+    if np.any(ix_up_candles):
+        axis.bar(time[ix_up_candles], volume[ix_up_candles], color=COLOR_UP, width=width_bar)
+    if np.any(ix_down_candles):
+        axis.bar(time[ix_down_candles], volume[ix_down_candles], color=COLOR_DOWN, width=width_bar)
