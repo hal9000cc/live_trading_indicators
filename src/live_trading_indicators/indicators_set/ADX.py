@@ -1,7 +1,18 @@
-"""ADX(period=14, smooth=14, ma_type='mma')
-Average directional movement index."""
+"""ADX(period=14, smooth=None, ma_type='mma')
+Average directional movement index.
+
+period: Window for directional movement and DX.
+smooth: Positive integer window for the final moving average of DX. Defaults to period.
+ma_type: Moving average type.
+"""
+from types import SimpleNamespace
+
 from ..indicator_data import IndicatorData
 from ..move_average import *
+
+# Validate each public request before the shared cache can match equal values
+# of different types. The numerical calculation still uses that cache below.
+no_cached = True
 
 OUTPUT_SERIES = (
     {'name': 'adx', 'type': 'none', 'range': {'min': 0, 'max': 100}},
@@ -10,7 +21,22 @@ OUTPUT_SERIES = (
 )
 
 
-def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14, smooth=14, ma_type='mma'):
+def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, period=14, smooth=None, ma_type='mma'):
+
+    if smooth is None:
+        smooth = period
+    if isinstance(smooth, np.integer) and smooth.dtype.kind in ('i', 'u'):
+        smooth = int(smooth)
+    if isinstance(smooth, bool) or not isinstance(smooth, int) or smooth < 1:
+        raise LTIExceptionBadParameterValue('smooth must be a positive integer')
+    smooth = int(smooth)
+
+    return indicators.get_indicator_out_cached(
+        'ADX', _cached_calculation, symbol, timeframe,
+        {'period': period, 'smooth': smooth, 'ma_type': ma_type}, time_begin, time_end)
+
+
+def _calculate(indicators, symbol, timeframe, out_for_grow, period=14, smooth=None, ma_type='mma'):
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
     atr = indicators.ATR.full_data(symbol, timeframe, smooth=period)
@@ -42,7 +68,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14, sm
     dxi = 100 * abs(p_di - m_di) / (p_di + m_di)
     dxi[p_di + m_di == 0] = 0
 
-    adx = ma_calculate(dxi, period, ma_type_enum)
+    adx = ma_calculate(dxi, smooth, ma_type_enum)
 
     return IndicatorData({
         'indicators': indicators,
@@ -60,3 +86,4 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14, sm
     })
 
 
+_cached_calculation = SimpleNamespace(get_indicator_out=_calculate)
