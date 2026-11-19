@@ -30,15 +30,15 @@ class TimeframeData:
         assert 'time' in data_dict.keys()
 
         time_len = len(data_dict['time'])
-        if time_len == 0:
+        if time_len == 0 and not self.is_live:
             raise LTIExceptionEmptyBarData()
 
         for key, value in data_dict.items():
             if key in ('open', 'high', 'low', 'close', 'volume'):
                 assert len(value) == time_len
 
-        self.first_bar_time = self.data['time'][0]
-        self.end_bar_time = self.data['time'][-1]
+        self.first_bar_time = self.data['time'][0] if time_len else None
+        self.end_bar_time = self.data['time'][-1] if time_len else None
 
     @staticmethod
     def get_copied_keys():
@@ -114,6 +114,8 @@ class TimeframeData:
         return self.__class__(new_data)
 
     def str_period(self):
+        if not len(self):
+            return 'empty period'
         str_live = ', real time' if self.data.get('is_live') else ''
         return f'date: {self.time[0].astype("datetime64[m]")} - {self.time[-1].astype("datetime64[m]")} ' \
                f'(length: {len(self.time)}{str_live}) '
@@ -152,7 +154,7 @@ class TimeframeData:
     def index_from_time64(self, time):
         assert type(time) == np.datetime64 and time.dtype.name == TIME_TYPE
         if time is None: return None
-        if self.timeframe.is_calendar:
+        if self.is_live or self.timeframe.is_calendar:
             return int(np.searchsorted(self.time, self.timeframe.begin_of_tf(time), side='left'))
         return int((time - self.first_bar_time).astype(np.int64) // self.timeframe.value)
 
@@ -177,7 +179,7 @@ class TimeframeData:
         if i_start == 0 and i_stop == len(self):
             return self
 
-        if i_start > i_stop:
+        if i_start > i_stop and not self.is_live:
             raise ValueError
         if i_start < 0 or i_stop < 0:
             raise ValueError
@@ -256,7 +258,7 @@ class OHLCV_data(TimeframeData):
 
     @staticmethod
     def get_copied_keys():
-        return {'symbol', 'timeframe', 'source'}
+        return {'symbol', 'timeframe', 'source', 'is_live'}
 
     def __str__(self):
 
@@ -275,10 +277,10 @@ class OHLCV_data(TimeframeData):
 
     def fix_time(self, time_need):
 
-        if set(self.time) - set(time_need):
+        ix_time = np.searchsorted(time_need, self.time)
+        if (ix_time >= len(time_need)).any() or (time_need[ix_time] != self.time).any():
             return False
-
-        if (self.time != np.sort(self.time)).any():
+        if (ix_time[1:] < ix_time[:-1]).any():
             return False
 
         logging.warning(f'fixing time for {self.symbol}, timeframe {self.timeframe!s}, date {self.time[0].astype("datetime64[D]")}')
@@ -290,7 +292,6 @@ class OHLCV_data(TimeframeData):
         tf_close = np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE)
         tf_volume = np.full(n_bars, 0, dtype=PRICE_TYPE)
 
-        ix_time = np.searchsorted(tf_time, self.time)
         tf_open[ix_time] = self.open
         tf_high[ix_time] = self.high
         tf_low[ix_time] = self.low
@@ -403,7 +404,7 @@ class OHLCV_day(OHLCV_data):
 
         error = None
         first_time = self.time[0]
-        n_bars = self.expected_bars_count()
+        n_bars = self.expected_bars_count(day_date)
 
         if len(self.time) != n_bars:
             error = 'bad data length'
@@ -437,14 +438,19 @@ class OHLCV_day(OHLCV_data):
         if error:
             raise LTIException(f'Timeframe data error: {error}')
 
-    def expected_bars_count(self):
+    def expected_bars_count(self, date=None, time_end=None):
 
         if self.is_incomplete_day:
-            return (self.time[-1] - self.time[0]).astype(np.int64) // self.timeframe.value + 1
+            if time_end is None:
+                time_end = self.time[-1]
+            if date is None:
+                date = time_end.astype('datetime64[D]')
+            day_start = date.astype(TIME_TYPE)
+            return (time_end - day_start).astype(np.int64) // self.timeframe.value + 1
 
         return TIME_UNITS_IN_ONE_DAY // self.timeframe.value
 
-    def fix_errors(self, date):
+    def fix_errors(self, date, time_end=None):
 
         assert type(date) == np.datetime64 and date.dtype.name == 'datetime64[D]'
 
@@ -453,10 +459,10 @@ class OHLCV_day(OHLCV_data):
             return
 
         first_bar_time = np.datetime64(date, TIME_TYPE_UNIT)
-        time_need = first_bar_time + np.arange(self.expected_bars_count()) * self.timeframe.value
+        time_need = first_bar_time + np.arange(self.expected_bars_count(date, time_end)) * self.timeframe.value
 
         if (len(self.time) != len(time_need) or (self.time != time_need).any()) and not self.fix_time(time_need):
-            self.clear_day(date)
+            self.clear_day(date, time_end)
             return
 
         bx_bad_bars = \
@@ -477,17 +483,19 @@ class OHLCV_day(OHLCV_data):
         self.end_bar_time = self.data['time'][-1]
 
     @staticmethod
-    def empty_day(symbol, timeframe, source, date, is_incomplete_day):
+    def empty_day(symbol, timeframe, source, date, is_incomplete_day, time_end=None):
         assert type(date) == np.datetime64 and date.dtype.name == 'datetime64[D]'
         n_bars = TIME_UNITS_IN_ONE_DAY // timeframe.value
         first_bar_time = np.datetime64(date, TIME_TYPE_UNIT)
+        if time_end is not None:
+            n_bars = (time_end - first_bar_time).astype(np.int64) // timeframe.value + 1
 
         return OHLCV_day({
             'symbol': symbol,
             'timeframe': timeframe,
             'source': source,
             'is_incomplete_day': is_incomplete_day,
-            'time': np.array([first_bar_time + np.timedelta64(i, TIME_TYPE_UNIT) * timeframe.value for i in range(n_bars)]),
+            'time': first_bar_time + np.arange(n_bars) * timeframe.value,
             'open': np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE),
             'high': np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE),
             'low': np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE),
@@ -495,22 +503,11 @@ class OHLCV_day(OHLCV_data):
             'volume': np.full(n_bars, 0, dtype=VOLUME_TYPE)
         })
 
-    def clear_day(self, date):
-
-        assert type(date) == np.datetime64 and date.dtype.name == 'datetime64[D]'
-        n_bars = TIME_UNITS_IN_ONE_DAY // self.timeframe.value
-        self.first_bar_time = np.datetime64(date, TIME_TYPE_UNIT)
-
-        self.data.update({
-            'time': np.array([self.first_bar_time + self.timeframe.value * i for i in range(n_bars)]),
-            'open': np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE),
-            'high': np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE),
-            'low': np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE),
-            'close': np.full(n_bars, UNKNOWN_PRICE, dtype=PRICE_TYPE),
-            'volume': np.full(n_bars, 0, dtype=VOLUME_TYPE)
-        })
-
-        self.end_bar_time = self.data['time'][-1]
+    def clear_day(self, date, time_end=None):
+        empty = self.empty_day(self.symbol, self.timeframe, self.source, date, self.is_incomplete_day, time_end)
+        self.data.update(empty.data)
+        self.first_bar_time = empty.first_bar_time
+        self.end_bar_time = empty.end_bar_time
 
 
 class IndicatorData(TimeframeData):

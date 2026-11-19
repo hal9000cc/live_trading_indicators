@@ -6,12 +6,17 @@ from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY
 from ..indicator_data import OHLCV_data
 from ..timeframe import Timeframe
 from ..exceptions import LTIExceptionTooLittleData
+from . import IndicatorsMode
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, **kwargs):
 
     if not timeframe.is_calendar and timeframe.value <= TIME_UNITS_IN_ONE_DAY:
         return indicators.get_bar_data(symbol, timeframe, out_for_grow)
+
+    if indicators.indicators_mode == IndicatorsMode.live:
+        days = indicators.get_bar_data_live(symbol, Timeframe.t1d, timeframe)
+        return build_live_timeframe_from_days(days, timeframe)
 
     ohlcv_days = indicators.OHLCV.full_data(symbol, Timeframe.t1d)
     if timeframe.is_calendar:
@@ -33,6 +38,37 @@ def calendar_time_starts(time_days, timeframe):
         return time_days.astype('datetime64[Y]').astype(time_days.dtype)
 
     raise NotImplementedError(timeframe)
+
+
+def build_live_timeframe_from_days(days, timeframe):
+    # A restored daily gap cannot supply evidence or prices for a live aggregate.
+    present = ~np.isnan(days.close)
+    time_days = days.time[present]
+    if not len(time_days):
+        return OHLCV_data({**days[:0].data, 'timeframe': timeframe})
+
+    if timeframe.is_calendar:
+        starts = calendar_time_starts(time_days, timeframe)
+    else:
+        origin = timeframe.begin_of_tf(time_days[0])
+        offsets = (time_days - origin).astype(np.int64)
+        starts = origin + offsets // timeframe.value * timeframe.value
+
+    first = np.r_[0, np.flatnonzero(starts[1:] != starts[:-1]) + 1]
+    last = np.r_[first[1:], len(time_days)] - 1
+
+    return OHLCV_data({
+        'symbol': days.symbol,
+        'timeframe': timeframe,
+        'source': days.source,
+        'is_live': True,
+        'time': starts[first],
+        'open': days.open[present][first],
+        'high': np.maximum.reduceat(days.high[present], first),
+        'low': np.minimum.reduceat(days.low[present], first),
+        'close': days.close[present][last],
+        'volume': np.add.reduceat(days.volume[present], first)
+    })
 
 
 def build_calendar_timeframe_from_days(ohlcv_days, timeframe):

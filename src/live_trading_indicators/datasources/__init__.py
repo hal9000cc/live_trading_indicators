@@ -78,12 +78,13 @@ class SourceData:
             file.write(zlib.compress(b''.join(buf_data)))
         self.rename_file_force(temp_file_name, file_name)
 
-    def save_to_cache_verified(self, symbol, timeframe, bar_data, day_date):
-
-        now = np.datetime64(dt.datetime.now(), TIME_TYPE_UNIT)
+    def save_to_cache_verified(self, symbol, timeframe, bar_data, day_date, now=None):
 
         if bar_data.is_incomplete_day:
             return
+
+        if now is None:
+            now = np.datetime64(dt.datetime.now(), TIME_TYPE_UNIT)
 
         # if bar_data.is_empty():
         #     return
@@ -193,20 +194,28 @@ class SourceData:
 
         return bars_data
 
-    def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow):
+    def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow, live_now=None, time_end=None):
         assert date_start.dtype.name == 'datetime64[D]'
         assert date_end.dtype.name == 'datetime64[D]'
 
-        now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
-        last_bar_time_of_timeframe = timeframe.begin_of_tf(now - MAX_CLIENT_TIME_ERROR)
-
         query_time_start = date_start.astype(TIME_TYPE)
-        query_time_end = min((date_end + 1).astype(TIME_TYPE) - 1, now + MAX_CLIENT_TIME_ERROR)
+        query_time_end = (date_end + 1).astype(TIME_TYPE) - 1
+        if live_now is None:
+            now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
+            last_bar_time_of_timeframe = timeframe.begin_of_tf(now - MAX_CLIENT_TIME_ERROR)
+            query_time_end = min(query_time_end, now + MAX_CLIENT_TIME_ERROR)
+        else:
+            live_day = live_now.astype('datetime64[D]')
+            query_time_start = max(query_time_start, self.online_source.history_start)
+            query_time_end = min(query_time_end, time_end)
 
         if query_time_start > query_time_end:
             return []
 
-        bars_data = self.bars_online_request_with_grow(symbol, timeframe, query_time_start, query_time_end, day_for_grow)
+        # Keep the inclusive cutoff reachable after every page of a strict start < end adapter.
+        # The day slices below still exclude all rows beyond the original cutoff.
+        request_end = query_time_end + 1 if live_now is not None else query_time_end
+        bars_data = self.bars_online_request_with_grow(symbol, timeframe, query_time_start, request_end, day_for_grow)
 
         downloaded_days = []
         day_date = date_start
@@ -214,35 +223,42 @@ class SourceData:
 
             time_end_day = (day_date + 1).astype(TIME_TYPE)
             time_start_day = day_date.astype(TIME_TYPE)
-            if bars_data is None:
-                is_incomplete_day = day_date >= last_bar_time_of_timeframe
-                day_data = OHLCV_day.empty_day(symbol, timeframe, self.datasource_id, day_date, is_incomplete_day)
-            else:
+            if live_now is not None:
+                time_end_day = min(time_end_day, query_time_end + 1)
+            i_day_start = i_day_end = 0
+            if bars_data is not None:
                 i_day_start = np.searchsorted(bars_data[0], time_start_day)
                 i_day_end = np.searchsorted(bars_data[0], time_end_day)
 
-                is_incomplete_day = i_day_end >= len(bars_data[0]) and len(bars_data[0]) > 0 and bars_data[0][-1] >= last_bar_time_of_timeframe
+            if live_now is not None:
+                is_incomplete_day = day_date == live_day
+            elif bars_data is None:
+                is_incomplete_day = day_date >= last_bar_time_of_timeframe
+            else:
+                is_incomplete_day = (i_day_end == len(bars_data[0]) and i_day_end > 0
+                                     and bars_data[0][-1] >= last_bar_time_of_timeframe)
 
-                if i_day_start == i_day_end:
-                    day_data = OHLCV_day.empty_day(symbol, timeframe, self.datasource_id, day_date, is_incomplete_day)
-                else:
-                    day_data = OHLCV_day({
-                        'symbol': symbol,
-                        'timeframe': timeframe,
-                        'source': self.datasource_id,
-                        'is_incomplete_day': is_incomplete_day,
-                        'time': bars_data[0][i_day_start: i_day_end],
-                        'open': bars_data[1][i_day_start: i_day_end],
-                        'high': bars_data[2][i_day_start: i_day_end],
-                        'low': bars_data[3][i_day_start: i_day_end],
-                        'close': bars_data[4][i_day_start: i_day_end],
-                        'volume': bars_data[5][i_day_start: i_day_end]
-                    })
-
-                day_data.fix_errors(day_date)
+            grid_end = query_time_end if live_now is not None and is_incomplete_day else None
+            if i_day_start == i_day_end:
+                day_data = OHLCV_day.empty_day(symbol, timeframe, self.datasource_id, day_date,
+                                              is_incomplete_day, grid_end)
+            else:
+                day_data = OHLCV_day({
+                    'symbol': symbol,
+                    'timeframe': timeframe,
+                    'source': self.datasource_id,
+                    'is_incomplete_day': is_incomplete_day,
+                    'time': bars_data[0][i_day_start: i_day_end],
+                    'open': bars_data[1][i_day_start: i_day_end],
+                    'high': bars_data[2][i_day_start: i_day_end],
+                    'low': bars_data[3][i_day_start: i_day_end],
+                    'close': bars_data[4][i_day_start: i_day_end],
+                    'volume': bars_data[5][i_day_start: i_day_end]
+                })
+                day_data.fix_errors(day_date, grid_end)
                 day_data.check_day_data(symbol, timeframe, day_date)
 
-            self.save_to_cache_verified(symbol, timeframe, day_data, day_date)
+            self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
             downloaded_days.append(day_data)
 
             if is_incomplete_day:
@@ -263,7 +279,8 @@ class SourceData:
         td_close.append(day_data.close)
         td_volume.append(day_data.volume)
 
-    def download_days_to_series(self, symbol, timeframe, date_start, date_end, day_for_grow, series):
+    def download_days_to_series(self, symbol, timeframe, date_start, date_end, day_for_grow, series,
+                                live_now=None, time_end=None):
         assert date_start.dtype == 'datetime64[D]'
         assert date_end.dtype == 'datetime64[D]'
 
@@ -271,7 +288,8 @@ class SourceData:
         date_from = date_start
         while date_from <= date_end:
             date_to = min(date_from + intermediate_save_days - 1, date_end)
-            downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow)
+            downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
+                                                 live_now, time_end)
             date_from = date_to + 1
             for downloaded_day_data in downloaded_days:
                 self.append_series_from_day_data(downloaded_day_data, series)
@@ -281,10 +299,10 @@ class SourceData:
 
         return downloaded_day_data.is_incomplete_day
 
-    def get_bar_data(self, symbol, timeframe, time_begin, time_end, day_for_grow=None):
+    def get_bar_data(self, symbol, timeframe, time_begin, time_end, day_for_grow=None, live_now=None):
         assert time_begin is not None
         assert time_end is not None
-        assert time_begin <= time_end
+        assert live_now is not None or time_begin <= time_end
 
         if time_begin < self.online_source.history_start:
             raise LTIExceptionBadTimeParameter(f'A very early date for {self.datasource_id}: {time_begin}')
@@ -293,11 +311,12 @@ class SourceData:
         date_end = time_end.astype('datetime64[D]')
         day_date = time_begin.astype('datetime64[D]')
 
-        is_live = False
+        is_live = live_now is not None
+        live_day = live_now.astype('datetime64[D]') if is_live else None
         start_day_for_download = None
         while day_date <= date_end:
 
-            day_data = self.bars_of_day_from_cache(symbol, timeframe, day_date)
+            day_data = None if day_date == live_day else self.bars_of_day_from_cache(symbol, timeframe, day_date)
             if day_data is None:
                 if start_day_for_download is None:
                     start_day_for_download = day_date
@@ -306,7 +325,8 @@ class SourceData:
 
             if start_day_for_download is not None:
                 last_day_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
-                                                                      day_date - 1, day_for_grow, series)
+                                                                      day_date - 1, day_for_grow, series,
+                                                                      live_now, time_end)
                 assert not last_day_is_incomplete
                 start_day_for_download = None
 
@@ -314,20 +334,22 @@ class SourceData:
             day_date += 1
 
         if start_day_for_download is not None:
-            is_live = self.download_days_to_series(symbol, timeframe, start_day_for_download,
-                                                                  day_date - 1, day_for_grow, series)
+            tail_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
+                                                              day_date - 1, day_for_grow, series,
+                                                              live_now, time_end)
+            is_live = is_live or tail_is_incomplete
 
-        td_time, td_open, td_high, td_low, td_close, td_volume = series
-        if len(td_time) == 0:
+        if not series[0] and not is_live:
             raise LTIExceptionEmptyBarData()
 
+        fields = ('time', 'open', 'high', 'low', 'close', 'volume')
+        types = (TIME_TYPE, PRICE_TYPE, PRICE_TYPE, PRICE_TYPE, PRICE_TYPE, VOLUME_TYPE)
+        columns = {
+            name: np.hstack(chunks) if chunks else np.empty(0, dtype=dtype)
+            for name, dtype, chunks in zip(fields, types, series)
+        }
         return OHLCV_data({'symbol': symbol,
                            'timeframe': timeframe,
                            'source': self.datasource_id,
                            'is_live': is_live,
-                           'time': np.hstack(td_time),
-                           'open': np.hstack(td_open),
-                           'high': np.hstack(td_high),
-                           'low': np.hstack(td_low),
-                           'close': np.hstack(td_close),
-                           'volume': np.hstack(td_volume)})
+                           **columns})

@@ -208,10 +208,13 @@ class Indicators:
         if time_begin > now:
             raise LTIExceptionBadTimeParameter('Time begin later of the now time')
 
-        time_end = timeframe.begin_of_tf(now) + TIME_UNITS_IN_ONE_DAY
-        self.time_end = time_end
+        self.time_end = now
+        return time_begin, self.live_time_end(timeframe)
 
-        return time_begin, time_end
+    def live_time_end(self, timeframe):
+        if self.with_incomplete_bar:
+            return self.time_end
+        return timeframe.begin_of_tf(self.time_end) - 1
 
     def check_call_time_intervals(self, time_begin, time_end, timeframe):
 
@@ -261,6 +264,12 @@ class Indicators:
         if out is None:
             return None, None
 
+        if self.indicators_mode == IndicatorsMode.live:
+            if not len(out):
+                return None, None
+            if self.with_incomplete_bar:
+                return None, out
+
         if out.first_bar_time > timeframe.begin_of_tf(self.time_begin):
             return None, None
 
@@ -271,6 +280,11 @@ class Indicators:
 
     def get_indicator_out_cached(self, indicator_name, indicator_module, symbols, timeframe, indicator_kwargs,
                                  time_begin, time_end):
+
+        if self.indicators_mode == IndicatorsMode.live and indicator_name == 'OHLCV':
+            # Read the open UTC day again. The database still serves completed days.
+            out = indicator_module.get_indicator_out(self, symbols, timeframe, None, **indicator_kwargs)
+            return out[time_begin: timeframe.next_bar_time(time_end)]
 
         out_valid, out_for_grow = self.get_indicator_out_valid(indicator_name, symbols, timeframe,
                                                                indicator_kwargs, time_begin, time_end)
@@ -351,6 +365,9 @@ class Indicators:
 
     def get_bar_data_online(self, symbol, timeframe, bar_for_grow):
 
+        if self.indicators_mode == IndicatorsMode.live:
+            return self.get_bar_data_live(symbol, timeframe, timeframe)
+
         time_start_d = np.datetime64(self.time_begin, 'D')
         time_end = timeframe.begin_of_tf(self.time_end)
 
@@ -382,6 +399,36 @@ class Indicators:
 
         return bar_data
 
+    def get_bar_data_live(self, symbol, source_timeframe, output_timeframe):
+
+        history_start = self.source_data.online_source.history_start
+        time_start = max(self.time_begin.astype('datetime64[D]'), history_start)
+        if source_timeframe != output_timeframe:
+            # A label denotes the whole aggregate, even when the pool starts inside it.
+            first_day = history_start.astype('datetime64[D]')
+            if first_day < history_start:
+                first_day += np.timedelta64(1, 'D')
+            time_start = max(output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]'), first_day)
+        time_end = self.live_time_end(output_timeframe)
+        bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
+                                                 live_now=self.time_end)
+
+        current_start = source_timeframe.begin_of_tf(self.time_end)
+        bar_data.close[bar_data.close == 0] = np.nan  # for old version compatibility
+        if bar_data.end_bar_time == current_start and np.isnan(bar_data.close[-1]):
+            bar_data = bar_data[:-1]
+
+        # Day normalization keeps its midnight grid; unavailable source history is not a gap.
+        bar_data = bar_data[int(np.searchsorted(bar_data.time, time_start)):]
+        self.check_bar_data(bar_data)
+
+        if source_timeframe == output_timeframe and self.config['restore_empty_bars']:
+            if bar_data.is_empty():
+                return bar_data[:0]
+            bar_data.restore_bar_data()
+
+        return bar_data
+
     def check_bar_data(self, bar_data):
 
         empty_bars_count, empty_bars_fraction, empty_bars_consecutive = None, None, None
@@ -396,7 +443,7 @@ class Indicators:
 
         max_empty_bars_fraction, max_empty_bars_consecutive = self.config['max_empty_bars_fraction'], self.config[
             'max_empty_bars_consecutive']
-        if max_empty_bars_fraction >= 0 or max_empty_bars_consecutive >= 0:
+        if len(bar_data) and (max_empty_bars_fraction >= 0 or max_empty_bars_consecutive >= 0):
 
             empty_bars_count, empty_bars_fraction, empty_bars_consecutive = bar_data.get_skips()
             bar_data.data.update({
