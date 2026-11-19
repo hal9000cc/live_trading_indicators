@@ -122,7 +122,7 @@ def build_large_timeframe_from_days(indicators, ohlcv_days, timeframe):
 
     open = ohlcv_days.open[ix_start_bars]
 
-    close = ohlcv_days.close[np.hstack([ix_start_bars[1:] - 1, -1])]
+    close = ohlcv_days.close[np.hstack([ix_start_bars[1:] - 1, i_end - 1])]
 
     high = np.zeros(len(close), dtype=PRICE_TYPE)
     np.maximum.at(high, ix_bars, ohlcv_days.high[i_start: i_end])
