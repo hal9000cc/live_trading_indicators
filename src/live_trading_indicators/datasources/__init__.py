@@ -294,10 +294,9 @@ class SourceData:
             for downloaded_day_data in downloaded_days:
                 self.append_series_from_day_data(downloaded_day_data, series)
                 if downloaded_day_data.is_incomplete_day:
-                    date_from = date_end + 1
-                    break
+                    return True
 
-        return downloaded_day_data.is_incomplete_day
+        return False
 
     def get_bar_data(self, symbol, timeframe, time_begin, time_end, day_for_grow=None, live_now=None):
         assert time_begin is not None
