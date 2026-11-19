@@ -44,7 +44,8 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low
     hist_volumes, hist_prices = volume_hist(ohlcv_low.low, ohlcv_low.high, ohlcv_low.close, ohlcv_low.volume, n_bins, timeframe_multiple)
 
     ix_max_volumes = hist_volumes.argmax(1)
-    mv_price = (hist_prices[ix_max_volumes] + hist_prices[ix_max_volumes + 1]) / 2
+    mv_price = (hist_prices[np.arange(len(ix_max_volumes)), ix_max_volumes]
+                + hist_prices[np.arange(len(ix_max_volumes)), ix_max_volumes + 1]) / 2
 
     return IndicatorData({
         'indicators': indicators,
