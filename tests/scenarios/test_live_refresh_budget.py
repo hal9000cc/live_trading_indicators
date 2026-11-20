@@ -299,3 +299,160 @@ def test_public_sma_refresh(clock, local_source, pools, sqlite_reads, incomplete
     assert_values(first, labels[:len(first_sma)], sma=first_sma)
     assert_values(current, labels[:len(revised_sma)], sma=revised_sma)
     assert_tail_budget(calls, closed, opened, MINUTE, 1)
+
+
+def previous_day_edge_rows(start):
+    confirmed = [(start + i * HOUR, 100 + i, 105 + i, 98 + i, 102 + i, 10 + i)
+                 for i in range(23)]
+    # A real zero-volume quote is distinct from a restored or raw missing row.
+    confirmed[-1] = (start + 22 * HOUR, 122, 127, 120, 124, 0)
+    late = (start + 23 * HOUR, 123, 128, 121, 125, 33)
+    return confirmed, late
+
+
+@pytest.mark.parametrize("incomplete", [False, True], ids=["closed", "current"])
+@pytest.mark.parametrize("restore", [False, True], ids=["raw-gap", "restored-gap"])
+@pytest.mark.parametrize("cross_midnight", [False, True], ids=["first-read-after-midnight", "rollover"])
+def test_first_publication_after_midnight(clock, local_source, pools, sqlite_reads, tmp_path,
+                                          incomplete, restore, cross_midnight):
+    start = utc("2025-01-01")
+    midnight = start + DAY
+    confirmed, late = previous_day_edge_rows(start)
+    opened = (midnight, 130, 136, 129, 134, 17)
+    source = local_source([{(SYMBOL, "1h"): rows} for rows in
+                           (confirmed + [opened], confirmed + [late, opened], [opened])],
+                          history_start=start)
+    config = dict(with_incomplete_bar=incomplete, restore_empty_bars=restore)
+    pool = pools(start, **config)
+
+    def read():
+        return pool.OHLCV(SYMBOL, "1h")
+
+    visible = [opened] if incomplete else []
+    price = 124 if restore else np.nan
+    before = confirmed + [(late[0], price, price, price, price, 0)] + visible
+    expected = confirmed + [late] + visible
+    if cross_midnight:
+        clock.set(late[0] + np.timedelta64(5, "s"))
+        before_midnight = read()
+        assert_rows(before_midnight, confirmed)
+
+    clock.set(midnight + np.timedelta64(5, "s"))
+    if cross_midnight:
+        first, calls, closed = measure_refresh(read, source, sqlite_reads, clock, "before-edge-publication")
+        assert_tail_budget(calls, closed, late[0], HOUR, 1)
+    else:
+        first = read()
+    assert_rows(first, before)
+
+    source.select(1)
+    clock.advance(np.timedelta64(5, "s"))
+    repaired, calls, closed = measure_refresh(read, source, sqlite_reads, clock, "late-previous-edge")
+    # A separate cold pool checks the source independently of the warm pool's storage.
+    fresh = pools(start, quotation_database=str(tmp_path / "fresh.sqlite"), **config)
+    assert_rows(fresh.OHLCV(SYMBOL, "1h"), expected)
+    assert_rows(first, before)
+    assert_rows(repaired, expected)
+    assert_tail_budget(calls, closed, midnight, HOUR, 0)
+    assert any(call.start <= late[0] <= call.end and call.response_rows for call in calls)
+    assert all((call.symbol, call.timeframe) == (SYMBOL, "1h") for call in calls)
+
+    source.select(2)
+    repeated, calls, closed = measure_refresh(read, source, sqlite_reads, clock, "after-edge-repair")
+    assert_rows(repeated, expected)
+    assert_tail_budget(calls, closed, midnight, HOUR, 0)
+
+    clock.advance(np.timedelta64(1, "s"))
+    sma, calls, closed = measure_refresh(lambda: pool.SMA(SYMBOL, "1h", period=2),
+                                         source, sqlite_reads, clock, "sma-after-edge-repair")
+    means = [np.nan] + [102 + hour - 0.5 for hour in range(1, 24)]
+    assert_values(sma, [row[0] for row in expected], sma=means + ([129.5] if incomplete else []))
+    assert_tail_budget(calls, closed, midnight, HOUR, 0)
+    assert_rows(first, before)
+    if cross_midnight:
+        assert_rows(before_midnight, confirmed)
+
+
+@pytest.mark.parametrize("incomplete", [False, True], ids=["closed", "current"])
+@pytest.mark.parametrize("restore", [False, True], ids=["raw-gap", "restored-gap"])
+def test_first_publication_after_second_rollover_portion_fails(
+        clock, local_source, pools, sqlite_reads, monkeypatch, incomplete, restore):
+    from live_trading_indicators import datasources
+    from live_trading_indicators.exceptions import OHLCVErrorDetails
+    from support.source import Request
+
+    # As in the empty-portion scenarios, shrink the batch to exercise the real
+    # two-portion path without collecting thousands of rows.
+    monkeypatch.setattr(datasources, "BARS_FOR_INTERMEDIATE_SAVE", 24)
+    start = utc("2025-01-01")
+    midnight = start + DAY
+    confirmed, late = previous_day_edge_rows(start)
+    before_22 = (confirmed[-1][0], 122, 126, 120, 123, 5)
+    opened = (midnight, 130, 136, 129, 134, 17)
+    following = (midnight + HOUR, 134, 142, 131, 139, 22)
+    # On retry the source supplies 23:00 for the first time. It no longer
+    # supplies 22:00, which the first portion of the failed read confirmed.
+    states = [confirmed[:-1] + [before_22], confirmed + [opened, following],
+              [late, opened, following]]
+    source = local_source([{(SYMBOL, "1h"): rows} for rows in states], history_start=start)
+    clock.set(before_22[0] + np.timedelta64(5, "s"))
+    pool = pools(start, with_incomplete_bar=incomplete, restore_empty_bars=restore)
+
+    def read():
+        return pool.OHLCV(SYMBOL, "1h")
+
+    first = read()
+    first_rows = states[0] if incomplete else states[0][:-1]
+    assert_rows(first, first_rows)
+    source.select(1)
+    clock.set(following[0] + np.timedelta64(5, "s"))
+    read_source = source.bars_online_request
+    failure = TimeoutError("new UTC day portion failed")
+    cause = OSError("local transport cause")
+
+    def fail_second_day(symbol, timeframe, left, right):
+        if left < midnight:
+            assert right < midnight, "the first portion must finish before the day boundary"
+            return read_source(symbol, timeframe, left, right)
+        source.requests.append(Request(1, symbol, str(timeframe), left, right, 0))
+        try:
+            raise cause
+        except OSError:
+            raise failure from cause
+
+    req_index, load_index = len(source.requests), len(sqlite_reads)
+    with monkeypatch.context() as patch:
+        patch.setattr(source, "bars_online_request", fail_second_day)
+        with pytest.raises(TimeoutError) as raised:
+            read()
+
+    assert raised.value is failure
+    assert failure.args == ("new UTC day portion failed",)
+    assert failure.__cause__ is cause and failure.__context__ is cause
+    requested_end = clock.now() if incomplete else following[0] - np.timedelta64(1, "ms")
+    assert failure.details == OHLCVErrorDetails(
+        reason="read_failed", side=None, boundary_kind=None, requested_start=start,
+        requested_end=requested_end, known_start=None, known_end=None,
+        observed_first=start, observed_last=confirmed[-1][0],
+    )
+
+    completed, interrupted = source.requests[req_index:]
+    print("ROLLOVER_FAILURE", completed, interrupted, sqlite_reads[load_index:])
+    assert completed.start >= before_22[0] - HOUR
+    assert completed.start <= confirmed[-1][0] <= completed.end < midnight
+    assert 1 <= completed.response_rows <= 2
+    assert midnight <= interrupted.start <= interrupted.end < following[0] + HOUR
+    assert interrupted.response_rows == 0
+    assert all(load["day"] >= str(midnight.astype("datetime64[D]")) for load in sqlite_reads[load_index:])
+    assert_rows(first, first_rows)
+
+    source.select(2)
+    clock.advance(np.timedelta64(5, "s"))
+    repaired, calls, closed = measure_refresh(read, source, sqlite_reads, clock, "retry-late-previous-edge")
+    expected = confirmed + [late, opened] + ([following] if incomplete else [])
+    assert_rows(repaired, expected)
+    assert_rows(first, first_rows)
+    assert_tail_budget(calls, closed, before_22[0], HOUR, 3)
+    assert any(call.start <= late[0] <= call.end and call.response_rows for call in calls)
+    assert any(call.start <= midnight <= call.end and call.response_rows for call in calls)
+    assert all((call.symbol, call.timeframe) == (SYMBOL, "1h") for call in calls)
