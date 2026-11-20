@@ -179,8 +179,9 @@ def validate_report(xml, inventory):
         skipped = case.findall("skipped")
         if skipped:
             reason = "network test requires explicit --run-network (network remains blocked)"
-            if (not row["network"] or len(skipped) != 1 or skipped[0].get("type") != "pytest.skip"
-                    or skipped[0].get("message") != reason):
+            exclusion = (row["network"] and skipped[0].get("message") == reason
+                         or row["benchmark"] and skipped[0].get("message") == "explicit benchmark exclusion")
+            if len(skipped) != 1 or skipped[0].get("type") != "pytest.skip" or not exclusion:
                 raise OfflineReportError(f"unexpected skip/xfail: {row['nodeid']}")
         elif row["network"]:
             raise OfflineReportError(f"network execution is not an ordinary offline run: {row['nodeid']}")

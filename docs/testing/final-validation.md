@@ -66,7 +66,9 @@ CLI принимает один `REPORT.xml`: 0 — полное обычное 
 пустые legacy-указатели — присутствовать в принятой migration map. Имена со
 словами network/benchmark не дают исключения; нужны настоящие маркеры текущей
 collection. Подмена file/classname, неизвестные и дублирующие ID отклоняются.
-Benchmark разрешено исключить. Network разрешено исключить либо представить
+Benchmark разрешено исключить либо представить явным `pytest.skip` с причиной
+`explicit benchmark exclusion` для действительно маркированного benchmark.
+Network разрешено исключить либо представить
 штатным `pytest.skip` с точной причиной отсутствия `--run-network`; успешное
 исполнение настоящего network-теста не является обычным offline-run.
 Failure/error, неожиданный skip/xfail (включая xpass через xfail-маркер),
