@@ -372,8 +372,8 @@ class Indicators:
         if self.indicators_mode == IndicatorsMode.live:
             if not len(out):
                 return None, None
-            if self.with_incomplete_bar:
-                return None, out
+            # A closed label can still change when its quote arrives late.
+            return None, out
 
         if out.first_bar_time > timeframe.begin_of_tf(self.time_begin):
             return None, None
@@ -551,7 +551,7 @@ class Indicators:
                 first_day += np.timedelta64(1, 'D')
             time_start = max(output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]'), first_day)
         time_end = self.live_time_end(output_timeframe)
-        key = (symbol, source_timeframe)
+        key = (symbol.lower(), source_timeframe)
         live_days, retry_days = self._live_days.setdefault(key, ({}, {}))
         day_updates = {}
         bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
