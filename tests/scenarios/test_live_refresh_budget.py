@@ -456,3 +456,126 @@ def test_first_publication_after_second_rollover_portion_fails(
     assert any(call.start <= late[0] <= call.end and call.response_rows for call in calls)
     assert any(call.start <= midnight <= call.end and call.response_rows for call in calls)
     assert all((call.symbol, call.timeframe) == (SYMBOL, "1h") for call in calls)
+
+
+@pytest.mark.parametrize(("incomplete", "restore"), [(True, False), (False, True)],
+                         ids=["current-raw", "closed-restored"])
+def test_strict_validation_retries_published_hour(
+        clock, local_source, pools, sqlite_reads, tmp_path, incomplete, restore):
+    from live_trading_indicators import datasources
+    from live_trading_indicators.exceptions import LTIExceptionTooManyEmptyBars
+
+    assert datasources.BARS_FOR_INTERMEDIATE_SAVE == 10_000
+    start = utc("2025-01-01")
+    midnight = start + DAY
+    confirmed, last = previous_day_edge_rows(start)
+    today = (midnight, 130, 137, 128, 134, 19)
+    expected = confirmed + [last] + ([today] if incomplete else [])
+    old_rows = confirmed[:21 + incomplete]
+    key = (SYMBOL, "1h")
+    source = local_source([{key: rows} for rows in (
+        confirmed[:22],
+        confirmed[20:22] + [last, today],  # Genuine 23:00 and 00:00, missing 22:00.
+        confirmed + [last, today],         # Full history for the separate fresh pool.
+        confirmed[20:] + [last, today],    # Warm source only publishes the edge.
+    )], history_start=start)
+    options = dict(with_incomplete_bar=incomplete, restore_empty_bars=restore,
+                   max_empty_bars_consecutive=0)
+    pool = pools(start, **options)
+    clock.set("2025-01-01T21:00:05")
+    old = pool.OHLCV(*key)
+    assert_rows(old, old_rows)
+
+    clock.set("2025-01-02T00:00:05")
+    source.select(1)
+    offset = len(source.requests)
+    with pytest.raises(LTIExceptionTooManyEmptyBars) as rejected:
+        pool.OHLCV(*key)
+    assert rejected.value.consecutive == 1
+    rejected_calls = source.requests[offset:]
+    print("STRICT_REJECTION", rejected_calls)
+    assert any(call.start <= last[0] <= call.end and call.response_rows for call in rejected_calls)
+    db = pool.source_data.sql_bars_cache.sl3base
+    assert db.execute("SELECT COUNT(*) FROM quotes").fetchone() == (0,)
+    assert_rows(old, old_rows)
+
+    clock.set("2025-01-02T00:00:10")
+    source.select(2)
+    fresh = pools(start, quotation_database=str(tmp_path / "strict-fresh.sqlite"), **options)
+    assert_rows(fresh.OHLCV(*key), expected)
+
+    source.select(3)
+    repaired, calls, closed = measure_refresh(lambda: pool.OHLCV(*key), source, sqlite_reads,
+                                               clock, "strict-published-hour")
+    assert_rows(repaired, expected)
+    assert_rows(old, old_rows)
+    # 22:00 is a real zero-volume quote with distinct prices, including close=124.
+    assert any(call.start <= confirmed[-1][0] <= call.end and call.response_rows for call in calls)
+    assert_tail_budget(calls, closed, confirmed[21][0], HOUR, 3)
+
+
+@pytest.mark.parametrize(("incomplete", "restore"), [(True, False), (False, True)],
+                         ids=["current-raw", "closed-restored"])
+def test_cold_second_portion_timeout_preserves_acquired_seconds(
+        clock, local_source, pools, sqlite_reads, monkeypatch, incomplete, restore):
+    from live_trading_indicators import datasources
+    from live_trading_indicators.exceptions import OHLCVErrorDetails
+    from support.source import Request
+
+    assert datasources.BARS_FOR_INTERMEDIATE_SAVE == 10_000
+    second = np.timedelta64(1, "s")
+    start = utc("2025-01-01T23:59:36")
+    midnight = utc("2025-01-02")
+    rows = [(start + i * second, 100 + i, 105 + i, 98 + i, 102 + i,
+             0 if i == 22 else 10 + i) for i in range(26)]
+    key = (SYMBOL, "1s")
+    # The failed call acquired 36..58. On retry the adapter never sends those rows again.
+    source = local_source([{key: rows[:23]}, {key: rows[23:]}], history_start=start)
+    clock.set("2025-01-02T00:00:01.005")
+    pool = pools(start, with_incomplete_bar=incomplete, restore_empty_bars=restore)
+    failure = TimeoutError(110, "second UTC-day portion")
+    failure.request_token = "cold-second-portion"
+    cause = OSError("local transport failure")
+    request = source.bars_online_request
+
+    def fail_new_day(symbol, timeframe, left, right):
+        if left < midnight:
+            return request(symbol, timeframe, left, right)
+        source.requests.append(Request(source.state, symbol, str(timeframe), left, right, 0))
+        try:
+            raise cause
+        except OSError:
+            raise failure from cause
+
+    with monkeypatch.context() as patch:
+        patch.setattr(source, "bars_online_request", fail_new_day)
+        with pytest.raises(TimeoutError) as rejected:
+            pool.OHLCV(*key)
+
+    assert rejected.value is failure
+    assert failure.args == (110, "second UTC-day portion")
+    assert failure.__cause__ is cause and failure.__context__ is cause
+    assert failure.request_token == "cold-second-portion"
+    assert failure.details == OHLCVErrorDetails(
+        reason="read_failed", side=None, boundary_kind=None, requested_start=start,
+        requested_end=clock.now() if incomplete else utc("2025-01-02T00:00:00.999"),
+        known_start=None, known_end=None, observed_first=start, observed_last=rows[22][0],
+    )
+    completed, interrupted = source.requests
+    print("COLD_PORTION_FAILURE", completed, interrupted)
+    assert completed.start == start and rows[23][0] <= completed.end < midnight
+    assert completed.response_rows == 23
+    assert interrupted.start == midnight and interrupted.response_rows == 0
+    db = pool.source_data.sql_bars_cache.sl3base
+    assert db.execute("SELECT COUNT(*) FROM quotes").fetchone() == (0,)
+
+    source.select(1)
+    repaired, calls, closed = measure_refresh(lambda: pool.OHLCV(*key), source, sqlite_reads,
+                                               clock, "cold-acquired-prefix-retry")
+    assert_rows(repaired, rows if incomplete else rows[:-1])
+    assert calls and all((call.symbol, call.timeframe) == key for call in calls)
+    assert all(rows[22][0] <= call.start <= call.end < midnight + 2 * second for call in calls)
+    assert any(call.start <= rows[23][0] <= call.end and call.response_rows for call in calls)
+    sent = sum(call.response_rows for call in calls)
+    assert (sent == 3 if incomplete else 2 <= sent <= 3)
+    assert not closed
