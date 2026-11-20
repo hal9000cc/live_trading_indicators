@@ -1,7 +1,7 @@
 # Автономные проверки индикаторов (TASK-003)
 
 Нормативная основа: [спецификация](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/architecture/spec.md),
-[архитектура](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/architecture/architecture.md), `TASK-003.json` (редакция 19 ноября).
+[архитектура](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/architecture/architecture.md), `TASK-003.json` (уточнение 20 ноября: 663 обязательных + 58 отложенных).
 Это описание реализации helper и процедуры, а не подтверждение READY или приёмки.
 
 `tests/support/reference.py` экспортирует `load_case(case_id, *, manifest_path=None)`
@@ -78,7 +78,9 @@ ZigZag add_last_point regression tests сохранены в `tests/test_ZigZag.
 Особенно ADL/VWAP месячная история pool и более узкий диапазон результата требуют
 отдельной проверки TASK-005. Новый архив для live-параметров не создаётся.
 
-`test_archive.py` исполняет все362 пары через публичный `Indicators(dataframe)`.
+`test_archive.py` исполняет 304 обязательные архивные пары через общий
+`archive_partition.run_archive_case(reference, case_id)` и публичный `Indicators(dataframe)`.
+Явный `deferred_zigzag.py` исполняет оставшиеся 58 тем же runner; вместе сохранены все 362 пары.
 `test_manual.py` сохраняет SMA (5 исходных диапазонов ×7 TF ×2 позиции дат),
 ошибки недостаточной истории10/21<22,10<241, EMA0 и MMA0 с исходными длинными горизонтами,
 VolumeOsc short1/3/5/22/22 и long100. Ожидания вычислены независимыми оконными суммами
@@ -101,17 +103,18 @@ stock-indicators и DOTNET_ROOT. Остальная конфигурация tox
 `b9da0001fbb5dc20aa22ea619864182e08c8b2c2`, без launcher-кода. Исходные hashes,
 полный definition accounting и результаты новых прогонов сохраняются в evidence:
 `/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-003-library-resume-implementation-20261119/`.
-Текущая база — `a7aab18dcd34443f9a0fc2040785ca7c9c4f1119`.
+Историческая база этого материала — `a7aab18dcd34443f9a0fc2040785ca7c9c4f1119`.
 
 ## Запуск
 
 ```bash
 export PATH=/home/t3agent/.t3/projects/live_trading_indicators/.venv/bin:$PATH
+export PYTHONPATH="$PWD/src:$PWD/tests:$PWD"
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 python -m pytest tests/indicators/test_rsi_smoke.py -q -s --junitxml=.pytest_cache/task-003-rsi.xml
-python -m pytest tests/indicators -q --junitxml=.pytest_cache/task-003.xml
-python -m pytest tests/test_ZigZag.py tests/testdata -q --junitxml=.pytest_cache/task-003-extra.xml
-git diff --check a7aab18dcd34443f9a0fc2040785ca7c9c4f1119 HEAD
+python -m pytest tests/indicators tests/test_ZigZag.py -q --junitxml=.pytest_cache/task-003.xml
+python -m pytest tests/indicators/deferred_zigzag.py -q --junitxml=.pytest_cache/task-003-deferred.xml
+git diff --check 46179ea8b9cb43b08c936c43d93ac2d6318a1313 HEAD
 ```
 
 Малый профиль RSI сначала проверяет настоящую архивную пару через тот же loader/API,
@@ -119,15 +122,15 @@ git diff --check a7aab18dcd34443f9a0fc2040785ca7c9c4f1119 HEAD
 сообщить поле, время, actual/expected и отклонение. Пара и файлы корпуса неизменны.
 Малый прогон повторяется после изменений рабочего пути перед расширенным запуском.
 
-На базовой LTI обязательные падения остаются видимыми: ZigZag exact categories
+В историческом прогоне на прежней базовой LTI были зафиксированы падения: ZigZag exact categories
 расходятся с частью архива на реконструированных входах (историческая идентичность
 не доказана); строковые даты offline indicator вызывают TypeError до расчёта;
 all-up ручной OHLCV выявляет ошибку plotting пустой down-candle группы в текущем
 Matplotlib. Inventory всех падений, точные nodes/params/значения и minimal public API
-repro — в evidence. Эти результаты блокируют приёмку, не исправляются изменением
-src, oracle, прогрева или допусков. Нет skip/xfail. Runtime одной версии не доказывает
-матрицу Python3.9–3.14; она принадлежит последующему этапу TASK-008.
-# Повторение на принятом runtime 20 ноября 2026
+repro — в evidence. На тот момент эти результаты блокировали приёмку; они не исправлялись изменением
+src, oracle, прогрева или допусков. Актуальное разделение и результаты указаны ниже.
+Нет skip/xfail. Runtime одной версии не доказывает матрицу Python3.9–3.14; она принадлежит последующему этапу TASK-008.
+# Историческое повторение на принятом runtime 20 ноября 2026
 
 Тестовый материал перенесён из точного `1c717ca7f124f492d5c4b5791cd59e03c3e5162d`
 на `8440c97459280e6a3aef24ee8608419372125025` patch от исторической базы
@@ -139,5 +142,54 @@ src, oracle, прогрева или допусков. Нет skip/xfail. Runtim
 Числа и дефекты прежнего прогона ниже — исторические, не результат текущего
 runtime. Новый replay и его raw evidence находятся вне Git в
 `/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-003-005-additional-iteration-20261120/`.
-Replay не является формальным gate: operational base канонического контракта
-требует отдельной актуализации root перед официальной приёмкой.
+Тот replay не являлся формальным gate: на тот момент operational base требовала
+отдельной актуализации root. Актуальная база и новое разделение указаны далее.
+
+
+## Разделение TASK-003 / отложенной TASK-024 (20 ноября)
+
+Основание — уточнение [M2](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/tasks/stages/M2.md)
+и [TASK-024](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/tasks/zigzag-archive.md).
+Operational base TASK-003 — `46179ea8b9cb43b08c936c43d93ac2d6318a1313`;
+подготовленный HEAD до разделения — `37353ef3153a631f23e1b5f451eeb9688396e8ac`.
+Из исходных 721 pytest ID ровно 663 остаются обязательными и 58 переданы в отдельный
+явно запускаемый файл. Новые независимые controls разделения считаются отдельно.
+
+`archive_partition.py` хранит literal tuple `DEFERRED_CASE_IDS`: точно поле `caseIds`
+канонической TASK-024, независимо сверенное с архитектурным `zigzag-archive-cases.txt`.
+Во время pytest внешние контракты не читаются. SHA-256 списка —
+`61bf1d489e2fad9c1046cd2d29cb08dc42758f8e97337b9cec7432220bfac5ed`
+(UTF-8, сортировка ID, LF после каждого). `partition_cases(cases)` проверяет форму ID,
+уникальность, наличие всех отложенных ID, размеры 304/58 и принадлежность этих 58
+семейству ZigZag. Отдельно проверяются 90 ZigZag в полном корпусе, 32 в обязательном
+наборе и сохранение всех 25 обязательных архивных семейств. Полная frozen schema,
+хеши, массивы и политики по-прежнему валидируются `load_case` для каждого случая.
+Пропавший или дублирующийся ID приводит к ошибке, не к молчаливому отбрасыванию.
+
+Оба файла определяют собственный `test_archive_case` и вызывают один строгий runner.
+Тело runner и `_single_comparison` перенесены без изменения; полные входы, ось времени,
+NaN, категории, параметры, expected и допуски сохранены. Выбор не зависит от фактического
+pass/fail и не фильтрует всё семейство. Все 32 остальных архивных ZigZag и обе регрессии
+`tests/test_ZigZag.py` обязательны. Deferred-файл исключён из обычной коллекции только
+именем: нет skip, xfail, ignore, deselect или нового pytest-фильтра для этих 58.
+
+Команды обязательного и deferred-прогона приведены выше; запускать их раздельно.
+Для сверки с исходными ID у deferred-узла нормализуется только имя файла
+`tests/indicators/deferred_zigzag.py` → `tests/indicators/test_archive.py`, имя функции
+и параметр case_id сохраняются. В evidence записана биекция со всеми исходными 721 ID
+и историческим raw JUnit `TASK-003-005-additional-iteration-20261120/indicators.xml`.
+
+Результат реализации: обязательный набор — **663 passed, exit 0**; явный deferred —
+**58 failed, exit 1**, без skipped. Малый RSI-профиль после изменения — 3 passed:
+исходные real RSI + mutation и тот же RSI через общий архивный runner. Родительский
+процесс проверил source import identity, прочитал raw JUnit, дождался завершения
+pytest/session и проверил удаление временных окружений. Подробности, точные argv,
+сырые результаты и ID находятся в ресурсе VM:
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-003-partition-implementation-20261120/`.
+Это проверка реализации; независимые controls, ревью и официальный gate выполняются отдельно.
+
+58 видимых расхождений исключены из блокеров TASK-003 по решению пользователя;
+TASK-024 остаётся отложенной и не запускается как расследование. Формулы, production,
+expected, корпус, маски и допуски не менялись. Проверки TASK-012 происхождения имеют
+отдельные исторические producer/runtime gates; полный `tests/testdata` на чужом runtime
+не добавляется к этому численному прогону и processing pin не меняется.
