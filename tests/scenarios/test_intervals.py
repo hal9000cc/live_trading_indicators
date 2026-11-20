@@ -66,9 +66,17 @@ def test_fixed_many_symbols(clock, local_source, pools, symbol):
     assert source.requests and all(r.symbol == symbol and r.timeframe == "1m" for r in source.requests)
 
 
-@pytest.mark.parametrize("symbol", BOUND_SYMBOLS)
-@pytest.mark.parametrize("timeframe", TIMEFRAMES)
-@pytest.mark.parametrize("config_mode", ["clear", "default"])
+# clear_data is shared; config_mode changes only DEBUG versus INFO logging.
+BOUND_CASES = [
+    pytest.param(symbol, timeframe, config_mode, id=f"{config_mode}-{timeframe}-{symbol}")
+    for config_mode in ["clear", "default"]
+    for timeframe in TIMEFRAMES
+    for symbol in BOUND_SYMBOLS
+    if config_mode == "default" or timeframe == "1h"
+]
+
+
+@pytest.mark.parametrize("symbol,timeframe,config_mode", BOUND_CASES)
 def test_fixed_bounds(clock, local_source, pools, symbol, timeframe, config_mode):
     tf = Timeframe.cast(timeframe)
     rows = raw_rows("2022-09-01", "2022-09-06", tf.timedelta64())

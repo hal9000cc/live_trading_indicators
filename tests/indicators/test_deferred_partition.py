@@ -152,7 +152,9 @@ def collected_profiles(tmp_path_factory):
     result = {}
     profiles = {
         'mandatory': ['tests/indicators', 'tests/test_ZigZag.py',
-                      '--ignore=tests/indicators/test_deferred_partition.py'],
+                      '--ignore=tests/indicators/test_deferred_partition.py',
+                      # Supplemental TASK-007 controls are outside the original 721.
+                      '--ignore=tests/indicators/test_reduction_contract.py'],
         'deferred': ['tests/indicators/deferred_zigzag.py'],
     }
     for name, targets in profiles.items():

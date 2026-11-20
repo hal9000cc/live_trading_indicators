@@ -15,9 +15,29 @@ from data import BIG_TIMEFRAMES, SYMBOLS, raw_rows
 
 
 CASES = json.loads(Path(__file__).with_name("legacy_indicator_cases.json").read_text())["cases"]
+# The source inventory remains complete: only these exact duplicate variants
+# share execution. Excluding only variant retains legacy/call/API distinctions.
+DUPLICATE_VARIANTS = {
+    ("tests/test_supertrend.py::test_supertrend@13", 1, 0): 0,
+    ("tests/test_supertrend.py::test_supertrend@13", 3, 0): 2,
+    ("tests/test_vwap.py::test_vwap1@11", 1, 0): 0,
+    ("tests/test_vwap.py::test_vwap2@28", 1, 0): 0,
+}
+
+
+def execution_cases(cases):
+    indexed = {(c["legacy"], c["variant"], c["call"]): c for c in cases}
+    assert len(indexed) == len(cases)
+    for (legacy, variant, call), target in DUPLICATE_VARIANTS.items():
+        source, replacement = indexed[legacy, variant, call], indexed[legacy, target, call]
+        records = [{k: v for k, v in case.items() if k != "variant"} for case in (source, replacement)]
+        assert json.dumps(records[0], sort_keys=True) == json.dumps(records[1], sort_keys=True), (legacy, variant)
+    return [case for case in cases if (case["legacy"], case["variant"], case["call"]) not in DUPLICATE_VARIANTS]
+
+
 PARAMETERS = [pytest.param(case, symbol, timeframe, id=(
                            f"{case['legacy'].split('::')[-1]}-v{case['variant']}-c{case['call']}-{symbol}-{timeframe}"))
-              for case in CASES
+              for case in execution_cases(CASES)
               for symbol in (SYMBOLS if case["symbol_domain"] == "all" else [case["symbol"]])
               for timeframe in (BIG_TIMEFRAMES if case["timeframe_domain"] == "big" else [case["timeframe"]])]
 

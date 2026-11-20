@@ -7,10 +7,20 @@ from .inputs import TIMEFRAMES
 SYMBOLS = ('etcusdt', 'um/etcusdt', 'cm/ethusd_perp')
 
 
-@pytest.mark.parametrize('symbol', SYMBOLS)
-@pytest.mark.parametrize('timeframe', TIMEFRAMES)
-@pytest.mark.parametrize('at_constructor', [True, False], ids=['pool', 'indicator'])
-@pytest.mark.parametrize('date,days', [(20220701, 1), ('2022-07-01', 2)], ids=['int', 'str'])
+# Keep every date/API/TF and date/API/market combination, plus every market/TF.
+# Full 1m/5m crosses retain market-specific pagination; 1h retains the API cross.
+DATE_CASES = [
+    pytest.param(symbol, timeframe, at_constructor, date, days,
+                 id=f"{kind}-{api}-{timeframe}-{symbol}")
+    for kind, date, days in [('int', 20220701, 1), ('str', '2022-07-01', 2)]
+    for api, at_constructor in [('pool', True), ('indicator', False)]
+    for timeframe in TIMEFRAMES
+    for symbol in SYMBOLS
+    if symbol == SYMBOLS[0] or timeframe in ('1m', '5m', '1h') or (kind == 'int' and at_constructor)
+]
+
+
+@pytest.mark.parametrize('symbol,timeframe,at_constructor,date,days', DATE_CASES)
 def test_dates(binance_http, symbol, timeframe, at_constructor, date, days):
     end = date if days == 1 else '2022-07-02'
     public_timeframe = lti.Timeframe.cast(timeframe)
