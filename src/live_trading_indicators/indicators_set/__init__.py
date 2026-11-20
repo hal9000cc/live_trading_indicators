@@ -509,8 +509,18 @@ class Indicators:
         symbol = None if self.indicators_mode == IndicatorsMode.offline else bar_data.symbol
         request = _ohlcv_request(self, symbol)
         if request is not None:
-            side = side if bar_data.timeframe == request.timeframe else None
-            request.coverage_error(error, side, self._has_partial_coverage(request, bar_data))
+            if side is not None and bar_data.timeframe == request.timeframe:
+                in_window = (bar_data.time >= request.start) & (bar_data.time <= request.end)
+                close = bar_data.close[in_window]
+                left = bool(close.size and np.isnan(close[0]))
+                right = bool(close.size and np.isnan(close[-1]))
+                side = 'both' if left and right else 'left' if left else 'right' if right else None
+            else:
+                side = None
+            # Offline input has known provenance. Legacy online caches do not:
+            # their positive closes may have been carried over from earlier bars.
+            partial = self.indicators_mode == IndicatorsMode.offline and self._has_partial_coverage(request, bar_data)
+            request.coverage_error(error, side, partial)
         return error
 
 

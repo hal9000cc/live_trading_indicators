@@ -414,3 +414,105 @@ def test_cache_without_provenance_does_not_supply_observed_edges(pool, wire):
     assert wire.calls == []
     assert_details(raised.value, "outside_work_period", rows[22][0], "2022-07-02T23:59:59.999",
                    side="right", kind="work_period", known=(MIDNIGHT, DAY_END))
+
+
+def test_surveyed_binance_subwindow_is_empty_despite_later_rows(pool, monkeypatch, clock):
+    urls = []
+    rows = [[epoch(row[0]), *row[1:]] for row in hours(*range(9, 24))]
+
+    def klines(url, timeout=None):
+        urls.append(url)
+        return Response(rows)
+
+    monkeypatch.setattr("urllib.request.urlopen", klines)
+    fixed = pool("binance", DAY, DAY)
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as raised:
+        fixed.OHLCV("btcusdt", "1h", DAY, "2022-07-01T08:00")
+
+    assert_legacy(raised.value, LTIExceptionQuotationDataNotFound,
+                  f"Quotation data not found! Symbol btcusdt, date {MIDNIGHT}.",
+                  symbol="btcusdt", date=MIDNIGHT)
+    assert len(urls) == 1
+    assert f"startTime={epoch(DAY)}&endTime={epoch('2022-07-02T00:59:59.999')}&limit=25" in urls[0]
+    assert_details(raised.value, "no_data", DAY, "2022-07-01T08:00:59.999")
+
+
+@pytest.mark.parametrize("end,reason,limit", [("2022-07-31", "no_data", 32),
+                                             ("2022-07-10", "unknown", 11)])
+def test_synthetic_month_requires_complete_constituent_empty_proof(pool, monkeypatch, clock, end, reason, limit):
+    urls = []
+
+    def klines(url, timeout=None):
+        urls.append(url)
+        return Response([])
+
+    monkeypatch.setattr("urllib.request.urlopen", klines)
+    flex = pool("binance")
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as raised:
+        flex.OHLCV("btcusdt", "1M", DAY, end)
+
+    assert type(raised.value) is LTIExceptionQuotationDataNotFound
+    assert raised.value.symbol == "btcusdt"
+    assert raised.value.date == MIDNIGHT
+    assert len(urls) == 1
+    assert "interval=1d&" in urls[0] and urls[0].endswith(f"limit={limit}")
+    assert_details(raised.value, reason, DAY, f"{end}T23:59:59.999")
+
+
+def test_synthetic_month_with_real_daily_quotes_keeps_values(pool, monkeypatch, clock):
+    urls = []
+    days = [price_row(MIDNIGHT + np.timedelta64(day, "D"), 100 + day, 9) for day in range(31)]
+
+    def klines(url, timeout=None):
+        urls.append(url)
+        return Response([[epoch(row[0]), *row[1:]] for row in days])
+
+    monkeypatch.setattr("urllib.request.urlopen", klines)
+    flex = pool("binance")
+    bars = flex.OHLCV("btcusdt", "1M", DAY, "2022-07-31")
+
+    assert result_rows(bars) == [(MIDNIGHT, 100, 134, 98, 133, 279)]
+    assert len(urls) == 1
+    assert "interval=1d&" in urls[0] and urls[0].endswith("limit=32")
+
+
+@pytest.mark.parametrize("end,side", [("2022-07-01T10:00", "left"),
+                                      ("2022-07-01T23:59:59.999", "both")])
+def test_missing_side_is_relative_to_public_window(pool, wire, end, side):
+    wire.rows = hours(*range(1, 23))
+    fixed = pool("ccxt.binance", DAY, DAY)
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as raised:
+        fixed.OHLCV(SYMBOL, "1h", DAY, end)
+
+    assert_legacy(raised.value, LTIExceptionQuotationDataNotFound,
+                  f"Quotation data not found! Symbol {SYMBOL}, date {MIDNIGHT}.",
+                  symbol=SYMBOL, date=MIDNIGHT)
+    assert wire.calls == [call("1h", DAY, 24), call("1h", "2022-07-01T23:00", 1)]
+    last = min(utc(end), utc("2022-07-01T22:00"))
+    parsed_end = "2022-07-01T10:00:59.999" if side == "left" else end
+    assert_details(raised.value, "incomplete_coverage", DAY, parsed_end, side=side,
+                   observed=("2022-07-01T01:00", last))
+
+
+def test_legacy_cache_forward_close_does_not_prove_partial_coverage(pool, wire):
+    fixed = pool("ccxt.binance", DAY, DAY, compression_type="no")
+    db = fixed.source_data.sql_bars_cache.sl3base
+    first = hours(0)[0]
+    rows = [first, *((MIDNIGHT + hour * HOUR, *([first[4]] * 4), 0) for hour in range(1, 23)),
+            (MIDNIGHT + 23 * HOUR, *([np.nan] * 4), 0)]
+    data = [np.array(column, dtype=dtype).tobytes()
+            for column, dtype in zip(zip(*rows), ("datetime64[ms]",) + ("float64",) * 5)]
+    db.execute("INSERT INTO quotes (source, symbol, timeframe, day, compression_type, "
+               "time, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               ("ccxt.binance", "btc/usdt", 3_600_000, int(MIDNIGHT.astype("datetime64[D]").astype("int64")),
+                0, *data))
+
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as raised:
+        fixed.OHLCV(SYMBOL, "1h", "2022-07-01T22:00", "2022-07-01T23:00")
+
+    last = utc("2022-07-01T23:00")
+    assert_legacy(raised.value, LTIExceptionQuotationDataNotFound,
+                  f"Quotation data not found! Symbol {SYMBOL}, date {last}.",
+                  symbol=SYMBOL, date=last)
+    assert wire.calls == []
+    assert_details(raised.value, "unknown", "2022-07-01T22:00", "2022-07-01T23:00:59.999")

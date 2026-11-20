@@ -3,7 +3,7 @@ from contextvars import ContextVar
 
 import numpy as np
 
-from ..constants import TIME_TYPE
+from ..constants import TIME_TYPE, TIME_UNITS_IN_ONE_DAY
 from ..exceptions import LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound
 
 
@@ -41,12 +41,31 @@ class _SourceRead:
         finally:
             _active_read.reset(token)
         self.has_rows = bars is not None and len(bars[0]) > 0
+        windows = None
         if self.timeframe == self.request.timeframe:
+            windows = self.request.empty_windows
+        elif self.timeframe == TIME_UNITS_IN_ONE_DAY:
+            windows = self.request.empty_day_windows
+        if windows is not None:
             for left, right in self.empty_windows:
                 left, right = max(left, start), min(right, end)
                 if left <= right:
-                    self.request.empty_windows.append((left, right))
+                    windows.append((left, right))
         return bars
+
+    def record_surveyed_page(self, start, end, time, *values):
+        # Only bounded pages whose capacity holds the entire grid can call this.
+        # Malformed or duplicate rows leave the absence of other bars uncertain.
+        labels = _valid_times(time, *values)
+        if (len(labels) != len(time) or self.timeframe.is_calendar
+                or np.any(time.astype(np.int64) % self.timeframe.value)
+                or np.any(time < start) or np.any(time > end)
+                or np.any(time[1:] <= time[:-1])):
+            return
+        gap_starts = np.r_[start, time + self.timeframe.value]
+        gap_ends = np.r_[time - np.timedelta64(1, 'ms'), end]
+        self.empty_windows.extend(zip(gap_starts[gap_starts <= gap_ends],
+                                      gap_ends[gap_starts <= gap_ends]))
 
     def record_partial_pages(self):
         # These pages reached the paginator before a later read failed.

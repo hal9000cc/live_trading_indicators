@@ -46,6 +46,7 @@ class _OHLCVRequest:
         self.clock_time = None
         self.partial = False
         self.empty_windows = []
+        self.empty_day_windows = []
         self.aggregate_days = []
 
     def matches(self, owner, symbol):
@@ -64,17 +65,33 @@ class _OHLCVRequest:
                 self.first = first if self.first is None else min(self.first, first)
                 self.last = last if self.last is None else max(self.last, last)
 
-    def confirms_empty_window(self):
-        if self.start is None or self.end is None:
-            return False
-        next_start = self.start
-        for start, end in sorted(self.empty_windows):
+    @staticmethod
+    def _covers(windows, first, last):
+        next_start = first
+        for start, end in sorted(windows):
             if start > next_start:
                 return False
-            if end >= self.end:
+            if end >= last:
                 return True
             next_start = max(next_start, end + _np.timedelta64(1, _TIME_UNIT))
         return False
+
+    def confirms_empty_window(self):
+        if self.start is None or self.end is None:
+            return False
+        if self._covers(self.empty_windows, self.start, self.end):
+            return True
+        if self.timeframe is None or (not self.timeframe.is_calendar and self.timeframe <= _ONE_DAY):
+            return False
+        # Absence of a synthetic candle requires all of its constituent days,
+        # even when the public window ends part way through that candle.
+        first = self.timeframe.begin_of_tf(self.start)
+        if first < self.start:
+            first = self.timeframe.next_bar_time(first)
+        last = self.timeframe.begin_of_tf(self.end)
+        return first <= last and self._covers(
+            self.empty_day_windows, first,
+            self.timeframe.next_bar_time(last) - _np.timedelta64(1, _TIME_UNIT))
 
     def annotate(self, error, reason='unknown', side=None, boundary_kind=None, known_start=None, known_end=None):
         error.details = OHLCVErrorDetails(

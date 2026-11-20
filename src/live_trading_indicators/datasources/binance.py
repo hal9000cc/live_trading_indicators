@@ -207,6 +207,8 @@ class BinanceSource(OnlineSource):
             if read is not None:
                 rows = zip(time[-1], open[-1], high[-1], low[-1], close[-1], volume[-1])
                 read.pages.append((query_time_start, query_time_end, rows))
+                read.record_surveyed_page(query_time_start, query_time_end,
+                                         time[-1], open[-1], high[-1], low[-1], close[-1], volume[-1])
             query_time_start = timeframe.begin_of_tf(time[-1][-1]) + timeframe.value
 
         if len(time) == 0:
