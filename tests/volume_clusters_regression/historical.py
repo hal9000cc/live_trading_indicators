@@ -14,6 +14,9 @@ BASE = Path(__file__).resolve().parent
 REPO = BASE.parents[1]
 SHA005 = '423440efec5c1f76edfc134cf280feae079bc675'
 SHA014 = '9facb4213ddc4a612757af4e772013d077faaba0'
+# Accepted TASK-014 keeps all supplied source rows exact while permitting
+# the live API's restored tail outside that supplied closed interval.
+SHA014_WINDOW = '46179ea8b9cb43b08c936c43d93ac2d6318a1313'
 
 
 def digest(data):
@@ -53,10 +56,10 @@ RECIPES = [
      'import numpy as np\nimport pytest\n\n', {}),
     ('hist014/helpers.py', SHA014, 'tests/library_regressions/helpers.py', None, '', {}),
     ('hist014/conftest.py', SHA014, 'tests/library_regressions/conftest.py', None, '', {}),
-    ('hist014/test_short_clusters.py', SHA014, 'tests/library_regressions/test_short_clusters.py', None, '', {}),
-    ('hist014/test_independent_controls.py', SHA014, 'tests/library_regressions/test_independent_controls.py',
+    ('hist014/test_short_clusters.py', SHA014_WINDOW, 'tests/library_regressions/test_short_clusters.py', None, '', {}),
+    ('hist014/test_independent_controls.py', SHA014_WINDOW, 'tests/library_regressions/test_independent_controls.py',
      ['FIELDS', 'SOURCE', 'SYMBOL', 'HOUR', 'RawSource', 'live_pool', 'rows_of', 'columns',
-      'CLUSTER_START', 'CLUSTER_NOW', 'CLUSTER_PRICE', 'cluster_input', 'test_short_cluster_source',
+      'CLUSTER_START', 'CLUSTER_NOW', 'CLUSTER_PRICE', 'cluster_input', 'assert_source_window', 'test_short_cluster_source',
       'assert_cluster_axis', 'assert_cluster_shape', 'assert_cluster_midpoint', 'test_short_clusters'],
      'import datetime as dt\nimport importlib\nimport sys\nfrom pathlib import Path\n'
      'from types import ModuleType, SimpleNamespace\nimport numpy as np\nimport pytest\n'

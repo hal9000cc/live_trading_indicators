@@ -29,5 +29,6 @@
     "tests/volume_clusters_regression/hist014/test_independent_controls.py::test_short_clusters[axis]",
     "tests/volume_clusters_regression/hist014/test_independent_controls.py::test_short_clusters[shape]",
     "tests/volume_clusters_regression/hist014/test_independent_controls.py::test_short_clusters[midpoint]"
-  ]
+  ],
+  "task014_window_revision": "46179ea8b9cb43b08c936c43d93ac2d6318a1313"
 }

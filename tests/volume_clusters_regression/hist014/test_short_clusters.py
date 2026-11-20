@@ -28,7 +28,11 @@ def short_cluster_input(clock, local_source, pools):
 def test_short_cluster_native_bars_available(short_cluster_input):
     pool, minutes = short_cluster_input
     assert result_rows(pool.OHLCV(SYMBOL, "1h")) == [HOUR_ROW]
-    assert result_rows(pool.OHLCV(SYMBOL, "1m")) == minutes
+    actual = result_rows(pool.OHLCV(SYMBOL, "1m"))
+    # Keep all 60 real minutes exact, without requiring a policy for the
+    # restored tail of this live request after the supplied closed hour.
+    closed_hour = [row for row in actual if HOUR_START <= row[0] < HOUR_START + np.timedelta64(1, "h")]
+    assert closed_hour == minutes
 
 
 @pytest.fixture
