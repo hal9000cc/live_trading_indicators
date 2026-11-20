@@ -102,6 +102,24 @@ partition остаются обязательными; они не разреш�
 scope TASK-008. При воспроизведении сохранить точную команду и ошибку; не
 исправлять production-код и не скрывать падение теста.
 
+## Блокер исходной композиции
+
+Первый полный root-run TASK-008 выявил несовместимость producer-проверок с
+принятой базой: `tools/testdata/prepare.py` и `tests/testdata/test_processing.py`
+требуют `src` processing pin `87560a164a3e1e9fbd1afdab4728e000cab70878`,
+в то время как актуальный `HEAD:src` отличается. Это не разрешает обновить pin,
+пересоздать oracle, скрыть producer-тесты или заявить полный green.
+Минимальное воспроизведение в подготовленном изолированном окружении:
+
+```sh
+python -m pytest tests/testdata/test_processing.py::test_accepted_processing_tree_is_allowed_despite_integration_head -q
+```
+
+Источник, pins и producer-тесты вне scope implementation TASK-008; требуется
+отдельное решение root. Все остальные результаты и версии сохраняются отдельно.
+Во время проверки source-contexts нельзя создавать коммиты или менять Git:
+их контроль неизменности parent намеренно отвергает такую конкуренцию.
+
 ## Evidence и предел результата
 
 Материалы implementation (ресурс VM):
