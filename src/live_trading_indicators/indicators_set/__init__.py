@@ -552,7 +552,7 @@ class Indicators:
             time_start = max(output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]'), first_day)
         time_end = self.live_time_end(output_timeframe)
         key = (symbol, source_timeframe)
-        live_days = self._live_days.get(key, {})
+        live_days = self._live_days.setdefault(key, {})
         day_updates = {}
         bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
                                                  live_now=self.time_end, live_days=live_days, day_updates=day_updates)
@@ -574,7 +574,7 @@ class Indicators:
 
         # Advance the live prefix after validation, using arrays separate from
         # the public result where missing bars may have been restored.
-        self._live_days.setdefault(key, live_days).update(day_updates)
+        live_days.update(day_updates)
         return bar_data
 
     def check_bar_data(self, bar_data):

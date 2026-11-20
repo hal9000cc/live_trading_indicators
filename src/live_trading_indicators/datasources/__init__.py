@@ -214,7 +214,7 @@ class SourceData:
         return bars_data
 
     def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow, live_now=None, time_end=None,
-                      *, live_days=None):
+                      *, live_days=None, day_updates=None):
         assert date_start.dtype.name == 'datetime64[D]'
         assert date_end.dtype.name == 'datetime64[D]'
 
@@ -308,10 +308,29 @@ class SourceData:
                     request.observe(timeframe, _valid_times(prefix.time, prefix.open, prefix.high,
                                                             prefix.low, prefix.close, prefix.volume))
 
-            self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
-            if live_days is not None and day_date in live_days and not is_incomplete_day:
-                # Keep the finalized rollover day consistent with SQLite if a later batch fails.
-                live_days[day_date] = day_data
+            rollover = live_days is not None and day_date in live_days and not is_incomplete_day
+            previous_day = live_now is not None and day_date == live_day - np.timedelta64(1, 'D')
+            at_overlap = previous_day and day_data.end_bar_time == timeframe.prev_bar_time(live_now)
+            pending_tail = None
+            if previous_day and (at_overlap or rollover):
+                last = slice(-1, None)
+                if not len(_valid_times(day_data.time[last], day_data.open[last], day_data.high[last],
+                                        day_data.low[last], day_data.close[last], day_data.volume[last])):
+                    pending_tail = day_data.closed_prefix(live_now)
+
+            if pending_tail is None:
+                self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
+            if live_days is not None and (rollover or pending_tail is not None):
+                # Keep the rollover work if a later portion fails. The raw grid
+                # ends at the pending label, so the retry starts there.
+                live_days[day_date] = pending_tail if pending_tail is not None else day_data
+            if day_updates is not None:
+                if is_incomplete_day:
+                    day_updates[day_date] = day_data.closed_prefix(live_now)
+                else:
+                    # After a successful read only the last closed label can
+                    # remain pending. Older gaps stay on the public grid.
+                    day_updates[day_date] = pending_tail if at_overlap and pending_tail is not None else day_data
             downloaded_days.append(day_data)
 
             if is_incomplete_day:
@@ -344,7 +363,7 @@ class SourceData:
             date_to = min(date_from + intermediate_save_days - 1, date_end)
             try:
                 downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
-                                                     live_now, time_end, live_days=live_days)
+                                                     live_now, time_end, live_days=live_days, day_updates=day_updates)
             except (LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
                 raise
             except Exception as error:
@@ -354,10 +373,6 @@ class SourceData:
             date_from = date_to + 1
             for downloaded_day_data in downloaded_days:
                 self.append_series_from_day_data(downloaded_day_data, series)
-                if day_updates is not None:
-                    date = downloaded_day_data.first_bar_time.astype('datetime64[D]')
-                    day_updates[date] = (downloaded_day_data.closed_prefix(live_now)
-                                         if downloaded_day_data.is_incomplete_day else downloaded_day_data)
                 if downloaded_day_data.is_incomplete_day:
                     return True
 
