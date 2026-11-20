@@ -196,7 +196,9 @@ def bybit_reverse(probe, timeframe, begin, end, limit):
             return None
         if right is None:
             right = page[0]
-        if page[-1] == begin:
+        # An earlier exact probe may already have proved this left edge.
+        # Leave the remaining budget for the still unverified right tail.
+        if page[-1] == begin or probe.extrema[timeframe][0] == begin:
             return begin, right
 
         cursor = timeframe.prev_bar_time(page[-1])

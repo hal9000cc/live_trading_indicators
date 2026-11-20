@@ -1,11 +1,40 @@
 """Public counterexamples from the second independent TASK-019 review."""
 
+import numpy as np
 import pytest
 
 import live_trading_indicators as lti
 
 from .assertions import assert_bounds
 from .wire import candle
+
+
+@pytest.mark.parametrize('tail_available', [True, False])
+def test_bybit_proven_left_leaves_budget_for_49_hour_tail(ccxt_wire, utc_clock, tail_available):
+    tape = ccxt_wire['bybit']
+    first = np.datetime64('2024-02-01T00', 'h')
+    rows = [candle(first + np.timedelta64(hour, 'h')) for hour in range(49)]
+    tape.put('spot', 'BTCUSDT', '1h', rows)
+    left, right = rows[0][0], rows[-1][0]
+    cutoff = right + 3_599_999
+
+    def clipped(query, data):
+        if query.limit == 1 and query.start == right:
+            return []
+        if query.limit == 2 and query.start == left and query.end == cutoff:
+            return rows[-3:-1][::-1]
+        if not tail_available and query.start == right:
+            return []
+
+    tape.response_override = clipped
+    result = lti.Indicators('ccxt.bybit', '2024-02-01T00', '2024-02-03T00',
+                            exchange_params={'limit': 2}).history_bounds('BTC/USDT', '1h')
+    if tail_available:
+        assert_bounds(result, 'known', '2024-02-01T00', '2024-02-03T00')
+    else:
+        assert_bounds(result, 'unknown')
+    assert any(q.start == right and q.limit == 2 for q in tape.queries)
+    assert len(tape.queries) <= 4
 
 
 def test_bybit_checks_unproven_tail_instead_of_repeating_clipped_latest(ccxt_wire, utc_clock):
