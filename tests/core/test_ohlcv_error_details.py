@@ -647,3 +647,48 @@ def test_timeout_after_nested_page_preserves_exception_and_scalar_observations(
                 "one-nested": ("2022-07-01T02:00", "2022-07-01T02:00")}[layout]
     assert_details(raised.value, "read_failed", "2022-07-01T01:00", "2022-07-01T04:00:59.999",
                    observed=observed)
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_nested_binance_page_preserves_paginator_error(pool, monkeypatch, clock, width):
+    from live_trading_indicators.timeframe import Timeframe
+
+    Clock("2024-03-10T14:30:00").install(monkeypatch)
+    start = "2024-02-01"
+    payload = [[[value] * width for value in (epoch(start) + hour * 3_600_000, 100, 105, 95, 102, 7)]
+               for hour in range(3)]
+    calls = []
+    origin = {}
+    begin_of_tf = Timeframe.begin_of_tf
+
+    def capture_paginator_error(timeframe, value):
+        try:
+            return begin_of_tf(timeframe, value)
+        except ValueError as error:
+            tail = error.__traceback__
+            while tail.tb_next is not None:
+                tail = tail.tb_next
+            origin.update(error=error, tail=tail)
+            raise
+
+    def klines(url, timeout=None):
+        calls.append(url)
+        return Response(payload)
+
+    monkeypatch.setattr(Timeframe, "begin_of_tf", capture_paginator_error)
+    monkeypatch.setattr("urllib.request.urlopen", klines)
+    fixed = pool("binance", start, start, request_trys=1)
+    with pytest.raises(ValueError) as raised:
+        fixed.OHLCV("btcusdt", "1h", start + "T01:00", start + "T04:00")
+
+    assert raised.value.args == ("Could not convert object to NumPy datetime",)
+    assert str(raised.value) == "Could not convert object to NumPy datetime"
+    assert raised.value is origin["error"]
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    tail = raised.value.__traceback__
+    while tail.tb_next is not None:
+        tail = tail.tb_next
+    assert tail is origin["tail"]
+    assert tail.tb_frame.f_code is begin_of_tf.__code__
+    assert len(calls) == 1 and calls[0].endswith("limit=25")
+    assert_details(raised.value, "read_failed", start + "T01:00", start + "T04:00:59.999")

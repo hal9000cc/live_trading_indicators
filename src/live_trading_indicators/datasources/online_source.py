@@ -61,7 +61,11 @@ class _SourceRead:
     def record_surveyed_page(self, start, end, time, *values):
         # Only bounded pages whose capacity holds the entire grid can call this.
         # Malformed or duplicate rows leave the absence of other bars uncertain.
-        labels = _valid_times(time, *values)
+        try:
+            labels = _valid_times(time, *values)
+        except ValueError:
+            # Unusable columns prove nothing; keep the paginator's own outcome.
+            return
         if (len(labels) != len(time) or self.timeframe.is_calendar
                 or np.any(time.astype(np.int64) % self.timeframe.value)
                 or np.any(time < start) or np.any(time > end)
