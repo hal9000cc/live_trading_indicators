@@ -70,7 +70,14 @@ def test_bybit_spot_wire_is_reverse_chronological(ccxt_wire, utc_clock):
     tape = ccxt_wire['bybit']
     first, last = '2024-02-01T00:00', '2024-02-01T08:00'
     tape.put('spot', 'BTCUSDT', '1h', hours(first, '2024-02-01T09:00'))
-    pool = lti.Indicators('ccxt.bybit', first, '2024-02-01T09:00',
+    def missing_point(query, rows):
+        if query.start == ms(first) and query.limit == 1:
+            return []
+
+    tape.response_override = missing_point
+    # Both extreme labels exist. An empty exact-left probe requires reaching
+    # that witness via multiple reverse pages, without an unverified tail.
+    pool = lti.Indicators('ccxt.bybit', first, last,
                           exchange_params={'limit': 2})
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', first, last)
     pages = [q for q in tape.queries if q.limit == 2]

@@ -30,6 +30,9 @@ class Probe:
     def __init__(self, request, limit=BUDGET):
         self.request = request
         self.remaining = limit
+        # A probe belongs to one instrument/series. Coarse discovery pages
+        # must not contribute witnesses for a different native timeframe.
+        self.extrema = {}
 
     def page(self, timeframe, start, end, limit, *, descending=False):
         if not self.remaining:
@@ -61,6 +64,10 @@ class Probe:
                     or values[2] > min(values[0], values[3])):
                 return None
             times.append(t)
+        if times:
+            previous = self.extrema.get(timeframe, (times[0], times[0]))
+            self.extrema[timeframe] = (min(previous[0], min(times)),
+                                       max(previous[1], max(times)))
         return times
 
     def exact(self, timeframe, time, *, descending=False):
@@ -234,28 +241,43 @@ def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, lim
         if end < floor:
             return EMPTY
         right = probe.page(timeframe, None, timeframe.next_bar_time(end) - MILLISECOND, 1, descending=True)
-        if right and right[0] >= floor:
-            return known(floor, right[0])
-        cache.discard(key)
-        return UNKNOWN
+        first = floor
+        if not right and timeframe not in probe.extrema:
+            cache.discard(key)
+            return UNKNOWN
+        return bybit_confirm_tail(probe, timeframe, first, end, limit)
     if floor is not None and end < floor:
         return EMPTY
 
     begin = max(begin, floor) if floor is not None else begin
-    first_exact = probe.exact(timeframe, begin, descending=True)
-    last_exact = first_exact if begin == end else probe.exact(timeframe, end, descending=True)
-    if first_exact and last_exact:
+    probe.exact(timeframe, begin, descending=True)
+    if begin != end:
+        probe.exact(timeframe, end, descending=True)
+    if probe.extrema.get(timeframe) == (begin, end):
         return known(begin, end)
 
-    pair = bybit_reverse(probe, timeframe, begin, end, limit)
-    if pair is None:
+    bybit_reverse(probe, timeframe, begin, end, limit)
+    witnessed = probe.extrema.get(timeframe)
+    # A missing page cannot erase the exact left witness from an earlier page.
+    if witnessed is None or witnessed[0] != begin:
         return UNKNOWN
-    first, last = pair
-    # A later reverse page cannot erase an already confirmed endpoint. Bounds
-    # need the edge witnesses, not uninterrupted coverage between them.
-    if last_exact:
-        last = end
+    return bybit_confirm_tail(probe, timeframe, begin, end, limit)
+
+
+def bybit_confirm_tail(probe, timeframe, first, end, limit):
+    """Keep all native witnesses and examine only the unverified suffix.
+
+    Repeating a clipped latest response is not proof that its right edge is
+    final. Empty or unusable suffix pages are inconclusive for this API.
+    """
+    witnessed = probe.extrema.get(timeframe)
+    if witnessed is None or witnessed[0] < first or witnessed[1] < first:
+        return UNKNOWN
+    last = witnessed[1]
     cutoff = timeframe.next_bar_time(end) - MILLISECOND
-    if last != end and probe.page(timeframe, None, cutoff, 1, descending=True) != [last]:
-        return UNKNOWN
-    return known(first, last)
+    while last < end:
+        page = probe.page(timeframe, timeframe.next_bar_time(last), cutoff, limit, descending=True)
+        if not page:
+            return UNKNOWN
+        last = probe.extrema[timeframe][1]
+    return known(first, last) if last == end else UNKNOWN

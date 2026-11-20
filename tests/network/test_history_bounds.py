@@ -2,7 +2,9 @@
 
 import logging
 import math
+import os
 from pathlib import Path
+import shlex
 from time import monotonic
 from urllib.parse import parse_qs, urlparse
 
@@ -22,7 +24,11 @@ def pytest_pycollect_makeitem(collector, name, obj):
     config = collector.config
     explicit = any(Path(str(arg).split('::', 1)[0]).name == 'test_history_bounds.py'
                    for arg in config.args)
-    marker_selected = 'network' in config.option.markexpr.split()
+    # Detect an explicitly supplied selector, excluding pyproject's default
+    # "not benchmark". Pytest owns expression parsing (including parentheses).
+    selection_args = (*config.invocation_params.args,
+                      *shlex.split(os.environ.get('PYTEST_ADDOPTS', '')))
+    marker_selected = any(str(arg).startswith(('-m', '--markexpr')) for arg in selection_args)
     keyword_selected = 'history_bounds' in config.option.keyword
     if explicit or marker_selected or keyword_selected:
         return
