@@ -143,7 +143,8 @@ def assert_cluster_numbers(out, starts, inputs, ends, bins):
     assert out.clusters_volume.shape == (len(starts), bins)
     assert out.mv_price.shape == (len(starts),)
     raw_time = np.array([row[0] for row in inputs])
-    for i, (start, end) in enumerate(zip(starts, ends, strict=True)):
+    assert len(starts) == len(ends)
+    for i, (start, end) in enumerate(zip(starts, ends)):
         left, right = raw_time.searchsorted([start, end])
         rows = inputs[left:right]
         expected_ohlcv = (
@@ -208,7 +209,8 @@ def test_monthly_clusters_calendar_ends(online_pool, gap, record_property):
     periods = [("2024-01-01", "2024-02-01"), ("2024-03-01", "2024-04-01")]
     if not gap:
         periods.insert(1, ("2024-02-01", "2024-03-01"))
-    starts, ends = zip(*[(utc(start), utc(end)) for start, end in periods], strict=True)
+    assert periods and all(len(period) == 2 for period in periods)
+    starts, ends = zip(*[(utc(start), utc(end)) for start, end in periods])
     assert_cluster_numbers(out, starts, rows, ends, 6 if gap else 5)
     assert_last_cluster_slice(out, ends[-1], record_property)
 

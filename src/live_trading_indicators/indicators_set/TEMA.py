@@ -1,13 +1,13 @@
 """TEMA(period=, value='close')
 Triple exponential moving average."""
 from ..indicator_data import IndicatorData
-from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
 DRAWING = DrawingDeclaration({
-    'tema': PRICE_OUTPUT,
+    'tema': Output(source_parameter='value', legacy_type='price'),
 }, (
-    {'kind': 'line', 'field': 'tema'},
+    {'kind': 'line', 'field': 'tema', 'panel': 'price'},
 ))
 OUTPUT_SERIES = DRAWING.output_series()
 

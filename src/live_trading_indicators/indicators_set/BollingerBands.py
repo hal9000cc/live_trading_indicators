@@ -3,18 +3,18 @@ Bollinger bands."""
 import numpy as np
 import numba as nb
 from ..indicator_data import IndicatorData
-from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
 DRAWING = DrawingDeclaration({
-    'mid_line': PRICE_OUTPUT,
-    'up_line': PRICE_OUTPUT,
-    'down_line': PRICE_OUTPUT,
+    'mid_line': Output(source_parameter='value', legacy_type='price'),
+    'up_line': Output(source_parameter='value', legacy_type='price'),
+    'down_line': Output(source_parameter='value', legacy_type='price'),
     'z_score': Output(unit='index', scale='z_score'),
 }, (
-    {'kind': 'line', 'field': 'mid_line'},
-    {'kind': 'line', 'field': 'up_line'},
-    {'kind': 'line', 'field': 'down_line'},
+    {'kind': 'line', 'field': 'mid_line', 'panel': 'price'},
+    {'kind': 'line', 'field': 'up_line', 'panel': 'price'},
+    {'kind': 'line', 'field': 'down_line', 'panel': 'price'},
     {'kind': 'line', 'field': 'z_score'},
 ))
 OUTPUT_SERIES = DRAWING.output_series()

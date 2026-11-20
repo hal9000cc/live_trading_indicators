@@ -3,13 +3,13 @@ Volume Weighted Moving Average."""
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
-from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
 
 DRAWING = DrawingDeclaration({
-    'vwma': PRICE_OUTPUT,
+    'vwma': Output(source_parameter='value', legacy_type='price'),
 }, (
-    {'kind': 'line', 'field': 'vwma'},
+    {'kind': 'line', 'field': 'vwma', 'panel': 'price'},
 ))
 OUTPUT_SERIES = DRAWING.output_series()
 

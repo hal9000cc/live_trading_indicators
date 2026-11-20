@@ -31,7 +31,9 @@ class Output:
     legacy_type: Optional[str] = None
 
     def legacy(self, name):
-        if self.source_parameter is not None:
+        # Some historical schemas say "price" even for a selected volume input.
+        # Keep that schema while describe() resolves the actual input's units.
+        if self.source_parameter is not None and self.legacy_type is None:
             return {'name': name, 'type': 'as_source', 'range': 'as_source'}
 
         legacy_type = self.legacy_type or ('price' if self.unit == 'price' else 'none')

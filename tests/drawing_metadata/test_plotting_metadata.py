@@ -114,7 +114,7 @@ def test_legacy_artist_panels_and_values(case, regular_pool, request, monkeypatc
     expected = LEGACY_PLOTS[case]
     assert len(fig.axes) == len(expected)
     assert_source_background(fig, quotes, out)
-    for axis, panel in zip(fig.axes, expected, strict=True):
+    for axis, panel in zip(fig.axes, expected):
         assert_panel(axis, out, panel)
     if case in LIMITED:
         np.testing.assert_array_equal(fig.axes[-1].get_ylim(), expected[-1]["limits"])

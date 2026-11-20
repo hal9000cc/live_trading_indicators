@@ -85,15 +85,18 @@
       "layers": [
         {
           "kind": "line",
-          "field": "mid_line"
+          "field": "mid_line",
+          "panel": "price"
         },
         {
           "kind": "line",
-          "field": "up_line"
+          "field": "up_line",
+          "panel": "price"
         },
         {
           "kind": "line",
-          "field": "down_line"
+          "field": "down_line",
+          "panel": "price"
         },
         {
           "kind": "line",

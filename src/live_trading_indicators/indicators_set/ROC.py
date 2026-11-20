@@ -7,8 +7,8 @@ from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
 DRAWING = DrawingDeclaration({
-    'roc': Output(unit='percent', scale='roc'),
-    'smooth_roc': Output(unit='percent', scale='roc'),
+    'roc': Output(scale='roc'),
+    'smooth_roc': Output(scale='roc'),
 }, (
     {'kind': 'line', 'field': 'roc'},
     {'kind': 'line', 'field': 'smooth_roc'},
