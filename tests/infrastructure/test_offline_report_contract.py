@@ -1,7 +1,9 @@
-"""Black-box TASK-008 report checks; generated JUnit is explicitly synthetic.
+"""Structural TASK-008 report checks; generated JUnit is explicitly synthetic.
 
 The acceptance fixture uses the real default collection, never checker internals
 or a hand-picked green subset. It proves report validation, not test execution.
+F3 execution provenance is checked separately by test_producer_routing_contract;
+synthetic positives exercise the public pure validator, never CLI admission.
 """
 
 import json
@@ -24,6 +26,19 @@ REQUIRED_GROUPS = PRIMARY_GROUPS + (
     "plotting_group_regression", "source_contexts", "volume_clusters_regression",
 )
 NETWORK_REASON = "network test requires explicit --run-network (network remains blocked)"
+STRUCTURAL_CHECK = '''
+import json
+from pathlib import Path
+import sys
+from tools.testing.check_offline_run import collect_inventory, validate_report
+
+try:
+    counts = validate_report(Path(sys.argv[2]).read_bytes(), collect_inventory(Path(sys.argv[1])))
+except Exception as exc:
+    print(f"Synthetic structural report rejected: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+print("Complete synthetic structural report: " + json.dumps(counts, sort_keys=True))
+'''
 COLLECT_PLUGIN = '''
 import json
 import os
@@ -114,13 +129,14 @@ def check(tmp_path):
             report.write_bytes(ET.tostring(document, encoding="utf-8", xml_declaration=True))
         elif document is not None:
             report.write_text(document, encoding="utf-8")
-        argv = [sys.executable, str(CHECKER), str(report)]
+        argv = [sys.executable, "-c", STRUCTURAL_CHECK, str(ROOT), str(report)]
         env = child_environment()
         result = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
         (tmp_path / "stdout.txt").write_text(result.stdout, encoding="utf-8")
         (tmp_path / "stderr.txt").write_text(result.stderr, encoding="utf-8")
         (tmp_path / "invocation.json").write_text(json.dumps(
-            {"synthetic": True, "argv": argv, "cwd": str(tmp_path), "env": env,
+            {"synthetic": True, "structural_only": True,
+             "argv": argv, "cwd": str(tmp_path), "env": env,
              "exit": result.returncode}, indent=2))
         return result
     return invoke
