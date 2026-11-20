@@ -26,6 +26,7 @@ class Request:
     timeframe: str
     start: np.datetime64
     end: np.datetime64
+    response_rows: int
 
 
 class LocalSource(OnlineSource):
@@ -48,11 +49,17 @@ class LocalSource(OnlineSource):
         self.state = state
 
     def bars_online_request(self, symbol, timeframe, time_start, time_end):
-        self.requests.append(Request(self.state, symbol, str(timeframe), time_start, time_end))
-        # Missing keys fail: a scenario must declare even an empty response explicitly.
-        data = self.states[self.state][symbol, str(timeframe)]
-        mask = (data[0] >= time_start) & (data[0] <= time_end)
-        return tuple(field[mask].copy() for field in data) if mask.any() else None
+        response = None
+        try:
+            # Missing keys fail: a scenario must declare even an empty response explicitly.
+            data = self.states[self.state][symbol, str(timeframe)]
+            mask = (data[0] >= time_start) & (data[0] <= time_end)
+            if mask.any():
+                response = tuple(field[mask].copy() for field in data)
+            return response
+        finally:
+            self.requests.append(Request(self.state, symbol, str(timeframe), time_start, time_end,
+                                         0 if response is None else len(response[0])))
 
     def install(self, monkeypatch):
         module = ModuleType(f"live_trading_indicators.datasources.{SOURCE_ID}")
