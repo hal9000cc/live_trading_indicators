@@ -200,7 +200,10 @@ def observed_month(live_pool, incomplete):
     assert np.all(days[0] + DAY <= MONTH_NOW)
     pool, source = live_pool(MONTH_NOW, OCT_01, {"1d": days}, incomplete=incomplete)
     out = pool.OHLCV(SYMBOL, "1M")
-    assert set(days[0]) <= {label for _, response in source.requests for label in response}
+    # Complete-only output needs October's inputs; fetching the excluded
+    # November days is optional. The incomplete output needs both months.
+    required = days[0] if incomplete else days[0][days[0] < NOV_01]
+    assert set(required) <= {label for _, response in source.requests for label in response}
     return out
 
 
@@ -272,13 +275,28 @@ def cluster_input():
     return {"1h": columns([(CLUSTER_START, 20, 36, 20, 36, 363)]), "1m": columns(minutes)}
 
 
+def assert_source_window(actual, expected):
+    # Compare every source row within the supplied closed interval. A live
+    # request may also restore minutes after that interval.
+    window = tuple(row for row in actual if expected[0][0] <= row[0] <= expected[-1][0])
+    assert window == expected, "raw public source window"
+
+
 def test_short_cluster_source(live_pool, record_property):
     bars = cluster_input()
     pool, _ = live_pool(CLUSTER_NOW, CLUSTER_START, bars)
     for timeframe, expected in bars.items():
         actual = rows_of(pool.OHLCV(SYMBOL, timeframe))
         record_property(f"actual_count_{timeframe}", str(len(actual)))
-        assert actual == tuple(zip(*expected)), f"raw public {timeframe} source"
+        supplied = tuple(zip(*expected))
+        assert_source_window(actual, supplied)
+        for label in (supplied[0][0], supplied[-1][0]):
+            with pytest.raises(AssertionError, match="raw public source window"):
+                assert_source_window(tuple(row for row in actual if row[0] != label), supplied)
+        damaged = tuple(row[:-1] + (row[-1] + 1,) if row[0] == supplied[0][0] else row
+                        for row in actual)
+        with pytest.raises(AssertionError, match="raw public source window"):
+            assert_source_window(damaged, supplied)
     # Count by known price groups instead of reimplementing a histogram.
     _, _, _, _, close, volume = bars["1m"]
     totals = [sum(volume[close < 24]), 0, sum(volume[close == 29]), sum(volume[close >= 32])]
