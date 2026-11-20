@@ -15,6 +15,8 @@ def assert_bars(actual, expected):
 
 
 def test_small_live_update_close_next_and_sqlite_restart(clock, local_source, pools, clear_data, request):
+    from contextlib import closing
+
     history = [(np.datetime64("2025-01-01T00", "ms") + np.timedelta64(hour, "h"),
                 10, 13, 8, 12, 2) for hour in range(24)]
     first = ("2025-01-02T00", 12, 16, 11, 14, 3)
@@ -25,11 +27,13 @@ def test_small_live_update_close_next_and_sqlite_restart(clock, local_source, po
                            ([first], [updated], [updated, opened], [updated, next_bar])])
     clock.set("2025-01-02T00:10")
     pool = pools("2025-01-01T23:00", with_incomplete_bar=True)
-    assert_bars(pool.OHLCV("test", "1h"), history[-1:] + [first])
+    initial = pool.OHLCV("test", "1h")
+    assert_bars(initial, history[-1:] + [first])
 
     source.select(1)
     clock.advance(np.timedelta64(10, "m"))
-    assert_bars(pool.OHLCV("test", "1h"), history[-1:] + [updated])
+    changed = pool.OHLCV("test", "1h")
+    assert_bars(changed, history[-1:] + [updated])
     assert_bars(pool.OHLCV("test", "1h"), history[-1:] + [updated])
 
     source.select(2)
@@ -39,14 +43,15 @@ def test_small_live_update_close_next_and_sqlite_restart(clock, local_source, po
     clock.advance(np.timedelta64(1, "s"))
     assert_bars(pool.OHLCV("test", "1h"), history[-1:] + [updated, next_bar])
 
-    assert [(r.state, r.symbol, r.timeframe, r.start, r.end) for r in source.requests] == [
-        (state, "test", "1h", np.datetime64(start, "ms"), np.datetime64(end, "ms"))
-        for state, start, end in [
-            (0, "2025-01-01T00", "2025-01-02T00:25"),
-            (1, "2025-01-02T00", "2025-01-02T00:35"),
-            (1, "2025-01-02T00", "2025-01-02T00:35"),
-            (2, "2025-01-02T00", "2025-01-02T01:31"),
-            (3, "2025-01-02T01", "2025-01-02T01:31:01"),
+    # After 01:00 opens, 00:00 is the retained closed anchor on the active UTC day.
+    assert [(r.state, r.symbol, r.timeframe, r.start, r.end, r.response_rows) for r in source.requests] == [
+        (state, "test", "1h", np.datetime64(start, "ms"), np.datetime64(end, "ms"), rows)
+        for state, start, end, rows in [
+            (0, "2025-01-01T00", "2025-01-02T00:10:00.001", 25),
+            (1, "2025-01-02T00", "2025-01-02T00:20:00.001", 1),
+            (1, "2025-01-02T00", "2025-01-02T00:20:00.001", 1),
+            (2, "2025-01-02T00", "2025-01-02T01:16:00.001", 2),
+            (3, "2025-01-02T00", "2025-01-02T01:16:01.001", 2),
         ]
     ]
     sma = pool.SMA("test", "1h", period=2)
@@ -54,11 +59,15 @@ def test_small_live_update_close_next_and_sqlite_restart(clock, local_source, po
         ["2025-01-01T23", "2025-01-02T00", "2025-01-02T01"], dtype="datetime64[ms]"))
     # Adjacent closes are 12, 12, 17, 18: manual arithmetic, no LTI oracle.
     np.testing.assert_allclose(sma.sma, [12, 14.5, 17.5], rtol=0, atol=1e-12)
+    # SMA consumes a fresh native tail and the already accepted closed history.
     assert len(source.requests) == 6
-    assert (source.requests[-1].state, source.requests[-1].start, source.requests[-1].end) == (
-        3, np.datetime64("2025-01-02T00", "ms"), np.datetime64("2025-01-02T01:31:01", "ms"))
+    sma_read = source.requests[-1]
+    assert (sma_read.state, sma_read.symbol, sma_read.timeframe, sma_read.start, sma_read.end,
+            sma_read.response_rows) == (
+        3, "test", "1h", np.datetime64("2025-01-02T00", "ms"), np.datetime64("2025-01-02T01:16:01.001", "ms"), 2)
+    assert pool.source_data.count_file_load == 0
 
-    with sqlite3.connect(clear_data["quotation_database"]) as database:
+    with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
         assert database.execute("SELECT count(*) FROM quotes").fetchone() == (1,)
     before_restart = list(source.requests)
     pool.source_data.sql_bars_cache.sl3base.close()
@@ -67,6 +76,8 @@ def test_small_live_update_close_next_and_sqlite_restart(clock, local_source, po
     assert_bars(restarted.OHLCV("test", "1h"), history[-1:])
     assert source.requests == before_restart, "Confirmed history must survive an Indicators restart"
     assert restarted.source_data.count_file_load == 1
+    assert_bars(initial, history[-1:] + [first])
+    assert_bars(changed, history[-1:] + [updated])
     request.node.user_properties.extend([
         ("source_requests", repr(source.requests)),
         ("temporary_database", clear_data["quotation_database"]),
@@ -151,7 +162,9 @@ def test_cache_keys_separate_symbol_and_native_timeframe(clock, local_source, po
     assert len(source.requests) == 3
 
 
-def test_restart_refreshes_unconfirmed_bar_instead_of_caching_it(clock, local_source, pools, clear_data):
+def test_restart_refreshes_unconfirmed_bar_instead_of_caching_it(clock, local_source, pools, clear_data, request):
+    from contextlib import closing
+
     history = [(np.datetime64("2025-01-01T00", "ms") + np.timedelta64(i, "h"),
                 10, 15, 8, 12, 2) for i in range(24)]
     initial = ("2025-01-02T00", 12, 18, 11, 17, 5)
@@ -159,17 +172,23 @@ def test_restart_refreshes_unconfirmed_bar_instead_of_caching_it(clock, local_so
     source = local_source([{("test", "1h"): history + [bar]} for bar in (initial, changed)])
     clock.set("2025-01-02T00:20")
     pool = pools("2025-01-01T23:00", with_incomplete_bar=True)
-    assert_bars(pool.OHLCV("test", "1h"), history[-1:] + [initial])
+    before_restart = pool.OHLCV("test", "1h")
+    assert_bars(before_restart, history[-1:] + [initial])
+    assert pool.source_data.count_file_load == 0
     pool.source_data.sql_bars_cache.sl3base.close()
     source.select(1)
     clock.advance(np.timedelta64(1, "m"))
     restarted = pools("2025-01-01T23:00", with_incomplete_bar=True)
     assert_bars(restarted.OHLCV("test", "1h"), history[-1:] + [changed])
-    assert [(r.state, r.start, r.end) for r in source.requests] == [
-        (0, np.datetime64("2025-01-01T00", "ms"), np.datetime64("2025-01-02T00:35", "ms")),
-        (1, np.datetime64("2025-01-02T00", "ms"), np.datetime64("2025-01-02T00:36", "ms"))]
-    with sqlite3.connect(clear_data["quotation_database"]) as database:
+    assert [(r.state, r.symbol, r.timeframe, r.start, r.end, r.response_rows) for r in source.requests] == [
+        (0, "test", "1h", np.datetime64("2025-01-01T00", "ms"), np.datetime64("2025-01-02T00:20:00.001", "ms"), 25),
+        (1, "test", "1h", np.datetime64("2025-01-02T00", "ms"), np.datetime64("2025-01-02T00:21:00.001", "ms"), 1),
+    ]
+    assert restarted.source_data.count_file_load == 1
+    with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
         assert database.execute("SELECT count(*) FROM quotes").fetchone() == (1,)
+    assert_bars(before_restart, history[-1:] + [initial])
+    request.node.user_properties.append(("source_requests", repr(source.requests)))
 
 
 def test_empty_confirmed_days_are_cached_across_restart(clock, local_source, pools, clear_data):

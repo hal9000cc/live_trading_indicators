@@ -42,16 +42,53 @@ def test_day_boundary_is_inclusive_without_next_hour_leak(clock, local_source, p
 
 
 @pytest.mark.parametrize("with_incomplete", [False, True])
-def test_last_partial_hour_follows_public_option(clock, local_source, pools, with_incomplete):
+def test_last_partial_hour_follows_public_option(clock, local_source, pools, with_incomplete, request):
     history = [(np.datetime64("2025-01-01T00", "ms") + np.timedelta64(i, "h"),
                 10, 15, 8, 12, 2) for i in range(24)]
     partial = ("2025-01-02T00", 12, 18, 11, 17, 5)
-    source = local_source([{("test", "1h"): history + [partial]}])
+    next_hour = ("2025-01-02T01", 17, 20, 16, 19, 7)
+    source = local_source([{("test", "1h"): history + [partial, next_hour]},
+                           {("test", "1h"): history + [next_hour]}])
+
+    def assert_requests(expected):
+        assert [(r.state, r.symbol, r.timeframe, r.start, r.end, r.response_rows)
+                for r in source.requests] == [
+            (state, "test", "1h", np.datetime64(start, "ms"), np.datetime64(end, "ms"), rows)
+            for state, start, end, rows in expected
+        ]
+
     clock.set("2025-01-02T00:20")
     pool = pools("2025-01-01T23:00", with_incomplete_bar=with_incomplete)
-    assert_bars(pool.OHLCV("test", "1h"), history[-1:] + ([partial] if with_incomplete else []))
-    assert len(source.requests) == 1
-    assert source.requests[0].end == np.datetime64("2025-01-02T00:35", "ms")
+    closed = history[-1:]
+    expected = closed + ([partial] if with_incomplete else [])
+    initial = pool.OHLCV("test", "1h")
+    assert_bars(initial, expected)
+    # The inclusive local adapter returns midnight at either transport edge.
+    # The closed-only logical cutoff is 23:59:59.999, so midnight stays out of its public result.
+    initial_edge = "2025-01-02T00:20:00.001" if with_incomplete else "2025-01-02T00:00:00.000"
+    trace = [(0, "2025-01-01T00", initial_edge, 25)]
+    assert_requests(trace)
+
+    source.select(1)
+    assert_bars(pool.OHLCV("test", "1h"), closed)
+    if with_incomplete:
+        trace.append((1, "2025-01-02T00", initial_edge, 0))
+    assert_requests(trace)
+
+    source.select(0)
+    clock.set("2025-01-02T00:59:59.999")
+    assert_bars(pool.OHLCV("test", "1h"), expected)
+    if with_incomplete:
+        trace.append((0, "2025-01-02T00", "2025-01-02T00:59:59.999", 1))
+    assert_requests(trace)
+
+    clock.set("2025-01-02T01:00")
+    assert_bars(pool.OHLCV("test", "1h"), closed + [partial] + ([next_hour] if with_incomplete else []))
+    rollover_edge = "2025-01-02T01:00:00.001" if with_incomplete else "2025-01-02T01:00:00.000"
+    trace.append((0, "2025-01-02T00", rollover_edge, 2))
+    assert_requests(trace)
+    assert_bars(initial, expected)
+    request.node.user_properties.append(("source_requests", repr(source.requests)))
 
 
 @pytest.mark.parametrize("leading_day", [False, True])
