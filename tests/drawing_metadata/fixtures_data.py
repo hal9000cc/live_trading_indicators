@@ -7,6 +7,7 @@ come from public calls on b4d1b38 and the Agg backend. The capture script and ra
 run are in TASK-026-independent-tests-20261120.
 """
 import csv
+import math
 from pathlib import Path
 
 import numpy as np
@@ -52,7 +53,7 @@ def minute_rows(start="2024-01-01", hours=240):
 def rollup(rows):
     return (rows[0][0].astype("datetime64[h]").astype("datetime64[ms]"),
             rows[0][1], max(row[2] for row in rows), min(row[3] for row in rows),
-            rows[-1][4], sum(row[5] for row in rows))
+            rows[-1][4], math.fsum(row[5] for row in rows))
 
 
 def hourly_rows(rows):
