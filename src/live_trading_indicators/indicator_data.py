@@ -398,18 +398,20 @@ class OHLCV_day(OHLCV_data):
         if 'is_incomplete_day' not in self.data.keys():
             self.data['is_incomplete_day'] = False
 
-    def check_day_data(self, symbol, timeframe, day_date):
+    def check_day_data(self, symbol, timeframe, day_date, *, grid_start=None):
 
         self.check_series(True)
 
         error = None
         first_time = self.time[0]
-        n_bars = self.expected_bars_count(day_date)
+        n_bars = self.expected_bars_count(day_date, grid_start=grid_start)
+        if grid_start is None:
+            grid_start = np.datetime64(day_date, TIME_TYPE_UNIT)
 
         if len(self.time) != n_bars:
             error = 'bad data length'
 
-        if first_time != np.datetime64(day_date).astype(TIME_TYPE):
+        if first_time != grid_start:
             error = 'bad first bar time'
 
         if (first_time + np.arange(n_bars) * timeframe.value != self.time).any():
@@ -438,31 +440,34 @@ class OHLCV_day(OHLCV_data):
         if error:
             raise LTIException(f'Timeframe data error: {error}')
 
-    def expected_bars_count(self, date=None, time_end=None):
+    def expected_bars_count(self, date=None, time_end=None, *, grid_start=None):
 
         if self.is_incomplete_day:
             if time_end is None:
                 time_end = self.time[-1]
             if date is None:
                 date = time_end.astype('datetime64[D]')
-            day_start = date.astype(TIME_TYPE)
-            return (time_end - day_start).astype(np.int64) // self.timeframe.value + 1
+        else:
+            if grid_start is None:
+                return TIME_UNITS_IN_ONE_DAY // self.timeframe.value
+            time_end = (date + np.timedelta64(1, 'D')).astype(TIME_TYPE) - np.timedelta64(1, TIME_TYPE_UNIT)
+        start = date.astype(TIME_TYPE) if grid_start is None else grid_start
+        return (time_end - start).astype(np.int64) // self.timeframe.value + 1
 
-        return TIME_UNITS_IN_ONE_DAY // self.timeframe.value
-
-    def fix_errors(self, date, time_end=None):
+    def fix_errors(self, date, time_end=None, *, grid_start=None):
 
         assert type(date) == np.datetime64 and date.dtype.name == 'datetime64[D]'
 
         if len(self.time) == 0:
-            self.clear_day(date)
+            self.clear_day(date, time_end, grid_start=grid_start)
             return
 
-        first_bar_time = np.datetime64(date, TIME_TYPE_UNIT)
-        time_need = first_bar_time + np.arange(self.expected_bars_count(date, time_end)) * self.timeframe.value
+        first_bar_time = date.astype(TIME_TYPE) if grid_start is None else grid_start
+        n_bars = self.expected_bars_count(date, time_end, grid_start=grid_start)
+        time_need = first_bar_time + np.arange(n_bars) * self.timeframe.value
 
         if (len(self.time) != len(time_need) or (self.time != time_need).any()) and not self.fix_time(time_need):
-            self.clear_day(date, time_end)
+            self.clear_day(date, time_end, grid_start=grid_start)
             return
 
         bx_bad_bars = \
@@ -483,12 +488,12 @@ class OHLCV_day(OHLCV_data):
         self.end_bar_time = self.data['time'][-1]
 
     @staticmethod
-    def empty_day(symbol, timeframe, source, date, is_incomplete_day, time_end=None):
+    def empty_day(symbol, timeframe, source, date, is_incomplete_day, time_end=None, *, grid_start=None):
         assert type(date) == np.datetime64 and date.dtype.name == 'datetime64[D]'
-        n_bars = TIME_UNITS_IN_ONE_DAY // timeframe.value
-        first_bar_time = np.datetime64(date, TIME_TYPE_UNIT)
-        if time_end is not None:
-            n_bars = (time_end - first_bar_time).astype(np.int64) // timeframe.value + 1
+        first_bar_time = date.astype(TIME_TYPE) if grid_start is None else grid_start
+        if time_end is None:
+            time_end = (date + np.timedelta64(1, 'D')).astype(TIME_TYPE) - np.timedelta64(1, TIME_TYPE_UNIT)
+        n_bars = (time_end - first_bar_time).astype(np.int64) // timeframe.value + 1
 
         return OHLCV_day({
             'symbol': symbol,
@@ -503,11 +508,29 @@ class OHLCV_day(OHLCV_data):
             'volume': np.full(n_bars, 0, dtype=VOLUME_TYPE)
         })
 
-    def clear_day(self, date, time_end=None):
-        empty = self.empty_day(self.symbol, self.timeframe, self.source, date, self.is_incomplete_day, time_end)
+    def clear_day(self, date, time_end=None, *, grid_start=None):
+        empty = self.empty_day(self.symbol, self.timeframe, self.source, date, self.is_incomplete_day, time_end,
+                               grid_start=grid_start)
         self.data.update(empty.data)
         self.first_bar_time = empty.first_bar_time
         self.end_bar_time = empty.end_bar_time
+
+    def closed_prefix(self, now):
+        stop = int(np.searchsorted(self.time, self.timeframe.begin_of_tf(now)))
+        if stop:
+            prefix = self[:stop]
+            prefix.data['is_incomplete_day'] = True
+            return prefix
+
+    def prepend_closed_prefix(self, prefix):
+        assert prefix.end_bar_time == self.first_bar_time
+        # An omitted overlap must not erase a previously confirmed quote.
+        prefix_end = None if np.isnan(self.close[0]) else -1
+        tail_start = 1 if prefix_end is None else 0
+        data = {**self.data}
+        for field in ('time', 'open', 'high', 'low', 'close', 'volume'):
+            data[field] = np.concatenate((prefix.data[field][:prefix_end], self.data[field][tail_start:]))
+        return OHLCV_day(data)
 
 
 class IndicatorData(TimeframeData):

@@ -5,7 +5,7 @@ import zlib
 import logging
 from ..exceptions import *
 from ..exceptions import _ohlcv_request
-from .online_source import _SourceRead
+from .online_source import _SourceRead, _valid_times
 from .sqlite_cache import Sqlite3Cache
 from .bars_cache import BarsCache
 from .history_bounds import UNKNOWN, HistoryBounds
@@ -213,13 +213,15 @@ class SourceData:
             return tuple(np.hstack((previous[:-1], bars_data[i])) for i, previous in enumerate(old))
         return bars_data
 
-    def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow, live_now=None, time_end=None):
+    def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow, live_now=None, time_end=None,
+                      *, live_days=None):
         assert date_start.dtype.name == 'datetime64[D]'
         assert date_end.dtype.name == 'datetime64[D]'
 
         query_time_start = date_start.astype(TIME_TYPE)
         query_time_end = (date_end + 1).astype(TIME_TYPE) - 1
         request = _ohlcv_request(self, symbol)
+        confirmed_prefix = None
         if live_now is None:
             now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
             last_bar_time_of_timeframe = timeframe.begin_of_tf(now - MAX_CLIENT_TIME_ERROR)
@@ -230,13 +232,24 @@ class SourceData:
             live_day = live_now.astype('datetime64[D]')
             query_time_start = max(query_time_start, self.online_source.history_start)
             query_time_end = min(query_time_end, time_end)
+            if live_days is not None:
+                confirmed_prefix = live_days.get(date_start)
+            if (confirmed_prefix is not None and confirmed_prefix.is_incomplete_day
+                    and query_time_start <= confirmed_prefix.end_bar_time <= query_time_end):
+                query_time_start = confirmed_prefix.end_bar_time
+            else:
+                confirmed_prefix = None
 
         if query_time_start > query_time_end:
             return []
 
-        # Keep the inclusive cutoff reachable after every page of a strict start < end adapter.
-        # The day slices below still exclude all rows beyond the original cutoff.
-        request_end = query_time_end + 1 if live_now is not None else query_time_end
+        request_end = query_time_end
+        if live_now is not None and query_time_end == time_end:
+            # Strict start < end adapters need an extra tick at an aligned cutoff.
+            # Avoid including the next opening during an intra-bar refresh.
+            next_tick = query_time_end + np.timedelta64(1, TIME_TYPE_UNIT)
+            if time_end < live_now or timeframe.begin_of_tf(next_tick) != next_tick:
+                request_end = next_tick
         source_read = None if request is None else _SourceRead(self.online_source, request, symbol, timeframe)
         bars_data = self.bars_online_request_with_grow(symbol, timeframe, query_time_start, request_end,
                                                       day_for_grow, source_read)
@@ -247,6 +260,11 @@ class SourceData:
 
             time_end_day = (day_date + 1).astype(TIME_TYPE)
             time_start_day = day_date.astype(TIME_TYPE)
+            prefix = confirmed_prefix if day_date == date_start else None
+            grid_start = query_time_start if prefix is not None else None
+            if grid_start is not None:
+                time_start_day = grid_start
+
             if live_now is not None:
                 time_end_day = min(time_end_day, query_time_end + 1)
             i_day_start = i_day_end = 0
@@ -265,7 +283,7 @@ class SourceData:
             grid_end = query_time_end if live_now is not None and is_incomplete_day else None
             if i_day_start == i_day_end:
                 day_data = OHLCV_day.empty_day(symbol, timeframe, self.datasource_id, day_date,
-                                              is_incomplete_day, grid_end)
+                                              is_incomplete_day, grid_end, grid_start=grid_start)
             else:
                 day_data = OHLCV_day({
                     'symbol': symbol,
@@ -279,12 +297,21 @@ class SourceData:
                     'close': bars_data[4][i_day_start: i_day_end],
                     'volume': bars_data[5][i_day_start: i_day_end]
                 })
-                day_data.fix_errors(day_date, grid_end)
-                day_data.check_day_data(symbol, timeframe, day_date)
+                day_data.fix_errors(day_date, grid_end, grid_start=grid_start)
+                day_data.check_day_data(symbol, timeframe, day_date, grid_start=grid_start)
                 if source_read is not None:
                     source_read.accept_day(day_data, query_time_end)
 
+            if prefix is not None:
+                day_data = day_data.prepend_closed_prefix(prefix)
+                if request is not None:
+                    request.observe(timeframe, _valid_times(prefix.time, prefix.open, prefix.high,
+                                                            prefix.low, prefix.close, prefix.volume))
+
             self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
+            if live_days is not None and day_date in live_days and not is_incomplete_day:
+                # Keep the finalized rollover day consistent with SQLite if a later batch fails.
+                live_days[day_date] = day_data
             downloaded_days.append(day_data)
 
             if is_incomplete_day:
@@ -306,7 +333,7 @@ class SourceData:
         td_volume.append(day_data.volume)
 
     def download_days_to_series(self, symbol, timeframe, date_start, date_end, day_for_grow, series,
-                                live_now=None, time_end=None):
+                                live_now=None, time_end=None, *, live_days=None, day_updates=None):
         assert date_start.dtype == 'datetime64[D]'
         assert date_end.dtype == 'datetime64[D]'
 
@@ -317,7 +344,7 @@ class SourceData:
             date_to = min(date_from + intermediate_save_days - 1, date_end)
             try:
                 downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
-                                                     live_now, time_end)
+                                                     live_now, time_end, live_days=live_days)
             except (LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
                 raise
             except Exception as error:
@@ -327,12 +354,17 @@ class SourceData:
             date_from = date_to + 1
             for downloaded_day_data in downloaded_days:
                 self.append_series_from_day_data(downloaded_day_data, series)
+                if day_updates is not None:
+                    date = downloaded_day_data.first_bar_time.astype('datetime64[D]')
+                    day_updates[date] = (downloaded_day_data.closed_prefix(live_now)
+                                         if downloaded_day_data.is_incomplete_day else downloaded_day_data)
                 if downloaded_day_data.is_incomplete_day:
                     return True
 
         return False
 
-    def get_bar_data(self, symbol, timeframe, time_begin, time_end, day_for_grow=None, live_now=None):
+    def get_bar_data(self, symbol, timeframe, time_begin, time_end, day_for_grow=None, live_now=None,
+                     *, live_days=None, day_updates=None):
         assert time_begin is not None
         assert time_end is not None
         assert live_now is not None or time_begin <= time_end
@@ -355,7 +387,16 @@ class SourceData:
         while day_date <= date_end:
 
             try:
-                day_data = None if day_date == live_day else self.bars_of_day_from_cache(symbol, timeframe, day_date)
+                day_data = None
+                if day_date != live_day:
+                    if live_days is not None and day_date in live_days:
+                        day_data = live_days[day_date]
+                        if day_data is not None and day_data.is_incomplete_day:
+                            day_data = None
+                    else:
+                        day_data = self.bars_of_day_from_cache(symbol, timeframe, day_date)
+                        if day_data is not None and day_updates is not None:
+                            day_updates[day_date] = day_data
             except Exception as error:
                 if request is not None:
                     request.annotate(error, 'read_failed')
@@ -369,7 +410,8 @@ class SourceData:
             if start_day_for_download is not None:
                 last_day_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
                                                                       day_date - 1, day_for_grow, series,
-                                                                      live_now, time_end)
+                                                                      live_now, time_end, live_days=live_days,
+                                                                      day_updates=day_updates)
                 assert not last_day_is_incomplete
                 start_day_for_download = None
 
@@ -379,7 +421,8 @@ class SourceData:
         if start_day_for_download is not None:
             tail_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
                                                               day_date - 1, day_for_grow, series,
-                                                              live_now, time_end)
+                                                              live_now, time_end, live_days=live_days,
+                                                              day_updates=day_updates)
             is_live = is_live or tail_is_incomplete
 
         if not series[0] and not is_live:

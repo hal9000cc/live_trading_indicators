@@ -53,6 +53,7 @@ class Indicators:
 
         self.indicators = {}
         self.cache = {}
+        self._live_days = {}
 
         self.with_incomplete_bar = with_incomplete_bar
 
@@ -386,7 +387,7 @@ class Indicators:
                                  time_begin, time_end):
 
         if self.indicators_mode == IndicatorsMode.live and indicator_name == 'OHLCV':
-            # Read the open UTC day again. The database still serves completed days.
+            # Refresh source candles before slicing the public result.
             out = indicator_module.get_indicator_out(self, symbols, timeframe, None, **indicator_kwargs)
             return out[time_begin: timeframe.next_bar_time(time_end)]
 
@@ -469,13 +470,22 @@ class Indicators:
 
         if timeframe is None:
             self.cache = {}
+            self._live_days.clear()
             return
 
+        timeframe = Timeframe.cast(timeframe)
         for key in tuple(self.cache.keys()):
-            key_timeframe = key[1]
+            key_timeframe = key[2]
             assert isinstance(key_timeframe, Timeframe)
             if key_timeframe == timeframe:
                 self.cache.pop(key)
+
+        source_timeframe = timeframe
+        if timeframe.is_calendar or timeframe.value > TIME_UNITS_IN_ONE_DAY:
+            source_timeframe = Timeframe.t1d
+        for key in tuple(self._live_days):
+            if key[1] == source_timeframe:
+                self._live_days.pop(key)
 
     @staticmethod
     def key_from_args(indicator, symbols, timeframe, kwargs):
@@ -541,8 +551,11 @@ class Indicators:
                 first_day += np.timedelta64(1, 'D')
             time_start = max(output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]'), first_day)
         time_end = self.live_time_end(output_timeframe)
+        key = (symbol, source_timeframe)
+        live_days = self._live_days.get(key, {})
+        day_updates = {}
         bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
-                                                 live_now=self.time_end)
+                                                 live_now=self.time_end, live_days=live_days, day_updates=day_updates)
 
         current_start = source_timeframe.begin_of_tf(self.time_end)
         bar_data.close[bar_data.close == 0] = np.nan  # for old version compatibility
@@ -555,9 +568,13 @@ class Indicators:
 
         if source_timeframe == output_timeframe and self.config['restore_empty_bars']:
             if bar_data.is_empty():
-                return bar_data[:0]
-            bar_data.restore_bar_data()
+                bar_data = bar_data[:0]
+            else:
+                bar_data.restore_bar_data()
 
+        # Advance the live prefix after validation, using arrays separate from
+        # the public result where missing bars may have been restored.
+        self._live_days.setdefault(key, live_days).update(day_updates)
         return bar_data
 
     def check_bar_data(self, bar_data):
