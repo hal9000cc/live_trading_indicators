@@ -8,6 +8,7 @@ from ..exceptions import _ohlcv_request
 from .online_source import _SourceRead
 from .sqlite_cache import Sqlite3Cache
 from .bars_cache import BarsCache
+from .history_bounds import UNKNOWN, HistoryBounds
 from ..indicator_data import *
 from ..constants import PRICE_TYPE, VOLUME_TYPE
 
@@ -42,6 +43,23 @@ class SourceData:
 
     def __del__(self):
         del self.bars_cache
+
+    def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
+        operation = getattr(self.online_source, 'history_bounds', None)
+        if operation is None:
+            return UNKNOWN
+        result = operation(symbol, timeframe, time_begin, time_end, observed_at=observed_at, series=series)
+        try:
+            result = HistoryBounds(result.status, result.first_available_time, result.last_available_time)
+        except (AttributeError, TypeError, ValueError):
+            return UNKNOWN
+        if result.status != 'known':
+            return result
+        first, last = result.first_available_time, result.last_available_time
+        if (timeframe.begin_of_tf(first) != first or timeframe.begin_of_tf(last) != last
+                or (time_begin is not None and first < time_begin) or last > time_end):
+            return UNKNOWN
+        return result
 
     def filename_day_data(self, symbol, timeframe, day_date):
         assert type(day_date) == np.datetime64 and day_date.dtype.name == 'datetime64[D]'

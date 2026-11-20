@@ -1,10 +1,13 @@
 import urllib
 import urllib.request
+from urllib.parse import urlencode
+import io
 import json
 import numpy as np
 import logging
 import time as time_module
 from .online_source import OnlineSource
+from .history_bounds import GlobalLeftCache, Probe, binance_spot_bounds
 from ..constants import TIME_TYPE, TIME_TYPE_UNIT, PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY, TIME_UNITS_IN_ONE_SECOND
 from ..exceptions import *
 
@@ -37,6 +40,7 @@ class BinanceSource(OnlineSource):
         self.config = config
         self.exchange_info_data = {}
         self.request_cache = {}
+        self._history_left = GlobalLeftCache()
         self.history_start = np.datetime64(HISTORY_START)
         self.request_trys = int(config['request_trys'])
         self.request_retry_delay = float(config['request_retry_delay'])
@@ -105,6 +109,44 @@ class BinanceSource(OnlineSource):
             part_info = self.download_exchange_info_part(part)
 
         return part_info['symbols'].get(symbol)
+
+    def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
+        part, native_symbol = self.symbol_decode(symbol)
+        if part != 'spot':
+            return super().history_bounds(symbol, timeframe, time_begin, time_end,
+                                          observed_at=observed_at, series=series)
+
+        probe = Probe(lambda tf, start, end, limit: self._history_bounds_page(symbol, tf, start, end, limit))
+        key = (part, native_symbol, timeframe, series)
+        return binance_spot_bounds(probe, timeframe, time_begin, time_end, self._history_left, key, observed_at)
+
+    def _history_bounds_page(self, symbol, timeframe, start_ms, end_ms, limit):
+        part, native_symbol = self.symbol_decode(symbol)
+        params = {'symbol': native_symbol.upper(), 'interval': str(timeframe), 'limit': limit}
+        if start_ms is not None:
+            params['startTime'] = start_ms
+        if end_ms is not None:
+            params['endTime'] = end_ms
+        url = f'{self.get_api_url(part)}klines?{urlencode(params)}'
+
+        try:
+            with urllib.request.urlopen(url, timeout=self.config['request_timeout']) as response:
+                return json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            if error.code == 400:
+                body = error.fp.read()
+                try:
+                    payload = json.loads(body)
+                except (ValueError, UnicodeError):
+                    payload = None
+                if isinstance(payload, dict) and payload.get('code') == -1121:
+                    raise LTIExceptionSymbolNotFound(symbol) from error
+                # Retain the body for callers diagnosing the original HTTP error.
+                error.fp.close()
+                error.fp = io.BytesIO(body)
+                error.file = error.fp
+                error._closer.file = error.fp
+            raise
 
     def online_request(self, api_url, symbol, timeframe, start_time, end_time):
 

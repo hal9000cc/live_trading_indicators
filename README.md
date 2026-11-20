@@ -69,6 +69,23 @@ Values: time, open, high, low, close, volume
 
 Now *ohlcv* contains quotes in *numpy array* (*ohlcv.time*, *ohlcv.open*, *ohlcv.high*, *ohlcv.low*, *ohlcv.close*, *ohlcv.volume*).
 
+### Finding the available history
+
+```python
+pool = lti.Indicators('ccxt.binance', '2024-02-01', '2024-02-29')
+bounds = pool.history_bounds('BTC/USDT', '1h')
+if bounds.status == 'known':
+    print(bounds.first_available_time, bounds.last_available_time)
+```
+
+`history_bounds` returns the first and last proven candle openings as UTC
+`numpy.datetime64[ms]` values. Both values are `None` for `empty` (proven
+absence) and `unknown` (insufficient evidence). The method uses the original
+pool dates, with an inclusive end. With no dates it probes all available
+history. Set `with_incomplete_bar=True` to include the current candle when
+observed. The method leaves the OHLCV window and quote cache untouched.
+See the [proof rules and smoke checks](docs/testing/history-bounds.md).
+
 ### Export in pandas dataframe
 ```python
 dataframe = ohlcv.pandas()

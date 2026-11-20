@@ -11,8 +11,13 @@ from ..timeframe import *
 from .. import datasources
 from ..indicator_data import OHLCV_data
 from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE, TIME_UNITS_IN_ONE_SECOND
+from ..datasources.history_bounds import EMPTY, MILLISECOND, UNKNOWN, known
 
 logger = logging.getLogger(__name__)
+
+
+def _history_bounds_now():
+    return np.datetime64(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None), TIME_TYPE_UNIT)
 
 
 class IndicatorsMode(Enum):
@@ -80,6 +85,9 @@ class Indicators:
         else:
             raise LTIExceptionBadDatasource(datasource)
 
+        self._history_time_begin = self.time_begin
+        self._history_time_end = self.time_end
+
     def init_offline_source(self, datasource, time_begin, time_end, with_incomplete_bar):
 
         if time_begin or time_end or with_incomplete_bar:
@@ -115,6 +123,15 @@ class Indicators:
 
         self.check_bar_data(self.source_data)
 
+        real = (np.isfinite(self.source_data.close) & (self.source_data.close > 0)
+                & np.isfinite(self.source_data.open) & np.isfinite(self.source_data.high)
+                & np.isfinite(self.source_data.low) & np.isfinite(self.source_data.volume)
+                & (self.source_data.low > 0) & (self.source_data.volume >= 0)
+                & (self.source_data.high >= np.maximum(self.source_data.open, self.source_data.close))
+                & (self.source_data.low <= np.minimum(self.source_data.open, self.source_data.close)))
+        times = time_series[real & ~np.isnat(time_series)]
+        self._offline_history_bounds = known(times.min(), times.max()) if len(times) else EMPTY
+
         if self.config['restore_empty_bars']:
             self.source_data.restore_bar_data()
 
@@ -147,6 +164,87 @@ class Indicators:
                 self.indicators_mode = IndicatorsMode.flex
             else:
                 raise LTIExceptionBadTimeParameter(self.time_begin)
+
+    def history_bounds(self, symbol, timeframe):
+        """Return the proven opening-time bounds of the constructor's range."""
+        timeframe = Timeframe.cast(timeframe)
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise LTIExceptionBadParameterValue('Expected a nonempty symbol string')
+        if self.indicators_mode == IndicatorsMode.offline:
+            if self.offline_symbol is not None and symbol != self.offline_symbol:
+                raise LTIExceptionSymbolNotFound(symbol)
+            if timeframe != self.offline_timeframe:
+                raise LTIExceptionBadTimeframeValue(timeframe)
+            return self._offline_history_bounds
+
+        observed_at = _history_bounds_now()
+        begin, end = self._history_time_begin, self._history_time_end
+        if self.indicators_mode == IndicatorsMode.live and begin > observed_at:
+            raise LTIExceptionBadTimeParameter('Time begin later of the now time')
+
+        observation_end = observed_at if self.with_incomplete_bar else timeframe.begin_of_tf(observed_at) - MILLISECOND
+        selected_end = observation_end if end is None else min(end, observation_end)
+        if begin is not None and timeframe.begin_of_tf(begin) > timeframe.begin_of_tf(selected_end):
+            return EMPTY
+
+        synthetic = timeframe.is_calendar or timeframe > Timeframe.t1d
+        source_tf = Timeframe.t1d if synthetic else timeframe
+
+        def query(left, right):
+            return self.source_data.history_bounds(symbol, source_tf, left, right,
+                                                   observed_at=observed_at, series=timeframe)
+
+        if not synthetic:
+            return query(None if begin is None else timeframe.begin_of_tf(begin),
+                         timeframe.begin_of_tf(selected_end))
+        if end is None:
+            bounds = query(None if begin is None else timeframe.begin_of_tf(begin),
+                           Timeframe.t1d.begin_of_tf(selected_end))
+            if bounds.status != 'known':
+                return bounds
+            if self.indicators_mode == IndicatorsMode.live:
+                return known(timeframe.begin_of_tf(bounds.first_available_time),
+                             timeframe.begin_of_tf(bounds.last_available_time))
+            return self._fixed_synthetic_history_bounds(
+                query, timeframe, bounds.first_available_time, bounds.last_available_time)
+
+        return self._fixed_synthetic_history_bounds(query, timeframe, Timeframe.t1d.begin_of_tf(begin),
+                                                    Timeframe.t1d.begin_of_tf(selected_end))
+
+    @staticmethod
+    def _fixed_synthetic_history_bounds(query, timeframe, begin, end):
+        # Fixed OHLCV aggregates require the first and last daily openings of a
+        # period. Inspect only candidate edge periods, with a fixed retry bound.
+        day = Timeframe.t1d.timedelta64()
+        for _ in range(4):
+            if begin > end:
+                return EMPTY
+            daily = query(begin, end)
+            if daily.status != 'known':
+                return daily
+
+            first = timeframe.begin_of_tf(daily.first_available_time)
+            last = timeframe.begin_of_tf(daily.last_available_time)
+            eligible = {}
+            for label in dict.fromkeys((first, last)):
+                final_day = timeframe.next_bar_time(label) - day
+                if label < daily.first_available_time or final_day > daily.last_available_time:
+                    eligible[label] = False
+                    continue
+                if label == daily.first_available_time and final_day == daily.last_available_time:
+                    eligible[label] = True
+                    continue
+                edge = query(label, final_day)
+                if edge.status == 'unknown':
+                    return UNKNOWN
+                eligible[label] = edge == known(label, final_day)
+
+            if eligible[first] and eligible[last]:
+                return known(first, last)
+            begin = begin if eligible[first] else timeframe.next_bar_time(first)
+            end = end if eligible[last] else last - day
+
+        return EMPTY if begin > end else UNKNOWN
 
     def init_log(self):
         logging.config.dictConfig(get_logging_config(self.config))

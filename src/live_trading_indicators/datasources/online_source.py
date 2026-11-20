@@ -5,6 +5,7 @@ import numpy as np
 
 from ..constants import TIME_TYPE, TIME_UNITS_IN_ONE_DAY
 from ..exceptions import LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound
+from .history_bounds import Probe, UNKNOWN, exact_bounds
 
 
 _active_read = ContextVar('ohlcv_source_read', default=None)
@@ -110,6 +111,14 @@ class _SourceRead:
 
 
 class OnlineSource:
+
+    def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
+        """Optional proof hook, using aligned inclusive source opening times."""
+        request = getattr(self, '_history_bounds_page', None)
+        if request is None:
+            return UNKNOWN
+        probe = Probe(lambda tf, start, end, limit: request(symbol, tf, start, end, limit))
+        return exact_bounds(probe, timeframe, time_begin, time_end)
 
     @staticmethod
     @abstractmethod
