@@ -274,6 +274,40 @@ ma22 = indicators.SMA('um/ethusdt', '1h', 'close', 22, 20220905, 20220915) # the
 #### 3. Real-time mode
 In this variant, when creating *Indicators*, only the start date is specified. The data is always received up to the current moment.
 When creating Indicators, you can specify *with_incomplete_bar=True*, then the data of the last, incomplete bar will be received. See the example above.
+
+### OHLCV error details
+
+When a public `Indicators.OHLCV(...)` call fails because of its time range,
+coverage, or a read error, the original exception carries `exc.details`.
+Existing handlers still catch the same exceptions, including transport errors.
+For manually constructed LTI exceptions, `details` defaults to `None`.
+
+| Attribute | Meaning |
+| --- | --- |
+| `reason` | One of `outside_work_period`, `before_source_limit`, `after_current_time`, `no_data`, `incomplete_coverage`, `read_failed`, or `unknown`. |
+| `side` | `left`, `right`, or `both` when the failure has an identified side. |
+| `requested_start`, `requested_end` | The parsed interval of this call, including mode defaults, before load expansion, clipping, or combining flex windows. |
+| `boundary_kind` | `work_period`, `source_limit`, `current_time`, or `available_history` when confirmed. |
+| `known_start`, `known_end` | Confirmed limits of the indicated kind. |
+| `observed_first`, `observed_last` | Opening times of the first and last confirmed bars in the request window for the requested timeframe. |
+
+Dates are UTC `numpy.datetime64[ms]` values. Unknown fields are `None`.
+`no_data` means the source confirmed the entire requested window was empty.
+An ambiguous empty page can give `unknown`. Observed edges can include
+genuine zero-volume bars and can have gaps between them. They exclude
+filled rows and cache entries whose origin cannot be verified. Providing
+details makes no additional source requests.
+
+```python
+try:
+    bars = indicators.OHLCV("BTC/USDT", "1h", start, end)
+except lti.LTIExceptionQuotationDataNotFound as exc:
+    if exc.details is not None and exc.details.reason == "no_data":
+        print("No quotes in", exc.details.requested_start, "through", exc.details.requested_end)
+    else:
+        raise
+```
+
 ### Binance source
 #### Binance trading symbol codes
 - For the spot market, they completely coincide with the code on binance (*btcusdt*, *ethusdt*, etc.)

@@ -4,6 +4,8 @@ import construct as cs
 import zlib
 import logging
 from ..exceptions import *
+from ..exceptions import _ohlcv_request
+from .online_source import _SourceRead
 from .sqlite_cache import Sqlite3Cache
 from .bars_cache import BarsCache
 from ..indicator_data import *
@@ -169,29 +171,28 @@ class SourceData:
 
         return bar_data
 
-    def bars_online_request_with_grow(self, symbol, timeframe, query_time_start, query_time_end, day_for_grow):
+    def bars_online_request_with_grow(self, symbol, timeframe, query_time_start, query_time_end, day_for_grow,
+                                      source_read=None):
 
         logging.debug(f'bars_online_request_with_grow {symbol} {timeframe!s} {query_time_start} {query_time_end}')
-        if day_for_grow is not None and day_for_grow.time[0] == query_time_start:
+        grow = day_for_grow is not None and day_for_grow.time[0] == query_time_start
+        if grow:
             query_time_start = day_for_grow.time[-1]
-            bars_data = self.online_source.bars_online_request(symbol, timeframe, query_time_start, query_time_end)
-            if bars_data is not None:
-                self.count_datasource_bars_get += len(bars_data[0])
-                assert day_for_grow.time[-1] == bars_data[0][0]
-                bars_data = np.hstack([day_for_grow.time[:-1], bars_data[0]]), \
-                            np.hstack([day_for_grow.open[:-1], bars_data[1]]), \
-                            np.hstack([day_for_grow.high[:-1], bars_data[2]]), \
-                            np.hstack([day_for_grow.low[:-1], bars_data[3]]), \
-                            np.hstack([day_for_grow.close[:-1], bars_data[4]]), \
-                            np.hstack([day_for_grow.volume[:-1], bars_data[5]])
-            else:
-                bars_data = day_for_grow.time, day_for_grow.open, day_for_grow.high, \
-                       day_for_grow.low, day_for_grow.close, day_for_grow.volume
-        else:
-            bars_data = self.online_source.bars_online_request(symbol, timeframe, query_time_start, query_time_end)
-            if bars_data is not None:
-                self.count_datasource_bars_get += len(bars_data[0])
 
+        if source_read is None:
+            bars_data = self.online_source.bars_online_request(symbol, timeframe, query_time_start, query_time_end)
+        else:
+            bars_data = source_read.run(query_time_start, query_time_end)
+
+        if bars_data is not None:
+            self.count_datasource_bars_get += len(bars_data[0])
+        if grow:
+            old = (day_for_grow.time, day_for_grow.open, day_for_grow.high,
+                   day_for_grow.low, day_for_grow.close, day_for_grow.volume)
+            if bars_data is None:
+                return old
+            assert day_for_grow.time[-1] == bars_data[0][0]
+            return tuple(np.hstack((previous[:-1], bars_data[i])) for i, previous in enumerate(old))
         return bars_data
 
     def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow, live_now=None, time_end=None):
@@ -200,10 +201,13 @@ class SourceData:
 
         query_time_start = date_start.astype(TIME_TYPE)
         query_time_end = (date_end + 1).astype(TIME_TYPE) - 1
+        request = _ohlcv_request(self, symbol)
         if live_now is None:
             now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
             last_bar_time_of_timeframe = timeframe.begin_of_tf(now - MAX_CLIENT_TIME_ERROR)
             query_time_end = min(query_time_end, now + MAX_CLIENT_TIME_ERROR)
+            if request is not None:
+                request.clock_time = now
         else:
             live_day = live_now.astype('datetime64[D]')
             query_time_start = max(query_time_start, self.online_source.history_start)
@@ -215,7 +219,9 @@ class SourceData:
         # Keep the inclusive cutoff reachable after every page of a strict start < end adapter.
         # The day slices below still exclude all rows beyond the original cutoff.
         request_end = query_time_end + 1 if live_now is not None else query_time_end
-        bars_data = self.bars_online_request_with_grow(symbol, timeframe, query_time_start, request_end, day_for_grow)
+        source_read = None if request is None else _SourceRead(self.online_source, request, symbol, timeframe)
+        bars_data = self.bars_online_request_with_grow(symbol, timeframe, query_time_start, request_end,
+                                                      day_for_grow, source_read)
 
         downloaded_days = []
         day_date = date_start
@@ -257,6 +263,8 @@ class SourceData:
                 })
                 day_data.fix_errors(day_date, grid_end)
                 day_data.check_day_data(symbol, timeframe, day_date)
+                if source_read is not None:
+                    source_read.accept_day(day_data, query_time_end)
 
             self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
             downloaded_days.append(day_data)
@@ -286,10 +294,18 @@ class SourceData:
 
         intermediate_save_days = max(int(BARS_FOR_INTERMEDIATE_SAVE / TIME_UNITS_IN_ONE_DAY * timeframe.value), 1)
         date_from = date_start
+        request = _ohlcv_request(self, symbol)
         while date_from <= date_end:
             date_to = min(date_from + intermediate_save_days - 1, date_end)
-            downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
-                                                 live_now, time_end)
+            try:
+                downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
+                                                     live_now, time_end)
+            except (LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
+                raise
+            except Exception as error:
+                if request is not None and getattr(error, 'details', None) is None:
+                    request.annotate(error, 'read_failed')
+                raise
             date_from = date_to + 1
             for downloaded_day_data in downloaded_days:
                 self.append_series_from_day_data(downloaded_day_data, series)
@@ -303,8 +319,13 @@ class SourceData:
         assert time_end is not None
         assert live_now is not None or time_begin <= time_end
 
+        request = _ohlcv_request(self, symbol)
         if time_begin < self.online_source.history_start:
-            raise LTIExceptionBadTimeParameter(f'A very early date for {self.datasource_id}: {time_begin}')
+            error = LTIExceptionBadTimeParameter(f'A very early date for {self.datasource_id}: {time_begin}')
+            if request is not None:
+                request.annotate(error, 'before_source_limit', 'left', 'source_limit',
+                                 known_start=self.online_source.history_start)
+            raise error
 
         series = [], [], [], [], [], []
         date_end = time_end.astype('datetime64[D]')
@@ -315,7 +336,12 @@ class SourceData:
         start_day_for_download = None
         while day_date <= date_end:
 
-            day_data = None if day_date == live_day else self.bars_of_day_from_cache(symbol, timeframe, day_date)
+            try:
+                day_data = None if day_date == live_day else self.bars_of_day_from_cache(symbol, timeframe, day_date)
+            except Exception as error:
+                if request is not None:
+                    request.annotate(error, 'read_failed')
+                raise
             if day_data is None:
                 if start_day_for_download is None:
                     start_day_for_download = day_date
@@ -339,7 +365,12 @@ class SourceData:
             is_live = is_live or tail_is_incomplete
 
         if not series[0] and not is_live:
-            raise LTIExceptionEmptyBarData()
+            error = LTIExceptionEmptyBarData()
+            if (request is not None and request.clock_time is not None
+                    and time_begin > request.clock_time + MAX_CLIENT_TIME_ERROR):
+                request.annotate(error, 'after_current_time', 'left', 'current_time',
+                                 known_end=request.clock_time)
+            raise error
 
         fields = ('time', 'open', 'high', 'low', 'close', 'volume')
         types = (TIME_TYPE, PRICE_TYPE, PRICE_TYPE, PRICE_TYPE, PRICE_TYPE, VOLUME_TYPE)

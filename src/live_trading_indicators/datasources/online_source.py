@@ -1,4 +1,72 @@
-from abc import ABC, abstractmethod
+from abc import abstractmethod
+from contextvars import ContextVar
+
+import numpy as np
+
+from ..constants import TIME_TYPE
+from ..exceptions import LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound
+
+
+_active_read = ContextVar('ohlcv_source_read', default=None)
+
+
+def _valid_times(time, open_, high, low, close, volume):
+    valid = (np.isfinite(open_) & np.isfinite(high) & np.isfinite(low) & np.isfinite(close)
+             & np.isfinite(volume) & (open_ > 0) & (close > 0) & (volume >= 0)
+             & (high >= open_) & (high >= close) & (low <= open_) & (low <= close))
+    return time[valid & ~np.isnat(time)]
+
+
+class _SourceRead:
+    def __init__(self, adapter, request, symbol, timeframe):
+        self.adapter = adapter
+        self.request = request
+        self.symbol = symbol
+        self.timeframe = timeframe
+        self.pages = []
+        self.empty_windows = []
+        self.has_rows = False
+
+    def run(self, start, end):
+        self.start, self.end = start, end
+        token = _active_read.set(self)
+        try:
+            bars = self.adapter.bars_online_request(self.symbol, self.timeframe, start, end)
+        except (LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
+            raise
+        except Exception as error:
+            self.record_partial_pages()
+            self.request.annotate(error, 'read_failed')
+            raise
+        finally:
+            _active_read.reset(token)
+        self.has_rows = bars is not None and len(bars[0]) > 0
+        if self.timeframe == self.request.timeframe:
+            for left, right in self.empty_windows:
+                left, right = max(left, start), min(right, end)
+                if left <= right:
+                    self.request.empty_windows.append((left, right))
+        return bars
+
+    def record_partial_pages(self):
+        # These pages reached the paginator before a later read failed.
+        for page_start, page_end, rows in self.pages:
+            try:
+                time, *values = (np.asarray(field, dtype=dtype)
+                                 for field, dtype in zip(zip(*rows), (TIME_TYPE,) + (float,) * 5))
+                labels = _valid_times(time, *values)
+            except (TypeError, ValueError, OverflowError):
+                # A malformed page supplies no evidence and must not mask the original exception.
+                continue
+            labels = labels[(labels >= max(self.start, page_start)) & (labels <= min(self.end, page_end))]
+            if not self.timeframe.is_calendar:
+                labels = labels[labels.astype(np.int64) % self.timeframe.value == 0]
+            self.request.observe(self.timeframe, labels)
+
+    def accept_day(self, day, cutoff):
+        if self.has_rows:
+            labels = _valid_times(day.time, day.open, day.high, day.low, day.close, day.volume)
+            self.request.observe(self.timeframe, labels[(labels >= self.start) & (labels <= cutoff)])
 
 
 class OnlineSource:
@@ -11,3 +79,14 @@ class OnlineSource:
     @abstractmethod
     def bars_online_request(self, symbol, timeframe, time_start, time_end):
         pass
+
+    def _current_read(self, symbol, timeframe):
+        read = _active_read.get()
+        if read is not None and read.adapter is self and read.symbol == symbol and read.timeframe == timeframe:
+            return read
+
+    def _confirm_empty_window(self, symbol, timeframe, start, end):
+        """Record a fully surveyed inclusive interval with no quotes."""
+        read = self._current_read(symbol, timeframe)
+        if read is not None:
+            read.empty_windows.append((start, end))

@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from ..config import config_load, get_logging_config
 from ..cast_input_params import *
 from ..exceptions import *
+from ..exceptions import _OHLCVRequest, _active_ohlcv_request, _ohlcv_request
 from ..timeframe import *
 from .. import datasources
 from ..indicator_data import OHLCV_data
@@ -206,7 +207,12 @@ class Indicators:
 
         now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
         if time_begin > now:
-            raise LTIExceptionBadTimeParameter('Time begin later of the now time')
+            error = LTIExceptionBadTimeParameter('Time begin later of the now time')
+            request = _active_ohlcv_request.get()
+            if request is not None and request.indicators is self and request.timeframe == timeframe:
+                request.end = now if self.with_incomplete_bar else timeframe.begin_of_tf(now) - 1
+                request.annotate(error, 'after_current_time', 'left', 'current_time', known_end=now)
+            raise error
 
         self.time_end = now
         return time_begin, self.live_time_end(timeframe)
@@ -297,26 +303,53 @@ class Indicators:
 
             if timeframe.next_bar_time(out_valid.time[-1]) < time_end:
                 if not timeframe.is_calendar and timeframe.value <= TIME_UNITS_IN_ONE_DAY:
-                    raise LTIExceptionOutOfThePeriod()
+                    raise self._coverage_period_error(indicator_name, symbols, timeframe, 'right')
                 else:
                     if out_valid.time[-1] < timeframe.prev_bar_time(time_end):
-                        raise LTIExceptionOutOfThePeriod()
+                        raise self._coverage_period_error(indicator_name, symbols, timeframe, 'right')
 
             if time_begin < out_valid.time[0]:
                 if not timeframe.is_calendar and timeframe.value <= TIME_UNITS_IN_ONE_DAY:
-                    raise LTIExceptionOutOfThePeriod()
+                    raise self._coverage_period_error(indicator_name, symbols, timeframe, 'left')
                 else:
                     if timeframe.next_bar_time(time_begin) < out_valid.time[0]:
-                        raise LTIExceptionOutOfThePeriod()
+                        raise self._coverage_period_error(indicator_name, symbols, timeframe, 'left')
                     else:
                         time_begin_slice = timeframe.next_bar_time(time_begin)
 
         return out_valid[time_begin_slice: timeframe.next_bar_time(time_end)]
 
+    def _coverage_period_error(self, indicator_name, symbol, timeframe, side):
+        error = LTIExceptionOutOfThePeriod()
+        request = _ohlcv_request(self, symbol)
+        if request is None or indicator_name != 'OHLCV':
+            return error
+
+        if self.indicators_mode == IndicatorsMode.fixed:
+            outside_left = request.start < self.time_begin
+            outside_right = request.end > self.time_end
+            if (side == 'left' and outside_left) or (side == 'right' and outside_right):
+                return request.annotate(error, 'outside_work_period',
+                                        'both' if outside_left and outside_right else side, 'work_period',
+                                        self.time_begin, self.time_end)
+
+        if side == 'right':
+            now = request.clock_time
+            if now is None:
+                now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
+            if timeframe.begin_of_tf(request.end) > now + datasources.MAX_CLIENT_TIME_ERROR:
+                return request.annotate(error, 'after_current_time', 'right', 'current_time', known_end=now)
+
+        side = side if timeframe == request.timeframe else None
+        return request.coverage_error(error, side)
+
     def get_indicator_out(self, indicator_name, indicator_module, symbols, timeframe, indicator_kwargs, time_begin,
                           time_end):
 
         use_time_begin, use_time_end = self.check_call_time_intervals(time_begin, time_end, timeframe)
+        request = _ohlcv_request(self, symbols)
+        if request is not None and indicator_name == 'OHLCV' and request.timeframe == timeframe:
+            request.start, request.end = use_time_begin, use_time_end
 
         return self.get_indicator_out_raw(indicator_name, indicator_module, symbols, timeframe, indicator_kwargs, use_time_begin, use_time_end)
 
@@ -435,11 +468,13 @@ class Indicators:
 
         if self.config['endpoints_required']:
             if len(bar_data) == 0:
-                raise LTIExceptionQuotationDataNotFound(bar_data.symbol, None)
+                raise self._bar_coverage_error(LTIExceptionQuotationDataNotFound(bar_data.symbol, None), bar_data)
             if np.isnan(bar_data.close[0]):
-                raise LTIExceptionQuotationDataNotFound(bar_data.symbol, bar_data.time[0])
+                error = LTIExceptionQuotationDataNotFound(bar_data.symbol, bar_data.time[0])
+                raise self._bar_coverage_error(error, bar_data, 'both' if np.isnan(bar_data.close[-1]) else 'left')
             if np.isnan(bar_data.close[-1]):
-                raise LTIExceptionQuotationDataNotFound(bar_data.symbol, bar_data.time[-1])
+                error = LTIExceptionQuotationDataNotFound(bar_data.symbol, bar_data.time[-1])
+                raise self._bar_coverage_error(error, bar_data, 'right')
 
         max_empty_bars_fraction, max_empty_bars_consecutive = self.config['max_empty_bars_fraction'], self.config[
             'max_empty_bars_consecutive']
@@ -453,15 +488,30 @@ class Indicators:
             })
             if (empty_bars_fraction is not None and max_empty_bars_fraction >= 0 and empty_bars_fraction > max_empty_bars_fraction) \
                     or (empty_bars_consecutive is not None and max_empty_bars_consecutive >= 0 and empty_bars_consecutive > max_empty_bars_consecutive):
-                raise LTIExceptionTooManyEmptyBars(self.datasource_name,
-                                                   bar_data.symbol,
-                                                   bar_data.timeframe,
-                                                   bar_data.first_bar_time,
-                                                   bar_data.end_bar_time,
-                                                   empty_bars_fraction,
-                                                   empty_bars_consecutive)
+                error = LTIExceptionTooManyEmptyBars(self.datasource_name,
+                                                     bar_data.symbol,
+                                                     bar_data.timeframe,
+                                                     bar_data.first_bar_time,
+                                                     bar_data.end_bar_time,
+                                                     empty_bars_fraction,
+                                                     empty_bars_consecutive)
+                raise self._bar_coverage_error(error, bar_data)
 
         return empty_bars_count, empty_bars_fraction, empty_bars_consecutive
+
+    @staticmethod
+    def _has_partial_coverage(request, bar_data):
+        in_window = (bar_data.time >= request.start) & (bar_data.time <= request.end)
+        close = bar_data.close[in_window]
+        return bool(np.any(np.isfinite(close) & (close > 0)))
+
+    def _bar_coverage_error(self, error, bar_data, side=None):
+        symbol = None if self.indicators_mode == IndicatorsMode.offline else bar_data.symbol
+        request = _ohlcv_request(self, symbol)
+        if request is not None:
+            side = side if bar_data.timeframe == request.timeframe else None
+            request.coverage_error(error, side, self._has_partial_coverage(request, bar_data))
+        return error
 
 
 class IndicatorProxy(ABC):
@@ -506,10 +556,38 @@ class IndicatorProxy(ABC):
         return self.indicators.get_indicator_out_raw(self.indicator_name, self.indicator_module, symbols, timeframe,
                                                  kwargs, time_begin, time_end)
 
+    def _call_ohlcv(self, symbol, timeframe, time_begin, time_end, kwargs):
+        request = _OHLCVRequest(self.indicators, symbol)
+        token = _active_ohlcv_request.set(request)
+        try:
+            request.start = cast_time(time_begin)
+            request.end = cast_time(time_end, True)
+            request.timeframe = Timeframe.cast(timeframe)
+            if (self.indicators.indicators_mode != IndicatorsMode.offline
+                    and request.start is not None and request.end is not None and request.start > request.end):
+                raise LTIExceptionTimeBeginLaterTimeEnd(request.start, request.end)
+            if self.indicators.indicators_mode == IndicatorsMode.live and request.start is None:
+                request.start = self.indicators.time_begin
+            return self.indicators.get_indicator_out(self.indicator_name, self.indicator_module, symbol,
+                                                     request.timeframe, kwargs, request.start, request.end)
+        except (LTIExceptionQuotationDataNotFound, LTIExceptionEmptyBarData, LTIExceptionTooLittleData) as error:
+            if error.details is None:
+                request.coverage_error(error)
+            raise
+        except (LTIExceptionBadTimeParameter, LTIExceptionTimeBeginLaterTimeEnd, LTIExceptionOutOfThePeriod,
+                ValueError, IndexError) as error:
+            if getattr(error, 'details', None) is None:
+                request.annotate(error)
+            raise
+        finally:
+            _active_ohlcv_request.reset(token)
+
 
 class IndicatorProxyOnline(IndicatorProxy):
 
     def __call__(self, symbols, timeframe, time_begin=None, time_end=None, **kwargs):
+        if self.indicator_name == 'OHLCV':
+            return self._call_ohlcv(symbols, timeframe, time_begin, time_end, kwargs)
         use_time_begin, use_time_end = cast_time(time_begin), cast_time(time_end, True)
         use_timeframe = Timeframe.cast(timeframe)
 
@@ -523,6 +601,8 @@ class IndicatorProxyOnline(IndicatorProxy):
 class IndicatorProxyOffline(IndicatorProxy):
 
     def __call__(self, time_begin=None, time_end=None, **kwargs):
+        if self.indicator_name == 'OHLCV':
+            return self._call_ohlcv(None, self.indicators.offline_timeframe, time_begin, time_end, kwargs)
         use_time_begin, use_time_end = cast_time(time_begin), cast_time(time_end, True)
 
         return self.indicators.get_indicator_out(self.indicator_name, self.indicator_module, None,

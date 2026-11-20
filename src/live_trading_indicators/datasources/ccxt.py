@@ -81,6 +81,7 @@ class CCXTSource(OnlineSource):
         ohlcv = []
         since_time = time_start
         timeframe_ccxt = self.get_timeframe_ccxt(timeframe)
+        read = self._current_read(symbol, timeframe)
 
         while since_time < time_end:
 
@@ -107,7 +108,11 @@ class CCXTSource(OnlineSource):
             assert len(ohlcv) == 0 or ohlcv[-1][0] < downloaded_ohlcv[0][0]
             ohlcv += downloaded_ohlcv
 
-            since_time = timeframe.begin_of_tf(np.datetime64(int(downloaded_ohlcv[-1][0]), 'ms').astype(TIME_TYPE)) + timeframe.value
+            last_time = np.datetime64(int(downloaded_ohlcv[-1][0]), 'ms').astype(TIME_TYPE)
+            next_since = timeframe.begin_of_tf(last_time) + timeframe.value
+            if read is not None:
+                read.pages.append((since_time, time_end, downloaded_ohlcv))
+            since_time = next_since
 
         if len(ohlcv) == 0:
             bar_data = [(), (), (), (), (), ()]

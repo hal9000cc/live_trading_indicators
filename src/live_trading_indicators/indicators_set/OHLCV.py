@@ -5,7 +5,7 @@ import numpy as np
 from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY
 from ..indicator_data import OHLCV_data
 from ..timeframe import Timeframe
-from ..exceptions import LTIExceptionTooLittleData
+from ..exceptions import LTIExceptionTooLittleData, _ohlcv_request
 from . import IndicatorsMode
 
 
@@ -16,12 +16,37 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, **kwargs):
 
     if indicators.indicators_mode == IndicatorsMode.live:
         days = indicators.get_bar_data_live(symbol, Timeframe.t1d, timeframe)
-        return build_live_timeframe_from_days(days, timeframe)
+        out = build_live_timeframe_from_days(days, timeframe)
+        observe_aggregates(indicators, symbol, out, indicators.live_time_end(timeframe))
+        return out
 
     ohlcv_days = indicators.OHLCV.full_data(symbol, Timeframe.t1d)
     if timeframe.is_calendar:
-        return build_calendar_timeframe_from_days(ohlcv_days, timeframe)
-    return build_large_timeframe_from_days(indicators, ohlcv_days, timeframe)
+        out = build_calendar_timeframe_from_days(ohlcv_days, timeframe)
+    else:
+        out = build_large_timeframe_from_days(indicators, ohlcv_days, timeframe)
+    observe_aggregates(indicators, symbol, out)
+    return out
+
+
+def observe_aggregates(indicators, symbol, out, cutoff=None):
+    request = _ohlcv_request(indicators, symbol)
+    if request is None or out.timeframe != request.timeframe or not request.aggregate_days:
+        return
+
+    # Only aggregates whose constituents were verified in this read can supply observed labels.
+    days = np.unique(np.concatenate(request.aggregate_days).astype('datetime64[D]'))
+    timeframe = out.timeframe
+    starts = out.time[(out.time >= request.start) & (out.time <= request.end)]
+    stops = np.array([timeframe.next_bar_time(start) for start in starts], dtype=out.time.dtype)
+    starts_in_days = starts.astype('datetime64[D]')
+    stops_in_days = stops.astype('datetime64[D]')
+    if cutoff is not None:
+        stops_in_days = np.minimum(stops_in_days, cutoff.astype('datetime64[D]') + np.timedelta64(1, 'D'))
+    left = np.searchsorted(days, starts_in_days)
+    right = np.searchsorted(days, stops_in_days)
+    complete = (right > left) & (right - left == (stops_in_days - starts_in_days).astype(np.int64))
+    request.observe(timeframe, starts[complete])
 
 
 def calendar_time_starts(time_days, timeframe):

@@ -1,7 +1,97 @@
+from contextvars import ContextVar as _ContextVar
+from dataclasses import dataclass as _dataclass
+from typing import Optional as _Optional
+
+import numpy as _np
+
+from .constants import TIME_TYPE_UNIT as _TIME_UNIT, TIME_UNITS_IN_ONE_DAY as _ONE_DAY
+
+
+@_dataclass(frozen=True)
+class OHLCVErrorDetails:
+    reason: str
+    side: _Optional[str]
+    requested_start: _Optional[_np.datetime64]
+    requested_end: _Optional[_np.datetime64]
+    boundary_kind: _Optional[str]
+    known_start: _Optional[_np.datetime64]
+    known_end: _Optional[_np.datetime64]
+    observed_first: _Optional[_np.datetime64]
+    observed_last: _Optional[_np.datetime64]
+
+
+_active_ohlcv_request = _ContextVar('active_ohlcv_request', default=None)
+
+
+def _ohlcv_request(owner, symbol):
+    request = _active_ohlcv_request.get()
+    if request is not None and request.matches(owner, symbol):
+        return request
+
+
+def _utc_ms(value):
+    if value is None:
+        return None
+    value = _np.datetime64(value, _TIME_UNIT)
+    return None if _np.isnat(value) else value
+
+
+class _OHLCVRequest:
+    def __init__(self, indicators, symbol):
+        self.indicators = indicators
+        self.symbol = symbol
+        self.timeframe = None
+        self.start = self.end = None
+        self.first = self.last = None
+        self.clock_time = None
+        self.partial = False
+        self.empty_windows = []
+        self.aggregate_days = []
+
+    def matches(self, owner, symbol):
+        return (owner is self.indicators or owner is self.indicators.source_data) and symbol == self.symbol
+
+    def observe(self, timeframe, times):
+        if self.start is None or self.end is None:
+            return
+        if timeframe != self.timeframe and timeframe == _ONE_DAY and times.size:
+            self.aggregate_days.append(times)
+        times = times[(times >= self.start) & (times <= self.end)]
+        if times.size:
+            self.partial = True
+            if timeframe == self.timeframe:
+                first, last = times.min(), times.max()
+                self.first = first if self.first is None else min(self.first, first)
+                self.last = last if self.last is None else max(self.last, last)
+
+    def confirms_empty_window(self):
+        if self.start is None or self.end is None:
+            return False
+        next_start = self.start
+        for start, end in sorted(self.empty_windows):
+            if start > next_start:
+                return False
+            if end >= self.end:
+                return True
+            next_start = max(next_start, end + _np.timedelta64(1, _TIME_UNIT))
+        return False
+
+    def annotate(self, error, reason='unknown', side=None, boundary_kind=None, known_start=None, known_end=None):
+        error.details = OHLCVErrorDetails(
+            reason, side, _utc_ms(self.start), _utc_ms(self.end),
+            boundary_kind, _utc_ms(known_start), _utc_ms(known_end), _utc_ms(self.first), _utc_ms(self.last))
+        return error
+
+    def coverage_error(self, error, side=None, partial=False):
+        if self.partial or partial:
+            return self.annotate(error, 'incomplete_coverage', side)
+        if self.confirms_empty_window():
+            return self.annotate(error, 'no_data')
+        return self.annotate(error)
 
 
 class LTIException(Exception):
-    pass
+    details = None
 
 
 class LTIExceptionBadOfflineDataSource(Exception):

@@ -153,6 +153,7 @@ class BinanceSource(OnlineSource):
         assert time_end.dtype.name == TIME_TYPE
         assert time_start <= time_end
 
+        read = self._current_read(symbol, timeframe)
         part, symbol = self.symbol_decode(symbol)
 
         api_url = self.get_api_url(part)
@@ -188,6 +189,9 @@ class BinanceSource(OnlineSource):
 
             n_bars = len(online_bars_data)
             if n_bars == 0:
+                # This endpoint takes both bounds and its limit can hold every candle in this page's window.
+                if read is not None:
+                    read.empty_windows.append((query_time_start, query_time_end))
                 break
 
             logging.info(f'Download using {self.datasource_name()} symbol {symbol} timeframe {timeframe!s} from {query_time_start}, bars: {n_bars}')
@@ -200,6 +204,9 @@ class BinanceSource(OnlineSource):
             close.append(data[:, 4].astype(PRICE_TYPE))
             volume.append(data[:, 5].astype(VOLUME_TYPE))
 
+            if read is not None:
+                rows = zip(time[-1], open[-1], high[-1], low[-1], close[-1], volume[-1])
+                read.pages.append((query_time_start, query_time_end, rows))
             query_time_start = timeframe.begin_of_tf(time[-1][-1]) + timeframe.value
 
         if len(time) == 0:
