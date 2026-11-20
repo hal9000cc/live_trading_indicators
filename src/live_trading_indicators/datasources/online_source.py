@@ -70,13 +70,25 @@ class _SourceRead:
     def record_partial_pages(self):
         # These pages reached the paginator before a later read failed.
         for page_start, page_end, rows in self.pages:
+            rows = list(rows)
             try:
                 time, *values = (np.asarray(field, dtype=dtype)
                                  for field, dtype in zip(zip(*rows), (TIME_TYPE,) + (float,) * 5))
                 labels = _valid_times(time, *values)
             except (TypeError, ValueError, OverflowError):
-                # A malformed page supplies no evidence and must not mask the original exception.
-                continue
+                # Keep the vectorized path for normal pages. A malformed row
+                # must not erase independently valid neighbours or mask the read error.
+                labels = []
+                for row in rows:
+                    try:
+                        if len(row) < 6:
+                            continue
+                        time = np.asarray([row[0]], dtype=TIME_TYPE)
+                        values = [np.asarray([value], dtype=float) for value in row[1:6]]
+                        labels.extend(_valid_times(time, *values))
+                    except (TypeError, ValueError, OverflowError, IndexError, KeyError):
+                        continue
+                labels = np.asarray(labels, dtype=TIME_TYPE)
             labels = labels[(labels >= max(self.start, page_start)) & (labels <= min(self.end, page_end))]
             if not self.timeframe.is_calendar:
                 labels = labels[labels.astype(np.int64) % self.timeframe.value == 0]

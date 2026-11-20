@@ -190,7 +190,7 @@ class BinanceSource(OnlineSource):
             n_bars = len(online_bars_data)
             if n_bars == 0:
                 # This endpoint takes both bounds and its limit can hold every candle in this page's window.
-                if read is not None:
+                if read is not None and isinstance(online_bars_data, list):
                     read.empty_windows.append((query_time_start, query_time_end))
                 break
 

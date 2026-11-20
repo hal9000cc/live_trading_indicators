@@ -55,8 +55,18 @@ class _OHLCVRequest:
     def observe(self, timeframe, times):
         if self.start is None or self.end is None:
             return
-        if timeframe != self.timeframe and timeframe == _ONE_DAY and times.size:
-            self.aggregate_days.append(times)
+        if timeframe != self.timeframe:
+            if (timeframe != _ONE_DAY or self.timeframe is None
+                    or (not self.timeframe.is_calendar and self.timeframe <= _ONE_DAY)):
+                return
+            if times.size:
+                self.aggregate_days.append(times)
+            # Daily rows before the first requested aggregate opening belong
+            # to another candle, so cannot establish partial coverage here.
+            first = self.timeframe.begin_of_tf(self.start)
+            if first < self.start:
+                first = self.timeframe.next_bar_time(first)
+            times = times[times >= first]
         times = times[(times >= self.start) & (times <= self.end)]
         if times.size:
             self.partial = True

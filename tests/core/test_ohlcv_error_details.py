@@ -516,3 +516,84 @@ def test_legacy_cache_forward_close_does_not_prove_partial_coverage(pool, wire):
                   symbol=SYMBOL, date=last)
     assert wire.calls == []
     assert_details(raised.value, "unknown", "2022-07-01T22:00", "2022-07-01T23:00:59.999")
+
+
+def test_adjacent_month_days_do_not_override_proven_empty_requested_month(pool, monkeypatch, clock):
+    from urllib.parse import parse_qs, urlsplit
+
+    urls = []
+    days = [price_row(MIDNIGHT + np.timedelta64(day, "D"), 100 + day, 9) for day in range(14, 31)]
+
+    def klines(url, timeout=None):
+        urls.append(url)
+        params = parse_qs(urlsplit(url).query)
+        start, end = int(params["startTime"][0]), int(params["endTime"][0])
+        return Response([[epoch(row[0]), *row[1:]] for row in days if start <= epoch(row[0]) <= end])
+
+    monkeypatch.setattr("urllib.request.urlopen", klines)
+    flex = pool("binance")
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as raised:
+        flex.OHLCV("btcusdt", "1M", "2022-07-15", "2022-08-31")
+
+    last = utc("2022-08-31")
+    assert_legacy(raised.value, LTIExceptionQuotationDataNotFound,
+                  f"Quotation data not found! Symbol btcusdt, date {last}.", symbol="btcusdt", date=last)
+    assert len(urls) == 2
+    assert urls[0].endswith("limit=49") and urls[1].endswith("limit=32")
+    assert f"startTime={epoch('2022-08-01')}&" in urls[1]
+    assert_details(raised.value, "no_data", "2022-07-15", "2022-08-31T23:59:59.999")
+
+
+@pytest.mark.parametrize("payload,reason", [({}, "unknown"), ("", "unknown"), ([], "no_data")])
+def test_empty_binance_non_array_cannot_confirm_absence(pool, monkeypatch, clock, payload, reason):
+    urls = []
+
+    def klines(url, timeout=None):
+        urls.append(url)
+        return Response(payload)
+
+    monkeypatch.setattr("urllib.request.urlopen", klines)
+    flex = pool("binance")
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as raised:
+        flex.OHLCV("btcusdt", "1h", DAY, DAY)
+
+    assert_legacy(raised.value, LTIExceptionQuotationDataNotFound,
+                  f"Quotation data not found! Symbol btcusdt, date {MIDNIGHT}.", symbol="btcusdt", date=MIDNIGHT)
+    assert len(urls) == 1 and urls[0].endswith("limit=25")
+    assert_details(raised.value, reason, DAY, DAY_END)
+
+
+@pytest.mark.parametrize("layout,observed", [
+    ("mixed", ("2022-07-01T00:00", "2022-07-01T02:00")),
+    ("all-bad", (None, None)),
+    ("misaligned", ("2022-07-01T02:00", "2022-07-01T02:00")),
+])
+def test_timeout_after_mixed_page_retains_only_valid_rows(pool, wire, monkeypatch, layout, observed):
+    rows = [[epoch(row[0]), *row[1:]] for row in hours(0, 1, 2)]
+    rows[0][-1] = 0
+    rows[1][4] = "bad-close"
+    if layout == "all-bad":
+        for row in rows:
+            row[4] = "bad-close"
+    elif layout == "misaligned":
+        rows[0][0] += 1_800_000
+    calls = []
+    failure = TimeoutError("mixed page timeout")
+
+    def fetch(symbol, timeframe, since, limit, params=None):
+        calls.append((symbol, timeframe, since, limit, params))
+        if len(calls) == 1:
+            return rows
+        raise failure
+
+    fixed = pool("ccxt.binance", DAY, DAY, request_trys=1, exchange_params={"limit": 3})
+    monkeypatch.setattr(fixed.source_data.online_source.exchange, "fetch_ohlcv", fetch)
+    with pytest.raises(TimeoutError) as raised:
+        fixed.OHLCV(SYMBOL, "1h")
+
+    assert raised.value is failure
+    assert raised.value.args == ("mixed page timeout",)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    assert calls == [call("1h", DAY, 3), call("1h", "2022-07-01T03:00", 3)]
+    assert wire.calls == []
+    assert_details(raised.value, "read_failed", DAY, DAY_END, observed=observed)
