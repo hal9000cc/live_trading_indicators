@@ -32,6 +32,11 @@ def test_public_empty_live_endpoints(strict, clock, pools, local_source):
             pool.OHLCV(symbol, "1h")
         assert error.value.symbol == symbol
         assert error.value.date is None
+        assert type(error.value) is LTIExceptionQuotationDataNotFound
+        message = f"Quotation data not found! Symbol {symbol}, date None."
+        assert error.value.args == (message,)
+        assert str(error.value) == message
+        assert source.requests == []
     else:
         result = pool.OHLCV(symbol, "1h")
         assert set(result.data_keys()) == set(FIELDS)

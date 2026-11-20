@@ -87,3 +87,9 @@ def test_public_missing_endpoint(missing_indices):
 
     assert error.value.symbol == symbol
     assert error.value.date == expected_date
+
+    assert type(error.value) is LTIExceptionQuotationDataNotFound
+    expected_date_ms = np.datetime64(expected_date, 'ms')
+    expected_message = f'Quotation data not found! Symbol {symbol}, date {expected_date_ms}.'
+    assert error.value.args == (expected_message,)
+    assert str(error.value) == expected_message
