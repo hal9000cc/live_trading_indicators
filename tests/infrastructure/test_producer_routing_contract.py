@@ -157,6 +157,9 @@ def test_collection_is_inert_and_preserves_original_inventory(tmp_path, collecto
     present = {node.rsplit("[", 1)[-1].removesuffix("]") for node in archive}
     assert len(zigzag) == 90 and len(zigzag & present) == 32
     assert len(zigzag - present) == 58
+    mandatory = sorted(node for node in archive if node.rsplit("[", 1)[-1].removesuffix("]") in zigzag)
+    # Frozen from the independent accepted-baseline collection, before routing.
+    assert digest("\n".join(mandatory).encode()) == "ade9c9399fd661946f46cd66e292629cbe660b7df805637c5257a4c0acbcc615"
 
 
 @pytest.fixture(scope="module")
@@ -483,3 +486,63 @@ def test_valid_child_from_another_real_invocation_cannot_be_replayed(real_run, t
         write_json(Path(str(report) + ".producer.json"), side)
         rejection = check_cli(report, directory, "negative-real-foreign-context")
         assert rejection.returncode != 0, rejection.stdout + rejection.stderr
+
+
+CHILD_OUTCOME_DRIVER = r'''
+import json
+from pathlib import Path
+import subprocess
+import sys
+import pytest
+
+marker, outcome = Path(sys.argv[1]), sys.argv[2]
+plugins = {
+    'failure': ("def pytest_runtest_call(item):\n    if item.nodeid == TARGET:\n"
+                "        pytest.fail('F3_REAL_CHILD_FAILURE')\n"),
+    'error': ("def pytest_runtest_setup(item):\n    if item.nodeid == TARGET:\n"
+              "        raise RuntimeError('F3_REAL_CHILD_ERROR')\n"),
+    'skip': ("def pytest_runtest_setup(item):\n    if item.nodeid == TARGET:\n"
+             "        pytest.skip('F3_REAL_CHILD_SKIP')\n"),
+    'xfail': ("def pytest_runtest_setup(item):\n    if item.nodeid == TARGET:\n"
+              "        pytest.xfail('F3_REAL_CHILD_XFAIL')\n"),
+}
+def trace(frame, event, arg):
+    if event == 'call' and frame.f_code.co_name == 'run' and frame.f_code.co_filename == subprocess.__file__:
+        args = frame.f_locals.get('popenargs', ())
+        command = args[0] if args else []
+        if isinstance(command, list) and '--child' in command and not marker.exists():
+            spec_path = Path(command[-1])
+            if spec_path.name == 'runtime-execution-spec.json':
+                spec = json.loads(spec_path.read_text())
+                bootstrap = Path(spec['pythonpath'][0])
+                source = 'import pytest\nTARGET = ' + repr(sys.argv[3]) + '\n' + plugins[outcome]
+                (bootstrap / 'f3_negative_child.py').write_text(source)
+                spec['pytest_argv'] += ['-p', 'f3_negative_child']
+                spec_path.write_text(json.dumps(spec))
+                marker.write_text(str(spec_path))
+    return trace
+sys.settrace(trace)
+raise SystemExit(pytest.main(sys.argv[4:]))
+'''
+
+
+@pytest.mark.parametrize("outcome", ["failure", "error", "skip", "xfail"])
+def test_actual_nonpassing_mandatory_child_cannot_leave_root_green(tmp_path, outcome):
+    marker = tmp_path / "negative-child-spec.txt"
+    report = tmp_path / "negative-root.xml"
+    result = invoke([sys.executable, "-B", "-c", CHILD_OUTCOME_DRIVER, str(marker), outcome, RUNTIME_NODES[0],
+                     producer_nodes()[0], "-q", "-p", "no:cacheprovider", "--junitxml=" + str(report)],
+                    tmp_path, label="actual-child-" + outcome, timeout=240)
+    assert marker.is_file(), "negative control did not reach actual mandatory R8 execution"
+    assert result.returncode != 0, result.stdout + result.stderr
+    directory = Path(marker.read_text()).parent
+    failures = json.loads((directory / "failure.json").read_text())
+    assert failures["parent_unchanged"]
+    raw = ET.parse(directory / "runtime.xml")
+    case = next(c for c in raw.getroot().iter("testcase") if c.get("name") == RUNTIME_NODES[0].split("::")[1])
+    tag = "skipped" if outcome in {"skip", "xfail"} else outcome
+    assert case.find(tag) is not None, "child did not produce the requested real nonpassing JUnit outcome"
+    assert not (directory / "report.json").exists(), "nonpassing runtime was sealed as success"
+    identity = json.loads((directory / "invocation.json").read_text())
+    assert "finished_at" not in identity
+    assert all(not Path(context["root"]).exists() for context in identity["contexts"].values())
