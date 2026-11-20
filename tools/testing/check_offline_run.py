@@ -199,16 +199,30 @@ def validate_report(xml, inventory):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, metavar="REPORT.xml")
+    parser.add_argument("--profile", choices=("full", "producer-smoke"), default="full",
+                        help="producer-smoke checks H140/R8 only and is not a full offline gate")
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[2]
     try:
         xml = args.report.read_bytes()
         inventory = collect_inventory(root)
+        if args.profile == "producer-smoke":
+            inventory = [row for row in inventory if row["file"].startswith("tests/testdata/")]
         counts = validate_report(xml, inventory)
+        # Import only for CLI provenance validation; the structural API stays inert.
+        sys.path.insert(0, str(root))
+        sys.path.insert(0, str(root / "tests"))
+        from infrastructure.producer_routing import RoutingError, validate_routing
+        try:
+            routing = validate_routing(args.report, inventory, profile=args.profile)
+        except RoutingError as exc:
+            raise OfflineReportError(str(exc)) from exc
     except (OSError, OfflineReportError, SyntaxError, json.JSONDecodeError) as exc:
         print(f"Offline report rejected: {exc}", file=sys.stderr)
         return 1
-    print("Complete ordinary offline report: " + json.dumps(counts, sort_keys=True))
+    label = "Complete ordinary offline report" if args.profile == "full" else "Small producer-only report (not full gate)"
+    print(label + ": " + json.dumps(counts, sort_keys=True))
+    print("Executed source contexts: " + json.dumps(routing, sort_keys=True))
     return 0
 
 

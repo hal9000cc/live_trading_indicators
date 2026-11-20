@@ -192,5 +192,8 @@ pytest/session и проверил удаление временных окру�
 58 видимых расхождений исключены из блокеров TASK-003 по решению пользователя;
 TASK-024 остаётся отложенной и не запускается как расследование. Формулы, production,
 expected, корпус, маски и допуски не менялись. Проверки TASK-012 происхождения имеют
-отдельные исторические producer/runtime gates; полный `tests/testdata` на чужом runtime
-не добавляется к этому численному прогону и processing pin не меняется.
+отдельные исторические producer/runtime gates. В root pytest F3 маршрутизирует
+140 исходных `tests/testdata` ID через pinned producer и выполняет восемь
+source/runtime checks на фактическом HEAD. Это provenance, а не дополнительные
+численные сравнения индикаторов; processing pin не меняется. Правила linked
+отчёта описаны в [final-validation.md](final-validation.md#f3-producer-в-исходном-контексте-и-runtime-текущего-head).

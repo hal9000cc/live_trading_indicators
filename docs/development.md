@@ -40,6 +40,12 @@ Tox находит `py311, py312, py313, py314, py315` стандартным di
 среде. Checker задан в `commands_post`: он выполняется и после красного pytest;
 ошибка pytest сохраняется, успешный checker её не отменяет. Его XML находится в `envtmpdir` соответствующей среды.
 
+F3 связывает root JUnit с соседним `REPORT.xml.producer.json` и внешним каталогом
+сырых H140/R8 artifacts. Сохраняйте их вместе; один XML не доказывает выполнение.
+H140 маршрутизируются по исходным ID через pinned source context, R8 проверяют
+фактический HEAD; одна collection не запускает эти payload. Малый профиль и
+правила readback/cleanup — в [final-validation.md](testing/final-validation.md#f3-producer-в-исходном-контексте-и-runtime-текущего-head).
+
 Default исключает только явно маркированный `benchmark`. Настоящие network
 тесты без `--run-network` пропускаются до fixture setup; checker распознаёт
 это по фактической collection и точной причине. `slow`/`live` не исключаются

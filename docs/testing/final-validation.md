@@ -107,32 +107,52 @@ partition остаются обязательными; они не разреш�
 scope TASK-008. При воспроизведении сохранить точную команду и ошибку; не
 исправлять production-код и не скрывать падение теста.
 
-## F3: отдельный блокер producer context/pin
+## F3: producer в исходном контексте и runtime текущего HEAD
 
-Первый полный root-run TASK-008 выявил несовместимость producer-проверок с
-принятой базой: `tools/testdata/prepare.py` и `tests/testdata/test_processing.py`
-требуют `src` processing pin `87560a164a3e1e9fbd1afdab4728e000cab70878`,
-в то время как актуальный `HEAD:src` отличается. Это не разрешает обновить pin,
-пересоздать oracle, скрыть producer-тесты или заявить полный green.
-Минимальное воспроизведение в подготовленном изолированном окружении:
+Утверждённый F3 сохраняет все 140 исходных producer ID в root collection,
+включая collection checker с очищенным `addopts`. Корневой `conftest.py`
+подключает `tests/infrastructure/producer_routing.py`; индивидуальные items
+исполняются через неизменённый `tests/source_contexts/context.py::run_contexts`.
+Один запуск на pytest session выполняет H140 на producer snapshot
+`435d6d8b70fa8a880b53b290b30969fbe3a0e1a3` с processing src
+`87560a164a3e1e9fbd1afdab4728e000cab70878` и R8 на фактическом HEAD.
+Каждый root producer ID получает только свой фактический H outcome;
+проверка R8 обязательна для успеха каждого item. Это не доказательство работы
+исторического producer на текущем `src`. Прежние TASK-012 проверки обоих
+порядков сохраняются отдельно, их child outcomes не прибавляются к root ID.
+
+`--collect-only` не вызывает runner и не создаёт sidecar/child artifacts.
+Первое исполняемое producer item создаёт внешний каталог
+`lti-root-producer-*` с root invocation и сырыми source-context артефактами.
+При JUnit создаётся соседний `REPORT.xml.producer.json`; root JUnit содержит
+nonce, HEAD и путь sidecar. Сохранять XML, sidecar и весь внешний каталог
+вместе: перенос одного XML или переписывание путей нарушает binding.
+Checker сверяет SHA, interpreter, импорты, root/child exit, сырые XML/log/audit,
+точную индивидуальную биекцию и удаление временных source fixtures и root
+TestEnvironment. Он отвергает XML без реального linked выполнения, включая
+структурно полный синтетический PASS. Чистая `validate_report(xml, inventory)`
+остаётся структурным API для синтетических unit controls; CLI требует provenance.
+
+Перед широким прогоном выполнить реальный малый маршрут:
 
 ```sh
-python -m pytest tests/testdata/test_processing.py::test_accepted_processing_tree_is_allowed_despite_integration_head -q
+python -m pytest tests/testdata -q -p no:cacheprovider --junitxml=/external/smoke.xml
+python tools/testing/check_offline_run.py /external/smoke.xml --profile producer-smoke
 ```
 
-Текущий `src` tree — `062f3511856fb3a0deb09770cab5160bb8259890`,
-pin ожидает `91fabe65a103072ed2f26bf4b2e312a3a4c92ba2`.
-Известный результат 18 обязательных producer-cases — 11 FAIL + 7 ERROR.
-Все эти случаи остаются видны в полном pytest каждой поддерживаемой версии;
-checker обязан отклонить такой отчёт. F3 не разрешено исправлять в version-update.
-Исторические F1 (HTTPError на 3.9) и F2 (SQLite fault/recovery на 3.10)
-исключены из этого изменения вместе со старыми версиями; содержательные
-проверки остаются неизменными и исполняются на всех пяти версиях.
+Каталог `/external` заменить своим внешним evidence. Это полный H140/R8
+с малым внешним набором root items, без остальных групп; сообщение checker
+явно обозначает **не полный gate**. Убедиться в инертности collection и
+отказах на повреждения отчётов перед широким запуском. Этот профиль не
+заменяет отдельный SQLite producer → exit → reader, описанный выше.
+После завершения pytest выполнить checker и отдельный readback в новых
+процессах; не создавать коммиты и не менять checkout во время run_contexts:
+его parent inventory намеренно отвергает конкурирующие изменения.
 
-Источник, pins и producer-тесты вне scope implementation TASK-008; требуется
-отдельное решение root. Все остальные результаты и версии сохраняются отдельно.
-Во время проверки source-contexts нельзя создавать коммиты или менять Git:
-их контроль неизменности parent намеренно отвергает такую конкуренцию.
+F1 (HTTPError на 3.9) и F2 (SQLite recovery на 3.10) относятся к исключённым
+версиям. Содержательные проверки не меняются и обязательны в CPython 3.11–3.15.
+Полный gate и пятиверсионную матрицу запускать на итоговой композиции после
+малого профиля и независимого ревью, сохраняя exact final SHA.
 
 ## Evidence и предел результата
 
