@@ -17,7 +17,11 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/network --collect-only -
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/network -q -rs
 ```
 
-Используется подготовленное Python-окружение проекта. Для независимой проверки
+Используется подготовленное окружение CPython 3.11–3.15 (см.
+[development.md](../development.md): Linux prerequisites, test extra и проверка PATH).
+HTTPError retry-проверки и SQLite fault/recovery остаются содержательными
+и обязательными на каждой из пяти версий; обновление матрицы их не изменяет.
+Для независимой проверки
 до интеграции gate его корень можно временно добавить в `PYTHONPATH`; тесты
 импортируют `tools.testing.check_network_report` обычным способом. Чужой файл
 инструмента не копируется. После интеграции внешний путь не требуется.

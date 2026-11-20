@@ -40,8 +40,11 @@ namespace недоступен, явно зафиксировать это и и
 ## Полный прогон и полнота отчёта
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q --junitxml=.pytest_cache/offline-report.xml
-python tools/testing/check_offline_run.py .pytest_cache/offline-report.xml
+pytest_status=0
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q --junitxml=.pytest_cache/offline-report.xml || pytest_status=$?
+report_status=0
+python tools/testing/check_offline_run.py .pytest_cache/offline-report.xml || report_status=$?
+test "$pytest_status" -eq 0 && test "$report_status" -eq 0
 python -m tox
 ```
 
@@ -51,10 +54,10 @@ python -m tox
 полный список пакетов, JUnit, фактические imports из данного `src`, ошибки,
 ограничения и cleanup. Повторить целевые сценарии в независимом порядке,
 сохраняя тот же набор ID, без `--run-network` и без deferred numeric profile.
-Матрица tox обязательна для всех шести Python; unavailable/incompatible —
+Матрица tox обязательна для всех пяти CPython 3.11–3.15; unavailable/incompatible —
 `NOTRUN`/ошибка с причиной, никогда не успешный skip.
 
-Checker импортируется безопасно (только stdlib), совместим с Python 3.9,
+Checker импортируется безопасно (только stdlib), поддерживает CPython 3.11–3.15,
 CLI принимает один `REPORT.xml`: 0 — полное обычное успешное покрытие,
 1 — отказ, 2 — ошибка аргументов. Он делает свежую **collection без исполнения**
 в отдельном процессе того же Python, из своего checkout, без CLI-фильтров
@@ -104,7 +107,7 @@ partition остаются обязательными; они не разреш�
 scope TASK-008. При воспроизведении сохранить точную команду и ошибку; не
 исправлять production-код и не скрывать падение теста.
 
-## Блокер исходной композиции
+## F3: отдельный блокер producer context/pin
 
 Первый полный root-run TASK-008 выявил несовместимость producer-проверок с
 принятой базой: `tools/testdata/prepare.py` и `tests/testdata/test_processing.py`
@@ -116,6 +119,15 @@ scope TASK-008. При воспроизведении сохранить точ�
 ```sh
 python -m pytest tests/testdata/test_processing.py::test_accepted_processing_tree_is_allowed_despite_integration_head -q
 ```
+
+Текущий `src` tree — `062f3511856fb3a0deb09770cab5160bb8259890`,
+pin ожидает `91fabe65a103072ed2f26bf4b2e312a3a4c92ba2`.
+Известный результат 18 обязательных producer-cases — 11 FAIL + 7 ERROR.
+Все эти случаи остаются видны в полном pytest каждой поддерживаемой версии;
+checker обязан отклонить такой отчёт. F3 не разрешено исправлять в version-update.
+Исторические F1 (HTTPError на 3.9) и F2 (SQLite fault/recovery на 3.10)
+исключены из этого изменения вместе со старыми версиями; содержательные
+проверки остаются неизменными и исполняются на всех пяти версиях.
 
 Источник, pins и producer-тесты вне scope implementation TASK-008; требуется
 отдельное решение root. Все остальные результаты и версии сохраняются отдельно.
@@ -131,3 +143,19 @@ python -m pytest tests/testdata/test_processing.py::test_accepted_processing_tre
 collection, синтетические negative controls, offline execution и отдельный
 реальный exchange gate. После композиции root/reviewer повторяют обязательные
 проверки exact SHA и фиксируют невыполненные стадии явно.
+
+## Обновление матрицы 20 ноября 2026
+
+Текущий контракт утверждает только CPython 3.11–3.15 и `Requires-Python: >=3.11`
+без верхней границы. Результаты прежних попыток 3.9–3.14 — исторические,
+не свидетельство выполнения новой матрицы. Tox выполняет pytest в `commands`,
+а проверку XML в `commands_post` даже после failure/error pytest; оба результата
+сохраняются, ошибка pytest не превращается в успех. Пропущенный interpreter — FAIL.
+Метаданные реально собранного wheel сверяются с пятью tox environments;
+команды сборки, Linux prerequisites и проверка PATH — в
+[development.md](../development.md).
+
+Evidence обновления (ресурс VM):
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-008-version-update-implementation-20261120/`.
+Ранний `API.md` описывает wheel, launcher и replay; `REPORT.md` содержит exact
+commits, версии, exits, неизменность corpus/source/tests и отдельный F3.
