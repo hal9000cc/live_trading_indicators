@@ -22,6 +22,7 @@ import pytest
 BASELINE_SHA256 = "5ccf2027fac6fe00ec54617b076b97bf0fe25fd99e8db6ee5f8b06349a4ee036"
 SOURCE_FILES = {"lti": "src/live_trading_indicators/__init__.py",
                 "config": "src/live_trading_indicators/config.py", "prepare": "tools/testdata/prepare.py"}
+ROUTING_FILES = ("conftest.py", "tests/infrastructure/producer_routing.py", "tools/testing/check_offline_run.py")
 MODULES = {"lti": "live_trading_indicators", "config": "live_trading_indicators.config",
            "prepare": "tools.testdata.prepare"}
 RUNTIME_NODES = ["tests/source_contexts/current_cases.py::" + name for name in (
@@ -145,6 +146,9 @@ class RoutingSession:
                              "xml_path": (str(Path(self.config.option.xmlpath).absolute())
                                           if self.config.option.xmlpath else None)}
             self.identity["imports"] = root_imports(root)
+            self.identity["routing_files"] = {name: digest((root / name).read_bytes()) for name in ROUTING_FILES}
+            require(all(self.identity["routing_files"][name] == digest(git(root, "show", head + ":" + name))
+                        for name in ROUTING_FILES), "routing code differs from candidate HEAD")
             write(self.directory / "root-invocation.json", self.identity)
             api = importlib.import_module("tests.source_contexts.context")
             self.report = api.run_contexts(root, head, report_dir=self.directory)
@@ -201,6 +205,9 @@ def check_context(root, report, root_identity, directory):
     require(identity["reverse"] is False, "unexpected root context order")
     start, finish = (dt.datetime.fromisoformat(identity[key]) for key in ("started_at", "finished_at"))
     require(dt.datetime.fromisoformat(root_identity["started_at"]) <= start <= finish, "stale context time")
+    expected_code = {"tests/source_contexts/" + name for name in (
+        "context.py", "run_contexts.py", "producer_nodes.json", "current_cases.py", "conftest.py", "__init__.py")}
+    require(set(identity["code"]["files"]) == expected_code, "incomplete context code identity")
     for name, value in identity["code"]["files"].items():
         require(value == digest(git(root, "show", root_identity["head"] + ":" + name)), "context code hash mismatch")
     for label, head in (("producer", "435d6d8b70fa8a880b53b290b30969fbe3a0e1a3"),
@@ -247,6 +254,10 @@ def _validate_routing(report_path, inventory, profile):
             "root environment cleanup incomplete")
     head = git(root, "rev-parse", "HEAD").decode().strip()
     require(identity["head"] == head, "stale root SHA")
+    require(identity["routing_files"] == {name: digest(git(root, "show", head + ":" + name))
+                                          for name in ROUTING_FILES}, "root routing code identity mismatch")
+    require(all(digest((root / name).read_bytes()) == identity["routing_files"][name] for name in ROUTING_FILES),
+            "dirty routing implementation")
     require(identity["executable"] == sys.executable and identity["python_version"] == sys.version,
             "foreign root interpreter")
     require(type(identity["pid"]) is int and identity["pid"] > 0, "invalid root process")
