@@ -328,3 +328,114 @@ TASK-006; их полнота, включая calendar update, проверяе�
 | `tests/test_vwma.py::test_vwma@11` | indicators | preserved | pytest.mark.parametrize('time_begin, time_end, period', [('2022-07-01', '2022-07-10', 2), ('2022-07-01', '2022-07-10', 14), pytest.param((dt.datetime.utcnow() - dt.timedelta(days=1)).date(), None, 15, marks=pytest.mark.live)]); fixtures: config_default, test_source, test_symbol, time_begin, time_end, period |
 | `tests/test_williams_r.py::test_WilliamsR@13` | indicators | preserved | pytest.mark.parametrize('time_begin, time_end, period', [('2022-07-01', '2022-07-10', 2), ('2022-07-01', '2022-07-10', 1), ('2022-07-01', '2022-07-10', 5), ('2022-07-01', '2022-07-31', 22), ('2022-07-01', '2022-07-22', 22)]); fixtures: config_default, test_source, test_symbol, time_begin, time_end, period |
 | `tests/test_williams_r.py::test_WilliamsR1@30` | indicators | preserved | pytest.mark.parametrize('time_begin, time_end, period', [('2022-07-01', '2022-07-22', 22), pytest.param((dt.datetime.utcnow() - dt.timedelta(days=1)).date(), None, 22, marks=pytest.mark.live)]); fixtures: config_default, test_source, test_symbol, time_begin, time_end, period |
+
+## TASK-003: библиотечная реализация после возобновления 19 ноября
+
+База `a7aab18dcd34443f9a0fc2040785ca7c9c4f1119`. Эта секция уточняет назначения индикаторных строк исторической инвентаризации выше. Статус replaced означает наличие исполняемой замены, а не успешную приёмку. Все 362 архивные пары / 174 входа / 25 семейств проверяются через `tests/indicators/test_archive.py::test_archive_case[case_id]`. Точные bindings и параметры каждой пары — `purpose`, `parameters`, `comparison` в `tests/data/reference/current-processing/manifest.json`; эталоны не пересчитываются.
+
+| Исходный узел на базе | Исполняемая замена / сохранённая проверка | Передача TASK-005 |
+| --- | --- | --- |
+| `tests/test_ADL.py::test_adl1@11` | test_archive.py::test_archive_case; 22 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ADL.py::test_adl2@30` | test_archive.py::test_archive_case; 2 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ADL.py::test_adl_plot@49` | test_plots.py::test_indicator_plot; те же параметры/depth/end_points, Agg/PNG вместо GUI | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ADX.py::test_adx@11` | test_archive.py::test_archive_case; 22 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_Aroon.py::test_aroon@12` | test_archive.py::test_archive_case; 33 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ATR.py::test_atr@11` | test_archive.py::test_archive_case; 2 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_Awesome.py::test_awesome@13` | test_archive.py::test_archive_case; 4 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_BollingerBands.py::test_bollinger_bands@15` | test_archive.py::test_archive_case; 5 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_BollingerBands.py::test_bollinger_bands_plot@36` | test_plots.py::test_indicator_plot; те же параметры/depth/end_points, Agg/PNG вместо GUI | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_CCI.py::test_cci@11` | test_archive.py::test_archive_case; 2 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_Chandelier.py::test_chandelier@11` | test_archive.py::test_archive_case; 4 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_EMA0.py::test_ema0@13` | test_manual.py::test_original_long_ma[ema0-*]; независимые ручные окна/рекуррентные ожидания, прежний прогрев/точность | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_Ichimoku.py::test_ichimoku@15` | test_archive.py::test_archive_case; 3 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_Ichimoku.py::test_ichimoku_plot@36` | test_plots.py::test_indicator_plot; те же параметры/depth/end_points, Agg/PNG вместо GUI | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_Keltner.py::test_keltner@12` | test_archive.py::test_archive_case; 3 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_MA.py::test_mma@14` | test_manual.py::test_original_long_ma[mma0-*]; независимые ручные окна/рекуррентные ожидания, прежний прогрев/точность | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_MA.py::test_ema@42` | test_archive.py::test_archive_case; 5 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_MACD.py::test_macd@13` | test_archive.py::test_archive_case; 4 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_MFI.py::test_mfi@12` | test_archive.py::test_archive_case; 3 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_OBV.py::test_obv@10` | test_archive.py::test_archive_case; 1 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_parabolic_SAR.py::test_parabolic_SAR@15` | test_archive.py::test_archive_case; 6 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ROC.py::test_roc@11` | test_archive.py::test_archive_case; 2 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_RSI.py::test_rsi@13` | test_archive.py::test_archive_case; 5 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_RSI.py::test_rsi1@34` | test_archive.py::test_archive_case; 5 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_SMA.py::test_sma@16` | test_manual.py::test_sma; независимые ручные окна/рекуррентные ожидания, прежний прогрев/точность | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_SMA.py::test_sma1@43` | test_manual.py::test_sma; независимые ручные окна/рекуррентные ожидания, прежний прогрев/точность | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_SMA.py::test_sma_value_error@68` | test_manual.py::test_sma_value_error; независимые ручные окна/рекуррентные ожидания, прежний прогрев/точность | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_SMA.py::test_sma_after_ohlcv_live_with_incomplete_bar@77` | transferred TASK-005 (не исполнен003) | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_stochastic.py::test_stohastic@24` | test_archive.py::test_archive_case; 105 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_stochastic.py::test_stockhastic_plot@43` | test_plots.py::test_indicator_plot; те же параметры/depth/end_points, Agg/PNG вместо GUI | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_supertrend.py::test_supertrend@13` | test_archive.py::test_archive_case; 2 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_TEMA.py::test_tema@13` | test_archive.py::test_archive_case; 4 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_TRIX.py::test_trix@13` | test_archive.py::test_archive_case; 4 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_VolumeOsc.py::test_vosc@13` | test_manual.py::test_volume_osc; независимые ручные окна/рекуррентные ожидания, прежний прогрев/точность | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_vwap.py::test_vwap1@11` | test_archive.py::test_archive_case; 11 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_vwap.py::test_vwap2@28` | test_archive.py::test_archive_case; 11 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_vwma.py::test_vwma@11` | test_archive.py::test_archive_case; 2 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_williams_r.py::test_WilliamsR@13` | test_archive.py::test_archive_case; 5 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_williams_r.py::test_WilliamsR1@30` | test_archive.py::test_archive_case; 1 архивных bindings | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ZigZag.py::test_zig_zag@18` | 88 архивных bindings: test_archive.py::test_archive_case — 32 обязательных; deferred_zigzag.py::test_archive_case — 56 фиксированных TASK-024 | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ZigZag.py::test_zig_zag1@40` | deferred_zigzag.py::test_archive_case; 2 фиксированных архивных bindings TASK-024 | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ZigZag.py::test_zig_zag_paint@67` | test_plots.py::test_indicator_plot; те же параметры/depth/end_points, Agg/PNG вместо GUI | range/online даты в pool/indicator; utcnow/None → фиксированные часы, те же параметры |
+| `tests/test_ZigZag.py::test_add_last_point_after_high_uses_max_and_depth_offset@78` | tests/test_ZigZag.py::test_add_last_point_after_high_uses_max_and_depth_offset; исходный автономный regression сохранён без изменений | нет |
+| `tests/test_ZigZag.py::test_add_last_point_after_low_uses_depth_offset_for_min@97` | tests/test_ZigZag.py::test_add_last_point_after_low_uses_depth_offset_for_min; исходный автономный regression сохранён без изменений | нет |
+
+Полный код исходных decorators/fixtures/assertions с точными case IDs сохранён во внешнем evidence `TASK-003-library-resume-implementation-20261119/legacy-accounting.json`; передача всех range/live узлов — `HANDOFF-005.md` в том же каталоге. Это не launcher inventory. Исходные online диапазоны не объявлены проверенными наличием архивной пары.
+
+Особые передачи: ADL `test_adl2` — pool 2022-07-01…31 / запрос 10…15, 1m, ma_period2/14; VWAP `test_vwap2` — тот же pool и запрос, 1h, все a_symbol, sma_period2/14 (не использовался в вызове). SMA live incomplete — btcusdt,1h,period10, >=10 OHLCV, равные время/длина SMA и конечный последний результат. Исторические архивные пары для этих sliced запросов не доказывают эквивалентность месячной истории. Все `utcnow` варианты переданы с исходными параметрами, в том числе отличающимися от архивных (MACD 8/14/2, Awesome14/20 и другие); новые эталоны не создаются.
+
+Сравнение: ATR TR[1:], ATR/ATRP[300:], ADX DI[200:] atol1e-5, ADX полностью atol1e-8; Chandelier/Supertrend[500:], Keltner bands/width[400:], centre полностью. Остальные frozen policies без изменения, rtol=0. Полные входы без обрезки, пустые срезы запрещены. Дополнительный ручной ATR/ADX trend фиксирует первые конечные индексы.
+
+BB z_score NaN→0 с обеих сторон, CCI expected NaN→0; SAR abs(signal) vs expected reversal NaN→0 — только на копиях для точного сохранения исходного assertion; raw nullable archive неизменен. Stochastic oscillator сравнивается только при smooth=1 (actual!=null); K/D обязательны. ZigZag исходно пропускал assert: новое точное full-axis сравнение point_type→pivot_types усиливает проверку; расхождения остаются failures. retrace_high/low/interpolated zig_zag не имеют сопоставленного выхода LTI и сохраняются без выдуманного соответствия.
+
+Независимый тестировщик владеет `test_reference_contract.py` и `test_reference_mutation.py`; их наличие/результаты приёмки фиксируются отдельно. Ни skip, ни xfail для обязательных падений не вводятся. Проверки TASK-012 происхождения сохраняют отдельное назначение; numeric pytest их не заменяет.
+# Исторический перенос TASK-003/005 на runtime 20 ноября 2026
+
+База того переноса — `8440c97459280e6a3aef24ee8608419372125025`.
+Исторический материал TASK-003 — exact `1c717ca7f124f492d5c4b5791cd59e03c3e5162d`;
+TASK-005 — `423440efec5c1f76edfc134cf280feae079bc675`, с prerequisite TASK-003.
+Таблицы соответствия и параметры ниже сохраняют утверждённые assertions;
+старые результаты не считаются результатами нового runtime. Accepted изменения
+develop сохраняются. Тот replay — tests-only, не формальный gate на старой
+operational base. Raw evidence и актуальные результаты передаются root отдельно:
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-003-005-additional-iteration-20261120/`.
+
+
+## TASK-003: точное разделение 721 ID (20 ноября)
+
+Уточнение пользователя передаёт ровно 58 ID в
+[отложенную TASK-024](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/tasks/zigzag-archive.md).
+Основание — каноническое поле `TASK-024.caseIds`, отдельно сверенное с архитектурным
+`docs/tasks/zigzag-archive-cases.txt`; это фиксированное членство, не выбор по результату.
+В Git список хранится как `DEFERRED_CASE_IDS` в `tests/indicators/archive_partition.py`,
+без чтения внешнего контракта во время pytest. Все 32 остальных архивных ZigZag,
+обе исходные регрессии `tests/test_ZigZag.py`, manual/plot/loader/mutation/smoke-проверки
+остаются обязательными. Scope live/range передачи TASK-005 не меняется.
+
+| Набор исходной матрицы | Количество ID | Команда | Результат реализации |
+| --- | ---: | --- | --- |
+| Обязательная TASK-003 | 663 (включая 304 архивных пары, из них 32 ZigZag) | `python -m pytest tests/indicators tests/test_ZigZag.py -q --junitxml=.pytest_cache/task-003.xml` | 663 passed, exit 0 |
+| Явная передача TASK-024 | 58 архивных ZigZag | `python -m pytest tests/indicators/deferred_zigzag.py -q --junitxml=.pytest_cache/task-003-deferred.xml` | 58 failed, exit 1, raw diagnostics сохранены |
+| Новые controls разделения | Отдельно от 721 | Независимый tester владеет `test_deferred_partition.py` | Не входят в этот implementation-прогон |
+
+Окружение, малый профиль и точные правила — в [методике](indicator-tests.md#запуск).
+Тело строгого runner перенесено в `run_archive_case(reference, case_id)` без изменения.
+Файлы наборов вызывают один runner с теми же полной историей, публичным API, временем,
+NaN-масками, категориями, expected и допусками. Deferred исключён из default pytest
+только именем файла; skip/xfail и общий фильтр по ZigZag не используются.
+
+Исходная коллекция подготовленного HEAD `37353ef3153a631f23e1b5f451eeb9688396e8ac`
+содержит 721 уникальный ID и точно совпала с историческим raw `indicators.xml`.
+После нормализации только deferred-имени файла к `tests/indicators/test_archive.py`
+получены непересекающиеся 663 и 58 ID; объединение равно исходным 721 без потерь.
+Helper проверяет уникальность/форму ID, наличие списка передачи, размеры и семейства;
+load_case сохраняет полную проверку frozen schema и корпуса для каждого случая.
+Новые controls не могут незаметно увеличить число исходных сценариев.
+
+Raw JUnit, pytest log, exit codes, fixed-ID SHA-256, биекция original/current nodes,
+import identity, малый прогон с мутацией и cleanup сохранены вне Git:
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-003-partition-implementation-20261120/`.
+Operational base TASK-003 — `46179ea8b9cb43b08c936c43d93ac2d6318a1313`.
+Это результат реализации, без заявления формальной приёмки. TASK-024 остаётся отложенной;
+исследование причин, production-исправления, новые expected и изменения processing pin
+не входят в разделение. TASK-012 продолжает собственные проверки происхождения.
