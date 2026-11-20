@@ -3,15 +3,24 @@ Ichimoku indicator."""
 from numba import njit
 import numpy as np
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 from ..constants import PRICE_TYPE
 
-OUTPUT_SERIES = (
-    {'name': 'tenkan', 'type': 'price', 'range': None},
-    {'name': 'kijun', 'type': 'price', 'range': None},
-    {'name': 'senkou_a', 'type': 'price', 'range': None},
-    {'name': 'senkou_b', 'type': 'price', 'range': None},
-    {'name': 'chikou', 'type': 'price', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'tenkan': PRICE_OUTPUT,
+    'kijun': PRICE_OUTPUT,
+    'senkou_a': PRICE_OUTPUT,
+    'senkou_b': PRICE_OUTPUT,
+    'chikou': PRICE_OUTPUT,
+}, (
+    {'kind': 'line', 'field': 'tenkan', 'group': 'ichimoku'},
+    {'kind': 'line', 'field': 'kijun', 'group': 'ichimoku'},
+    {'kind': 'line', 'field': 'chikou', 'group': 'ichimoku'},
+    {'kind': 'line', 'field': 'senkou_a', 'group': 'ichimoku', 'stroke': 'dashed'},
+    {'kind': 'line', 'field': 'senkou_b', 'group': 'ichimoku', 'stroke': 'dashed'},
+    {'kind': 'cloud', 'a': 'senkou_a', 'b': 'senkou_b', 'group': 'ichimoku'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -67,7 +76,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow,
         'senkou_a': senkou_a,
         'senkou_b': senkou_b,
         'chikou': chikou,
-        'charts': ('tenkan, kijun, chikou, senkou_a:dashed, senkou_b:dashed, senkou_a:cloud:senkou_b', ),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

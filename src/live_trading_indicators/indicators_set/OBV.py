@@ -3,13 +3,17 @@ On Balance Volume."""
 import numpy as np
 from ..constants import PRICE_TYPE
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
 no_cached = True
 
-OUTPUT_SERIES = (
-    {'name': 'OBV', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'OBV': Output(unit='volume', scale='obv'),
+}, (
+    {'kind': 'line', 'field': 'OBV'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end):
@@ -29,6 +33,5 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end):
         'timeframe': timeframe,
         'time': ohlcv.time,
         'OBV': obv,
-        'charts': (None, 'OBV')
-    })
+    }, drawing=DRAWING)
 

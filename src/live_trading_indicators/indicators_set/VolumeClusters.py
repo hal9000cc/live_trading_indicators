@@ -2,20 +2,20 @@
 OHLCVM and volume clusters is determined by the lower timeframe."""
 import numpy as np
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, OHLCV_OUTPUTS, Output, PRICE_OUTPUT
 from ..timeframe import Timeframe
 from ..exceptions import *
 from ..volume_clusters import fixed_volume_hist, calendar_volume_hist
 
-OUTPUT_SERIES = (
-    {'name': 'open', 'type': 'price', 'range': None},
-    {'name': 'high', 'type': 'price', 'range': None},
-    {'name': 'low', 'type': 'price', 'range': None},
-    {'name': 'close', 'type': 'price', 'range': None},
-    {'name': 'volume', 'type': 'none', 'range': None},
-    {'name': 'mv_price', 'type': 'price', 'range': None},
-    {'name': 'clusters_price', 'type': 'price', 'range': None},
-    {'name': 'clusters_volume', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    **OHLCV_OUTPUTS,
+    'mv_price': PRICE_OUTPUT,
+    'clusters_price': PRICE_OUTPUT,
+    'clusters_volume': Output(unit='volume', scale='volume'),
+}, (
+    {'kind': 'volume_clusters', 'edges': 'clusters_price', 'weights': 'clusters_volume', 'peak': 'mv_price'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low='1m', bars_on_bins=5):
@@ -61,7 +61,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low
         'mv_price': mv_price,
         'clusters_price': hist_prices,
         'clusters_volume': hist_volumes
-    })
+    }, drawing=DRAWING)
 
 
 def get_calendar_indicator_out(indicators, symbol, timeframe, timeframe_low, timeframe_low_enum, bars_on_bins):
@@ -91,4 +91,4 @@ def get_calendar_indicator_out(indicators, symbol, timeframe, timeframe_low, tim
         'mv_price': mv_price,
         'clusters_price': hist_prices,
         'clusters_volume': hist_volumes
-    })
+    }, drawing=DRAWING)

@@ -2,10 +2,12 @@
 Volume oscillator."""
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 
-OUTPUT_SERIES = (
-    {'name': 'osc', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'osc': Output(unit='percent', scale='volume_osc'),
+})
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short=5, period_long=10, ma_type='ema'):
@@ -28,5 +30,5 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short=
         'time': ohlcv.time,
         'osc': osc,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

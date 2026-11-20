@@ -3,13 +3,19 @@ Average true range."""
 import numpy as np
 from ..constants import PRICE_TYPE
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'tr', 'type': 'none', 'range': None},
-    {'name': 'atr', 'type': 'none', 'range': None},
-    {'name': 'atrp', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'tr': Output(unit='price', scale='atr', legacy_type='none'),
+    'atr': Output(unit='price', scale='atr', legacy_type='none'),
+    'atrp': Output(unit='percent', scale='atrp'),
+}, (
+    {'kind': 'line', 'field': 'tr'},
+    {'kind': 'line', 'field': 'atr'},
+    {'kind': 'line', 'field': 'atrp'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, smooth=14, ma_type='mma'):
@@ -35,6 +41,5 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, smooth=14, ma
         'tr': tr,
         'atr': atr,
         'atrp': atrp,
-        'charts': (None, 'tr, atr', 'atrp'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)

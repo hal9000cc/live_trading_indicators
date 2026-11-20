@@ -1,11 +1,15 @@
 """TEMA(period=, value='close')
 Triple exponential moving average."""
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'tema', 'type': 'price', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'tema': PRICE_OUTPUT,
+}, (
+    {'kind': 'line', 'field': 'tema'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value='close'):
@@ -29,6 +33,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value
         'time': ohlcv.time,
         'tema': tema,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

@@ -2,10 +2,17 @@
 Money flow index."""
 import numpy as np
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 
-OUTPUT_SERIES = (
-    {'name': 'mfi', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-)
+DRAWING = DrawingDeclaration({
+    'mfi': Output(unit='index', scale='mfi', bounds=(0, 100)),
+}, (
+    {'kind': 'line', 'field': 'mfi'},
+    {'kind': 'level', 'scale': 'mfi', 'value': 20},
+    {'kind': 'level', 'scale': 'mfi', 'value': 80},
+    {'kind': 'axis_limits', 'scale': 'mfi', 'min': 0, 'max': 100},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14):
@@ -42,6 +49,5 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14):
         'timeframe': timeframe,
         'time': ohlcv.time,
         'mfi': mfi,
-        'charts': (None, 'mfi, level20:level=20, level80:level=80, ymax:ymax=100, ymin:ymin=0'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)

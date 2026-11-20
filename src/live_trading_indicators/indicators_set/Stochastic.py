@@ -4,12 +4,21 @@ import numpy as np
 from numba import njit
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 
-OUTPUT_SERIES = (
-    {'name': 'oscillator', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-    {'name': 'value_k', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-    {'name': 'value_d', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-)
+DRAWING = DrawingDeclaration({
+    'oscillator': Output(unit='index', scale='stochastic', bounds=(0, 100)),
+    'value_k': Output(unit='index', scale='stochastic', bounds=(0, 100)),
+    'value_d': Output(unit='index', scale='stochastic', bounds=(0, 100)),
+}, (
+    {'kind': 'line', 'field': 'value_d', 'stroke': 'dashed'},
+    {'kind': 'line', 'field': 'value_k'},
+    {'kind': 'line', 'field': 'oscillator'},
+    {'kind': 'level', 'scale': 'stochastic', 'value': 20},
+    {'kind': 'level', 'scale': 'stochastic', 'value': 80},
+    {'kind': 'axis_limits', 'scale': 'stochastic', 'min': 0, 'max': 100},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -47,7 +56,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=5, per
         'value_d': value_d,
         'value_k': value_k,
         'oscillator': oscillator,
-        'charts': (None, 'value_d:dashed, value_k, oscillator, level20:level=20, level80:level=80, ymin:ymin=0, ymax:ymax=100'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

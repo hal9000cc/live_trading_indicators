@@ -1,13 +1,19 @@
 """MACD(period_short=, period_long=, period_signal=, ma_type='ema', ma_type_signal='sma', value='close')
 Moving Average Convergence/Divergence."""
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'macd', 'type': 'none', 'range': None},
-    {'name': 'signal', 'type': 'none', 'range': None},
-    {'name': 'hist', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'macd': Output(scale='macd'),
+    'signal': Output(scale='macd'),
+    'hist': Output(scale='macd'),
+}, (
+    {'kind': 'line', 'field': 'macd'},
+    {'kind': 'line', 'field': 'signal'},
+    {'kind': 'bars', 'field': 'hist'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short, period_long, period_signal,
@@ -40,8 +46,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short,
         'macd': macd,
         'signal': signal,
         'hist': macd_hist,
-        'charts': (None, 'macd, signal, hist:hist'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

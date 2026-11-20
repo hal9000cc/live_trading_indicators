@@ -5,6 +5,7 @@ import weakref
 import logging
 from .exceptions import *
 from .constants import *
+from .drawing_metadata import OHLCV_DRAWING, UNDECLARED_DRAWING
 
 extra_modules = dict()
 
@@ -21,6 +22,8 @@ def extra_module(module_name):
 
 
 class TimeframeData:
+
+    _drawing = UNDECLARED_DRAWING
 
     def __init__(self, data_dict):
 
@@ -84,6 +87,10 @@ class TimeframeData:
     def __getattr__(self, item):
         return self.data[item]
 
+    def drawing_metadata(self) -> dict:
+        """Describe the numeric outputs already present on this result."""
+        return self._drawing.project(self.data)
+
     @property
     def allowed_nan(self):
         return self.data.get('allowed_nan', False)
@@ -111,7 +118,7 @@ class TimeframeData:
 
         new_data['is_live'] = other.is_live
 
-        return self.__class__(new_data)
+        return self._with_data(new_data)
 
     def str_period(self):
         if not len(self):
@@ -145,7 +152,12 @@ class TimeframeData:
             else:
                 new_data[key] = value
 
-        return self.__class__(new_data)
+        return self._with_data(new_data)
+
+    def _with_data(self, data):
+        result = self.__class__(data)
+        result._drawing = self._drawing
+        return result
 
     def index_from_time(self, time):
         if time is None: return None
@@ -196,7 +208,7 @@ class TimeframeData:
             elif key in slice_copied_keys:
                 new_data[key] = value
 
-        new_indicator_data = self.__class__(new_data)
+        new_indicator_data = self._with_data(new_data)
         if self.read_only:
             new_indicator_data.read_only = True
 
@@ -251,6 +263,8 @@ class TimeframeData:
 
 
 class OHLCV_data(TimeframeData):
+
+    _drawing = OHLCV_DRAWING
 
     def __init__(self, data_dict):
         super().__init__(data_dict)
@@ -539,7 +553,10 @@ class OHLCV_day(OHLCV_data):
 
 class IndicatorData(TimeframeData):
 
-    def __init__(self, data_dict):
+    def __init__(self, data_dict, *, drawing=None):
+        if drawing is not None:
+            self._drawing = drawing
+
         data_dict_keys = set(data_dict.keys())
         assert not {'timeframe', 'name', 'indicators'} - data_dict_keys
 
@@ -557,7 +574,7 @@ class IndicatorData(TimeframeData):
 
     @staticmethod
     def get_copied_keys():
-        return {'symbol', 'timeframe', 'name', 'allowed_nan', 'source', 'indicators', 'charts', 'parameters', 'output_series'}
+        return {'symbol', 'timeframe', 'name', 'allowed_nan', 'source', 'indicators', 'parameters', 'output_series'}
 
     def __str__(self):
 

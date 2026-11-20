@@ -1,11 +1,15 @@
 """EMA(period=, value='close')
 Exponential moving average."""
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'ema', 'type': 'as_source', 'range': 'as_source'},
-)
+DRAWING = DrawingDeclaration({
+    'ema': Output(source_parameter='value'),
+}, (
+    {'kind': 'line', 'field': 'ema', 'panel': 'price'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value='close'):
@@ -25,6 +29,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value
         'time': ohlcv.time,
         'ema': out,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

@@ -1,14 +1,21 @@
 """Keltner(period=10, multiplier=1, period_atr=10, ma_type='ema', ma_type_atr='mma')
 Keltner channel."""
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'mid_line', 'type': 'price', 'range': None},
-    {'name': 'up_line', 'type': 'price', 'range': None},
-    {'name': 'down_line', 'type': 'price', 'range': None},
-    {'name': 'width', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'mid_line': PRICE_OUTPUT,
+    'up_line': PRICE_OUTPUT,
+    'down_line': PRICE_OUTPUT,
+    'width': Output(scale='width'),
+}, (
+    {'kind': 'line', 'field': 'mid_line'},
+    {'kind': 'line', 'field': 'up_line'},
+    {'kind': 'line', 'field': 'down_line'},
+    {'kind': 'line', 'field': 'width'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow,
@@ -37,7 +44,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow,
         'up_line': up_line,
         'down_line': down_line,
         'width': (up_line - down_line) / mid_line,
-        'charts': ('mid_line, up_line, down_line', 'width'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

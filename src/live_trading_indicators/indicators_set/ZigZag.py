@@ -10,15 +10,19 @@ Parameters:
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
 from ..exceptions import *
 from ..constants import PRICE_TYPE
 
 no_cached = True
 
-OUTPUT_SERIES = (
-    {'name': 'pivots', 'type': 'price', 'range': None},
-    {'name': 'pivot_types', 'type': 'none', 'range': {'min': -1, 'max': 1}},
-)
+DRAWING = DrawingDeclaration({
+    'pivots': PRICE_OUTPUT,
+    'pivot_types': Output(bounds=(-1, 1)),
+}, (
+    {'kind': 'line', 'field': 'pivots', 'connect_gaps': True},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -201,8 +205,7 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, delta
         'time': ohlcv.time,
         'pivots': pivots,
         'pivot_types': pivot_types,
-        'charts': ('pivots:pivots',),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

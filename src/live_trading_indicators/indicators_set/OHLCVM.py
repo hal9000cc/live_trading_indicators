@@ -3,19 +3,20 @@ Quotes and the price of the maximum volume: open, high, low, close, volume, mv_p
 The price of the maximum volume is determined by the lower timeframe (default 1m)."""
 import numpy as np
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, OHLCV_OUTPUTS, OHLCV_LAYERS, PRICE_OUTPUT
 from ..timeframe import Timeframe
 from ..exceptions import *
 from ..constants import VOLUME_TYPE
 from ..volume_clusters import volume_hist, calendar_volume_hist
 
-OUTPUT_SERIES = (
-    {'name': 'open', 'type': 'price', 'range': None},
-    {'name': 'high', 'type': 'price', 'range': None},
-    {'name': 'low', 'type': 'price', 'range': None},
-    {'name': 'close', 'type': 'price', 'range': None},
-    {'name': 'volume', 'type': 'none', 'range': None},
-    {'name': 'mv_price', 'type': 'price', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    **OHLCV_OUTPUTS,
+    'mv_price': PRICE_OUTPUT,
+}, (
+    *OHLCV_LAYERS,
+    {'kind': 'bar_level', 'field': 'mv_price'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low='1m', bars_on_bins=5):
@@ -74,8 +75,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low
         'close': ohlcv.close,
         'volume': ohlcv.volume,
         'mv_price': mv_price.flatten(),
-        'charts': (({'open': 'open', 'high': 'high', 'low': 'low', 'close': 'close', 'volume': 'volume'}, 'mv_price:bar_level'),)
-    })
+    }, drawing=DRAWING)
 
 
 def get_calendar_indicator_out(indicators, symbol, timeframe, timeframe_low, timeframe_low_enum, bars_on_bins):
@@ -104,5 +104,4 @@ def get_calendar_indicator_out(indicators, symbol, timeframe, timeframe_low, tim
         'close': ohlcv.close[ix_ohlcv],
         'volume': ohlcv.volume[ix_ohlcv],
         'mv_price': mv_price.flatten(),
-        'charts': (({'open': 'open', 'high': 'high', 'low': 'low', 'close': 'close', 'volume': 'volume'}, 'mv_price:bar_level'),)
-    })
+    }, drawing=DRAWING)

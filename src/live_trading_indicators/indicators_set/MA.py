@@ -6,11 +6,15 @@ Parameters:
     ma_type - moving average type (can be 'sma', 'ema', 'mma', 'ema0', 'mma0')"""
 
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'move_average', 'type': 'as_source', 'range': 'as_source'},
-)
+DRAWING = DrawingDeclaration({
+    'move_average': Output(source_parameter='value'),
+}, (
+    {'kind': 'line', 'field': 'move_average', 'panel': 'price'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value='close', ma_type='sma'):
@@ -32,6 +36,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value
         'time': ohlcv.time,
         'move_average': out,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

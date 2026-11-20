@@ -2,12 +2,16 @@
 Volume-weighted average price."""
 import numpy as np
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 
 no_cached = True
 
-OUTPUT_SERIES = (
-    {'name': 'vwap', 'type': 'price', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'vwap': PRICE_OUTPUT,
+}, (
+    {'kind': 'line', 'field': 'vwap'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end):
@@ -28,4 +32,4 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end):
         'time': ohlcv.time,
         'vwap': vwap,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)

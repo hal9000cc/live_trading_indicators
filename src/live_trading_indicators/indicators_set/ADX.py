@@ -8,17 +8,23 @@ ma_type: Moving average type.
 from types import SimpleNamespace
 
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import *
 
 # Validate each public request before the shared cache can match equal values
 # of different types. The numerical calculation still uses that cache below.
 no_cached = True
 
-OUTPUT_SERIES = (
-    {'name': 'adx', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-    {'name': 'p_di', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-    {'name': 'm_di', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-)
+DRAWING = DrawingDeclaration({
+    'adx': Output(unit='index', scale='adx', bounds=(0, 100)),
+    'p_di': Output(unit='index', scale='adx', bounds=(0, 100)),
+    'm_di': Output(unit='index', scale='adx', bounds=(0, 100)),
+}, (
+    {'kind': 'line', 'field': 'adx'},
+    {'kind': 'line', 'field': 'p_di'},
+    {'kind': 'line', 'field': 'm_di'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, period=14, smooth=None, ma_type='mma'):
@@ -81,9 +87,8 @@ def _calculate(indicators, symbol, timeframe, out_for_grow, period=14, smooth=No
         'adx': adx,
         'p_di': p_di,
         'm_di': m_di,
-        'charts': (None, 'adx, p_di, m_di'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 
 _cached_calculation = SimpleNamespace(get_indicator_out=_calculate)

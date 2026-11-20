@@ -3,12 +3,17 @@ Rate of Change."""
 import numpy as np
 from ..constants import PRICE_TYPE
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'roc', 'type': 'none', 'range': None},
-    {'name': 'smooth_roc', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'roc': Output(unit='percent', scale='roc'),
+    'smooth_roc': Output(unit='percent', scale='roc'),
+}, (
+    {'kind': 'line', 'field': 'roc'},
+    {'kind': 'line', 'field': 'smooth_roc'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14, ma_period=14, ma_type='sma', value='close'):
@@ -31,7 +36,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14, ma
         'time': ohlcv.time,
         'roc': np.hstack((begin, roc)),
         'smooth_roc': np.hstack((begin, smooth_roc)),
-        'charts': (None, 'roc, smooth_roc'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

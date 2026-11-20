@@ -3,12 +3,18 @@ Aroon oscillator."""
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 
-OUTPUT_SERIES = (
-    {'name': 'up', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-    {'name': 'down', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-    {'name': 'oscillator', 'type': 'none', 'range': {'min': -100, 'max': 100}},
-)
+DRAWING = DrawingDeclaration({
+    'up': Output(unit='index', scale='aroon', bounds=(0, 100)),
+    'down': Output(unit='index', scale='aroon', bounds=(0, 100)),
+    'oscillator': Output(unit='index', scale='aroon_oscillator', bounds=(-100, 100)),
+}, (
+    {'kind': 'line', 'field': 'up'},
+    {'kind': 'line', 'field': 'down'},
+    {'kind': 'line', 'field': 'oscillator'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -49,8 +55,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14):
         'up': up,
         'down': down,
         'oscillator': oscillator,
-        'charts': (None, 'up, down', 'oscillator'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

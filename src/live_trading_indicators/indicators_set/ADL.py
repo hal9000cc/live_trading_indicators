@@ -5,14 +5,19 @@ Parameters:
     ma_type - moving average type for adl_smooth value (can be 'sma', 'ema', 'mma', 'ema0', 'mma0')"""
 
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import *
 
 no_cached = True
 
-OUTPUT_SERIES = (
-    {'name': 'adl', 'type': 'none', 'range': None},
-    {'name': 'adl_smooth', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'adl': Output(unit='volume', scale='adl'),
+    'adl_smooth': Output(unit='volume', scale='adl'),
+}, (
+    {'kind': 'line', 'field': 'adl', 'group': 'adl'},
+    {'kind': 'line', 'field': 'adl_smooth', 'group': 'adl', 'smooth_of': 'adl'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, ma_period=None, ma_type='sma'):
@@ -35,11 +40,10 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, ma_pe
         'timeframe': timeframe,
         'time': ohlcv.time,
         'adl': adl,
-        'charts': (None, 'adl'),
         'allowed_nan': True
     }
 
     if ma_period is not None:
         result_data.update({'adl_smooth': ma_calculate(adl, ma_period, MA_Type.cast(ma_type))})
 
-    return IndicatorData(result_data)
+    return IndicatorData(result_data, drawing=DRAWING)

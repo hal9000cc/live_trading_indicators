@@ -2,12 +2,19 @@
 Relative strength index."""
 import numpy as np
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..constants import PRICE_TYPE
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'rsi', 'type': 'none', 'range': {'min': 0, 'max': 100}},
-)
+DRAWING = DrawingDeclaration({
+    'rsi': Output(unit='index', scale='rsi', bounds=(0, 100)),
+}, (
+    {'kind': 'line', 'field': 'rsi'},
+    {'kind': 'level', 'scale': 'rsi', 'value': 30},
+    {'kind': 'level', 'scale': 'rsi', 'value': 70},
+    {'kind': 'axis_limits', 'scale': 'rsi', 'min': 0, 'max': 100},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def rsi_calculate(source_values, period, ma_type):
@@ -47,7 +54,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, ma_ty
         'timeframe': timeframe,
         'time': ohlcv.time,
         'rsi': out,
-        'charts': (None, 'rsi, level30:level=30, level70:level=70, ymin:ymin=0, ymax:ymax=100'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

@@ -3,14 +3,21 @@ Bollinger bands."""
 import numpy as np
 import numba as nb
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'mid_line', 'type': 'price', 'range': None},
-    {'name': 'up_line', 'type': 'price', 'range': None},
-    {'name': 'down_line', 'type': 'price', 'range': None},
-    {'name': 'z_score', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'mid_line': PRICE_OUTPUT,
+    'up_line': PRICE_OUTPUT,
+    'down_line': PRICE_OUTPUT,
+    'z_score': Output(unit='index', scale='z_score'),
+}, (
+    {'kind': 'line', 'field': 'mid_line'},
+    {'kind': 'line', 'field': 'up_line'},
+    {'kind': 'line', 'field': 'down_line'},
+    {'kind': 'line', 'field': 'z_score'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @nb.njit(cache=True)
@@ -58,7 +65,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=20, de
         'up_line': up_line,
         'down_line': down_line,
         'z_score': z_score,
-        'charts': ('mid_line, up_line, down_line', 'z_score'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

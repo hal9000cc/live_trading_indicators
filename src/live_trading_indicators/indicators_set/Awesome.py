@@ -1,11 +1,15 @@
 """Awesome(period_fast=5, period_slow=34, ma_type_fast='smw', ma_type_slow='sma', normalized=False)
 Awesome oscillator."""
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'awesome', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'awesome': Output(scale='awesome'),
+}, (
+    {'kind': 'bars', 'field': 'awesome', 'color_by': 'increment'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow,
@@ -31,7 +35,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow,
         'timeframe': timeframe,
         'time': ohlcv.time,
         'awesome': awesome,
-        'charts': (None, 'awesome:histdiff'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

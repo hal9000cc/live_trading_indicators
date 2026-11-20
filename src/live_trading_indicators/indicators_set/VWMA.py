@@ -3,11 +3,15 @@ Volume Weighted Moving Average."""
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 from ..exceptions import *
 
-OUTPUT_SERIES = (
-    {'name': 'vwma', 'type': 'price', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'vwma': PRICE_OUTPUT,
+}, (
+    {'kind': 'line', 'field': 'vwma'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -51,6 +55,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value
         'time': ohlcv.time,
         'vwma': vwma,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

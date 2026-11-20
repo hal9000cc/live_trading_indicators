@@ -3,11 +3,16 @@ Supertrend indicator."""
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 
-OUTPUT_SERIES = (
-    {'name': 'supertrend', 'type': 'price', 'range': None},
-    {'name': 'sumpertrend_mid', 'type': 'price', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'supertrend': PRICE_OUTPUT,
+    'sumpertrend_mid': PRICE_OUTPUT,
+}, (
+    {'kind': 'line', 'field': 'supertrend', 'group': 'supertrend'},
+    {'kind': 'line', 'field': 'sumpertrend_mid', 'group': 'supertrend'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -71,5 +76,5 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=10, mu
         'supertrend': supertrend,
         'sumpertrend_mid': supertrend_mid,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

@@ -2,10 +2,10 @@ import numpy as np
 from packaging import version
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-from matplotlib.markers import MarkerStyle
 from matplotlib import ticker
-from .constants import TIME_TYPE_UNIT, TIME_TYPE
-from .exceptions import *
+from .constants import TIME_TYPE_UNIT
+from .drawing_metadata import LAYER_ROLES, OHLCV_LAYERS
+from .exceptions import LTIException
 from .indicator_data import OHLCV_data
 
 MATPLOTLIB_VERSION_REQUIRED = '3.5.1'
@@ -39,17 +39,16 @@ def volume_major_formatter(x, pos):
 
 def indicator_data_plot(indicator_data):
 
-    values_groups, ohlcv_data_matching = get_values_groups(indicator_data)
+    metadata = indicator_data.drawing_metadata()
+    candles, volume, panels = _plot_layout(metadata)
 
     plt.rcParams['axes.axisbelow'] = True
 
-    n_indicator_axis = len(values_groups) - 1
-    gridspec_kw = {'height_ratios': [3] + [1] + [1] * n_indicator_axis}
-    fig, axis = plt.subplots(2 + n_indicator_axis, 1, sharex=True, dpi=200, gridspec_kw=gridspec_kw)
+    gridspec_kw = {'height_ratios': [3] + [1] * (len(panels) - 1)}
+    fig, axis = plt.subplots(len(panels), 1, sharex=True, dpi=200, gridspec_kw=gridspec_kw)
     fig.set_size_inches(8, 4.8)
 
-    ax_price = axis[0]
-    ax_volume = axis[1]
+    ax_price, ax_volume = axis[:2]
     plt.subplots_adjust(hspace=0)
 
     cdf = mpl.dates.ConciseDateFormatter(ax_price.xaxis.get_major_locator())
@@ -60,66 +59,23 @@ def indicator_data_plot(indicator_data):
     symbol = indicator_data.symbol
     source = indicator_data.source
 
-    if ohlcv_data_matching is None:
+    background = indicator_data
+    if candles is None or volume is None:
+        if not isinstance(indicator_data, OHLCV_data):
+            background = indicator_data.source_ohlcv()
 
-        if isinstance(indicator_data, OHLCV_data):
-            ohlcv_data = indicator_data
-        else:
-            ohlcv_data = indicator_data.source_ohlcv()
+    candle_data = indicator_data.data if candles is not None else background.data
+    candles = candles or OHLCV_LAYERS[0]
+    opening, high, low, closing = (candle_data[candles[role]] for role in LAYER_ROLES['candles'])
+    plot_ohlcv(ax_price, timeframe, time, opening, high, low, closing)
 
-        open = ohlcv_data.open
-        high = ohlcv_data.high
-        low = ohlcv_data.low
-        close = ohlcv_data.close
-        volume = ohlcv_data.volume
+    volume_data = indicator_data.data if volume is not None else background.data
+    volume = volume or OHLCV_LAYERS[1]
+    plot_volumes(ax_volume, timeframe, time, opening, closing, volume_data[volume['field']])
 
-    else:
-
-        open = indicator_data.data[ohlcv_data_matching['open']]
-        high = indicator_data.data[ohlcv_data_matching['high']]
-        low = indicator_data.data[ohlcv_data_matching['low']]
-        close = indicator_data.data[ohlcv_data_matching['close']]
-        volume = indicator_data.data[ohlcv_data_matching['volume']]
-
-    plot_ohlcv(ax_price, timeframe, time, open, high, low, close)
-    plot_volumes(ax_volume, timeframe, time, open, close, volume)
-
-    for i_axis, values in enumerate(values_groups):
-
-        if i_axis == 0:
-            ax = axis[i_axis]
-        else:
-            ax = axis[i_axis + 1]
-
-        for value_descript in values:
-
-            value_parts = value_descript.split('=')
-            value_name_descript = value_parts[0]
-
-            value_parts_name = value_name_descript.split(':')
-            value_name = value_parts_name[0]
-            chart_type = value_parts_name[1] if len(value_parts_name) > 1 else None
-
-            if len(value_parts) > 1:
-
-                value = float(value_parts[1])
-                if chart_type == 'ymin':
-                    ax.set_ylim(bottom=value)
-                    continue
-                elif chart_type == 'ymax':
-                    ax.set_ylim(top=value)
-                    continue
-
-                values = np.ones(len(time), dtype=float) * value
-
-            else:
-                if chart_type == 'cloud':
-                    assert len(value_parts_name) == 3
-                    values = indicator_data.data[value_name], indicator_data.data[value_parts_name[2]]
-                else:
-                    values = indicator_data.data[value_name]
-
-            plot_indicator(ax, timeframe, time, value_name, values, chart_type)
+    for ax, layers in zip(axis, panels.values()):
+        for layer in layers:
+            _plot_layer(ax, timeframe, time, indicator_data.data, layer)
 
     need_legend = False
     for i_ax, ax in enumerate(axis):
@@ -159,85 +115,91 @@ def indicator_data_plot(indicator_data):
     return fig
 
 
-def get_values_groups(indicator_data):
+def _plot_layout(metadata):
+    series = metadata['series']
+    layers = metadata['layers']
+    candles = next((layer for layer in layers if layer['kind'] == 'candles'), None)
+    if candles is None and any(layer['kind'] == 'volume_clusters' for layer in layers):
+        # The v1 cluster layer describes the matrix; the accompanying OHLCV uses standard fields.
+        ohlcv = OHLCV_LAYERS[0]
+        if all(series.get(ohlcv[role], {}).get('scale') == 'price' for role in LAYER_ROLES['candles']):
+            candles = ohlcv
 
-    if isinstance(indicator_data, OHLCV_data):
-        charts = (None,)
-    else:
-        charts = indicator_data.data.get('charts')
-        assert isinstance(charts, (tuple, type(None)))
+    volume = None
+    if candles is not None:
+        volume = next((layer for layer in layers
+                       if layer['kind'] == 'bars' and series[layer['field']]['scale'] == 'volume'), None)
+        if candles is OHLCV_LAYERS[0] and series.get('volume', {}).get('scale') == 'volume':
+            volume = volume or OHLCV_LAYERS[1]
 
-    if charts is None:
+    panels = {'price': [], 'volume': []}
+    if not layers:
+        panels['price'].extend({'kind': 'line', 'field': field} for field, props in series.items()
+                               if props['rank'] == 1)
 
-        no_paint = {'time'}
+    for layer in layers:
+        if layer is candles or layer is volume:
+            continue
 
-        price_chart = set()
-        for key, value in indicator_data.data.items():
-            if type(value) == np.ndarray and key not in no_paint:
-                price_chart.add(key)
+        kind = layer['kind']
+        if kind not in LAYER_ROLES:
+            continue
 
-        return [price_chart], None
+        role = next(iter(LAYER_ROLES[kind]), None)
+        if kind == 'volume_clusters':
+            role = 'peak'
+        scale = series[layer[role]]['scale'] if role is not None else layer['scale']
+        panel = layer.get('panel') or scale or layer.get('group') or 'price'
+        panels.setdefault(panel, []).append(layer)
 
-    ohlcv_data_dict = None
-    values_groups = []
-    for values_list in charts:
-        if values_list is None:
-            values_set = set()
-        elif isinstance(values_list, str):
-            values_set = {value_name.strip() for value_name in values_list.split(',')}
-        elif isinstance(values_list, tuple):
-            values_set = set()
-            for value in values_list:
-                if isinstance(value, dict):
-                    ohlcv_data_dict = value
-                else:
-                    values_set.add(value)
-
-        values_groups.append(values_set)
-
-    return values_groups, ohlcv_data_dict
+    return candles, volume, panels
 
 
-def plot_indicator(axis, timeframe, time, name, values, chart_type=None):
-    if chart_type is None:
-        axis.plot(time, values, label=name)
+def _plot_layer(axis, timeframe, time, data, layer):
+    kind = layer['kind']
+    if kind == 'line':
+        field = layer['field']
+        values = data[field]
+        if layer.get('connect_gaps'):
+            present = np.isfinite(values)
+            time, values = time[present], values[present]
+        axis.plot(time, values, label=field, linestyle=layer.get('stroke'))
 
-    elif chart_type == 'bar_level':
-        bar_marker_width = np.timedelta64(int(timeframe.approx_value * 1.0), TIME_TYPE_UNIT)
-        axis.bar(time, 0, bottom=values, width=bar_marker_width, linewidth=1, edgecolor=COLOR_MV, label=name)
+    elif kind == 'bars':
+        field = layer['field']
+        values = data[field]
+        if layer.get('color_by') == 'increment':
+            bar_width = np.timedelta64(int(timeframe.approx_value * 0.6), TIME_TYPE_UNIT)
+            diff = np.hstack([0.0, np.diff(values)]) if len(values) else values
+            for mask, color in ((diff == 0, 'gray'), (diff > 0, COLOR_HIST_UP), (diff < 0, COLOR_HIST_DOWN)):
+                axis.bar(time[mask], values[mask], width=bar_width, color=color)
+        else:
+            bar_width = np.timedelta64(timeframe.approx_value // 3, TIME_TYPE_UNIT)
+            axis.bar(time, values, width=bar_width, label=field)
 
-    elif chart_type == 'hist':
-        bar_width = np.timedelta64(timeframe.approx_value // 3, TIME_TYPE_UNIT)
-        axis.bar(time, values, width=bar_width, label=name)
+    elif kind == 'bar_level':
+        field = layer['field']
+        width = np.timedelta64(timeframe.approx_value, TIME_TYPE_UNIT)
+        axis.bar(time, 0, bottom=data[field], width=width, linewidth=1, edgecolor=COLOR_MV, label=field)
 
-    elif chart_type == 'histdiff':
+    elif kind == 'level':
+        axis.plot(time, np.full(len(time), layer['value'], dtype=float), linestyle='dotted', color='black', linewidth=1)
 
-        bar_width = np.timedelta64(int(timeframe.approx_value * 0.6), TIME_TYPE_UNIT)
+    elif kind == 'axis_limits':
+        axis.set_ylim(bottom=layer.get('min'), top=layer.get('max'))
 
-        diff = np.hstack([0.0, np.diff(values)])
-        diff_0 = diff == 0
-        diff_p = diff > 0
-        diff_m = diff < 0
+    elif kind == 'cloud':
+        a, b = data[layer['a']], data[layer['b']]
+        present = np.isfinite(a) & np.isfinite(b)
+        axis.fill_between(time, a, b, alpha=0.3, where=present & (a > b), facecolor='gray')
+        axis.fill_between(time, a, b, alpha=0.3, where=present & (a <= b), facecolor='blue')
 
-        axis.bar(time[diff_0], values[diff_0], width=bar_width, color='gray')
-        axis.bar(time[diff_p], values[diff_p], width=bar_width, color=COLOR_HIST_UP)
-        axis.bar(time[diff_m], values[diff_m], width=bar_width, color=COLOR_HIST_DOWN)
+    elif kind == 'candles':
+        plot_ohlcv(axis, timeframe, time, *(data[layer[role]] for role in LAYER_ROLES['candles']))
 
-    elif chart_type == 'level':
-        axis.plot(time, values, linestyle='dotted', color='black', linewidth=1)
-
-    elif chart_type == 'pivots':
-        bx_points = ~np.isnan(values)
-        axis.plot(time[bx_points], values[bx_points], label=name)
-
-    elif chart_type == 'cloud':
-        value_line1 = values[0]
-        value_line2 = values[1]
-        bx_up = value_line1 > value_line2
-        axis.fill_between(time, value_line1, value_line2, alpha=0.3, where=bx_up, facecolor='gray')
-        axis.fill_between(time, value_line1, value_line2, alpha=0.3, where=~bx_up, facecolor='blue')
-    else:
-        axis.plot(time, values, label=name, linestyle=chart_type)
+    elif kind == 'volume_clusters':
+        peak = layer['peak']
+        axis.plot(time, data[peak], label=peak)
 
 
 def plot_ohlcv(axis, timeframe, time, open, high, low, close):

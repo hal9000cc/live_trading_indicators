@@ -3,11 +3,18 @@ Williams %R oscillator."""
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
 
-OUTPUT_SERIES = (
-    {'name': 'williams_r', 'type': 'none', 'range': {'min': -100, 'max': 0}},
-)
+DRAWING = DrawingDeclaration({
+    'williams_r': Output(unit='index', scale='williams_r', bounds=(-100, 0)),
+}, (
+    {'kind': 'line', 'field': 'williams_r'},
+    {'kind': 'level', 'scale': 'williams_r', 'value': -80},
+    {'kind': 'level', 'scale': 'williams_r', 'value': -20},
+    {'kind': 'axis_limits', 'scale': 'williams_r', 'min': -100, 'max': 0},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit
@@ -45,8 +52,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14):
         'timeframe': timeframe,
         'time': ohlcv.time,
         'williams_r': williams_r,
-        'charts': (None, 'williams_r, level20:level=-20, level80:level=-80, ymax:ymax=0, ymin:ymin=-100'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

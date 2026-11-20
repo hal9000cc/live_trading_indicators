@@ -2,11 +2,15 @@
 TRIX oscillator."""
 import numpy as np
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'trix', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'trix': Output(unit='percent', scale='trix'),
+}, (
+    {'kind': 'line', 'field': 'trix'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value='close'):
@@ -29,8 +33,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value
         'timeframe': timeframe,
         'time': ohlcv.time,
         'trix': np.hstack([np.nan, trix]),
-        'charts': (None, 'trix'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 
 

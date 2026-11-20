@@ -2,10 +2,14 @@
 Simple moving average."""
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 
-OUTPUT_SERIES = (
-    {'name': 'sma', 'type': 'as_source', 'range': 'as_source'},
-)
+DRAWING = DrawingDeclaration({
+    'sma': Output(source_parameter='value'),
+}, (
+    {'kind': 'line', 'field': 'sma', 'panel': 'price'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value='close'):
@@ -25,5 +29,5 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value
         'time': ohlcv.time,
         'sma': out,
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

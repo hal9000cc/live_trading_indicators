@@ -148,6 +148,69 @@ bb.show()
 ###### Result:
 ![live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h](https://raw.githubusercontent.com/hal9000cc/live_trading_indicators/stable/images/bb_show_example.png "live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h")
 You can find other examples of charts [here](https://github.com/hal9000cc/live_trading_indicators/blob/stable/examples_show.ipynb).
+
+### Reading drawing metadata
+
+`IndicatorData` and `OHLCV_data` expose `drawing_metadata()` on both full results and slices.
+The method returns a fresh JSON-compatible dictionary with `schema_version`, `series`, and `layers`.
+Read times from `out.time` and values from `out.data[field]`. Series describe the numeric arrays
+present in that result, including arrays whose values are all NaN. Use the named layer roles to
+resolve fields, and preserve the order of roles such as the two cloud boundaries.
+
+```python
+out = indicators.ADL(symbol, "1h", ma_period=14)
+spec = out.drawing_metadata()
+for layer in spec["layers"]:
+    if layer["kind"] == "line":
+        values = out.data[layer["field"]]
+        # Render values against out.time.
+```
+
+For a VolumeClusters layer, `edges` names an array of N+1 price edges per row, `weights`
+names the N volumes, and `peak` names the price of the most active bin. Equal edges are
+valid. Each row covers the nominal interval from `start = out.time[i]` to
+`out.timeframe.next_bar_time(start)`, including rows before a gap and the last row.
+
+Consumers that used the former `charts` key should read the public method. To support
+older releases, check `callable(getattr(type(out), "drawing_metadata", None))` before
+calling it, since the instance resolves unknown attributes as result fields. Check the
+schema version and use only the layers and hints your renderer understands. A missing
+layer or null hint leaves that rendering decision to the consumer. `output_series`
+continues to describe potential outputs for compatibility.
+
+#### Declaring outputs in a custom indicator
+
+Replace a custom indicator's `charts` entry with a module-level declaration and pass it
+when constructing the result. List each potential output once. Layers are included when
+the corresponding numeric fields are present.
+
+```python
+from live_trading_indicators.drawing_metadata import DrawingDeclaration, Output
+from live_trading_indicators.indicator_data import IndicatorData
+
+DRAWING = DrawingDeclaration({
+    "signal": Output(unit="index", scale="signal", bounds=(0, 100)),
+}, (
+    {"kind": "line", "field": "signal", "stroke": "dashed"},
+    {"kind": "level", "scale": "signal", "value": 50},
+    {"kind": "axis_limits", "scale": "signal", "min": 0, "max": 100},
+))
+OUTPUT_SERIES = DRAWING.output_series()
+
+def result(data):
+    return IndicatorData({**data, "output_series": OUTPUT_SERIES}, drawing=DRAWING)
+```
+
+The built-in plot places price-scale layers on the candle panel and orders auxiliary
+panels by the first layer on each scale. Use `group` to associate related layers,
+`panel` to specify a panel explicitly, `bars` for a histogram, and
+`color_by="increment"` on a bars layer for directional colors. For sparse pivots,
+set `connect_gaps=True` on a line. Use a `bar_level` layer for horizontal marks at
+per-bar values. To supply candles and volume from the result itself, declare a
+`candles` layer with `open`, `high`, `low`, and `close` roles and a `bars` layer
+whose field uses the volume scale. Unannotated one-dimensional numeric fields on a
+result with no layers use the default line plot.
+
 ### Getting real-time data (the last 3 minutes on the 1m timeframe without an incomplete bar)
 To get real-time data, you **don't have to specify an end date**.
 ```python

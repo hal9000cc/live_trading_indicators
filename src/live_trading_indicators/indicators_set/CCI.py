@@ -3,11 +3,17 @@ Commodity channel index."""
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
-OUTPUT_SERIES = (
-    {'name': 'cci', 'type': 'none', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'cci': Output(scale='cci'),
+}, (
+    {'kind': 'line', 'field': 'cci'},
+    {'kind': 'level', 'scale': 'cci', 'value': -100},
+    {'kind': 'level', 'scale': 'cci', 'value': 100},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -44,7 +50,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period):
         'timeframe': timeframe,
         'time': ohlcv.time,
         'cci': cci,
-        'charts': (None, 'cci, levelm100:level=-100, level100:level=100'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

@@ -4,13 +4,18 @@ Parabolic SAR."""
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
 from ..exceptions import *
 from ..constants import PRICE_TYPE
 
-OUTPUT_SERIES = (
-    {'name': 'sar', 'type': 'price', 'range': None},
-    {'name': 'signal', 'type': 'none', 'range': {'min': -1, 'max': 1}},
-)
+DRAWING = DrawingDeclaration({
+    'sar': PRICE_OUTPUT,
+    'signal': Output(scale='sar_signal', bounds=(-1, 1)),
+}, (
+    {'kind': 'line', 'field': 'sar'},
+    {'kind': 'line', 'field': 'signal'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -93,7 +98,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, start=0.02, m
         'time': ohlcv.time,
         'sar': parabolic_sar,
         'signal': signals,
-        'charts': ('sar', 'signal'),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
 

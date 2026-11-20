@@ -7,11 +7,16 @@ Parameters:
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 
-OUTPUT_SERIES = (
-    {'name': 'exit_short', 'type': 'price', 'range': None},
-    {'name': 'exit_long', 'type': 'price', 'range': None},
-)
+DRAWING = DrawingDeclaration({
+    'exit_short': PRICE_OUTPUT,
+    'exit_long': PRICE_OUTPUT,
+}, (
+    {'kind': 'line', 'field': 'exit_short'},
+    {'kind': 'line', 'field': 'exit_long'},
+))
+OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
@@ -58,6 +63,5 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=22, mu
         'time': ohlcv.time,
         'exit_short': exit_short,
         'exit_long': exit_long,
-        'charts': ('exit_short, exit_long',),
         'allowed_nan': True
-    })
+    }, drawing=DRAWING)
