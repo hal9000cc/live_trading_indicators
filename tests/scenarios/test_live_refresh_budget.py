@@ -579,3 +579,294 @@ def test_cold_second_portion_timeout_preserves_acquired_seconds(
     sent = sum(call.response_rows for call in calls)
     assert (sent == 3 if incomplete else 2 <= sent <= 3)
     assert not closed
+
+
+@pytest.fixture
+def default_hourly_batch():
+    from live_trading_indicators.datasources import BARS_FOR_INTERMEDIATE_SAVE
+
+    assert BARS_FOR_INTERMEDIATE_SAVE == 10_000
+
+
+def hourly_retry_rows(start, count):
+    return [(start + i * HOUR, 100 + i, 105 + i, 98 + i, 102 + i,
+             0 if i == 22 else 10 + i) for i in range(count)]
+
+
+def assert_hourly_payloads(calls, offered):
+    for call in calls:
+        assert (call.symbol, call.timeframe) == (SYMBOL, "1h")
+        assert call.response_rows == sum(call.start <= row[0] <= call.end for row in offered)
+
+
+def reject_readonly_write(pool, read, monkeypatch, database, fail_date, persisted_dates, now):
+    """Fail inside a real SQLite INSERT after observing the earlier committed keys."""
+    from contextlib import closing
+    import sqlite3
+
+    cache = pool.source_data.sql_bars_cache
+    connection = cache.sl3base
+    save = cache.save_day
+    caught = []
+
+    def save_with_fault(source, symbol, timeframe, date, day):
+        if date == fail_date.astype("datetime64[D]"):
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as observer:
+                saved = observer.execute("SELECT day FROM quotes ORDER BY day").fetchall()
+            assert saved == [(int(date.astype("datetime64[D]").astype(int)),) for date in persisted_dates]
+            connection.execute("PRAGMA query_only=ON")
+        try:
+            return save(source, symbol, timeframe, date, day)
+        except sqlite3.OperationalError as error:
+            caught.append((error, error.args, error.__cause__, error.__context__))
+            raise
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(cache, "save_day", save_with_fault)
+            with pytest.raises(sqlite3.OperationalError) as rejected:
+                read()
+    finally:
+        connection.execute("PRAGMA query_only=OFF")
+
+    ((error, args, cause, context),) = caught
+    assert rejected.value is error and error.sqlite_errorcode == sqlite3.SQLITE_READONLY
+    assert error.args == args and error.__cause__ is cause and error.__context__ is context
+    details = error.details
+    print("READONLY_WRITE", fail_date, persisted_dates, repr(error), details)
+    assert details.reason == "read_failed" and details.requested_end == now
+    assert details.requested_start == persisted_dates[0]
+    assert details.side is details.boundary_kind is details.known_start is details.known_end is None
+
+
+def assert_hourly_restart(pools, source, sqlite_reads, start, database, rows, **options):
+    source_index = len(source.requests)
+    sql_index = len(sqlite_reads)
+    reader = pools(start, quotation_database=str(database), with_incomplete_bar=False,
+                   restore_empty_bars=False, **options)
+    connection = reader.source_data.sql_bars_cache.sl3base
+    assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    connection.execute("PRAGMA query_only=ON")
+    restored = reader.OHLCV(SYMBOL, "1h")
+    print("HOURLY_RESTART", source.requests[source_index:], sqlite_reads[sql_index:])
+    assert source.requests[source_index:] == []
+    days = sorted({str(row[0].astype("datetime64[D]")) for row in rows})
+    assert [entry["day"] for entry in sqlite_reads[sql_index:] if entry["hit"]] == days
+    assert_rows(restored, rows)
+
+
+@pytest.mark.usefixtures("default_hourly_batch")
+@pytest.mark.parametrize("failure_offset", [1, 2], ids=["middle-day", "last-closed-day"])
+def test_sqlite_failure_keeps_later_days_from_one_acquired_batch(
+        clock, local_source, pools, sqlite_reads, monkeypatch, tmp_path, failure_offset):
+    start = utc("2025-01-01")
+    rows = hourly_retry_rows(start, 74)
+    key = (SYMBOL, "1h")
+    database = tmp_path / "whole-days.sqlite"
+    clock.set("2025-01-04T01:00:05")
+    source = local_source([{key: rows}, {key: rows[-2:]}], history_start=start)
+    options = dict(max_empty_bars_consecutive=-1)
+    pool = pools(start, quotation_database=str(database), with_incomplete_bar=True,
+                 restore_empty_bars=False, **options)
+
+    def read():
+        return pool.OHLCV(*key)
+
+    reject_readonly_write(pool, read, monkeypatch, database, start + failure_offset * DAY,
+                          [start + i * DAY for i in range(failure_offset)], clock.now())
+    (cold,) = source.requests
+    assert cold.start == start and cold.response_rows == 74
+    assert_hourly_payloads([cold], rows)
+
+    source.select(1)
+    clock.advance(np.timedelta64(5, "s"))
+    recovered, calls, _ = measure_refresh(read, source, sqlite_reads, clock, "whole-day-sql-retry")
+    assert sum(call.response_rows for call in calls) == 2
+    assert_hourly_payloads(calls, rows[-2:])
+    assert_rows(recovered, rows)
+    # At midnight a closed-only reader covers exactly the three previously acquired days.
+    clock.set("2025-01-04T00:00:15")
+    assert_hourly_restart(pools, source, sqlite_reads, start, database, rows[:72], **options)
+
+
+@pytest.mark.usefixtures("default_hourly_batch")
+@pytest.mark.parametrize("filled", [False, True], ids=["same-gaps", "gaps-published"])
+def test_deferred_sqlite_save_recovers_idempotently(
+        clock, local_source, pools, sqlite_reads, monkeypatch, tmp_path, filled):
+    start = utc("2025-01-01")
+    rows = hourly_retry_rows(start, 217)
+    gap_indexes = (13, 37)
+    gapped = [row for i, row in enumerate(rows) if i not in gap_indexes]
+    retry_rows = rows if filled else gapped
+    key = (SYMBOL, "1h")
+    database = tmp_path / "deferred-days.sqlite"
+    clock.set("2025-01-10T00:00:05")
+    source = local_source([{key: gapped}, {key: retry_rows}], history_start=start)
+    options = dict(max_empty_bars_consecutive=-1)
+    pool = pools(start, quotation_database=str(database), with_incomplete_bar=True,
+                 restore_empty_bars=False, **options)
+
+    def read():
+        return pool.OHLCV(*key)
+
+    reject_readonly_write(pool, read, monkeypatch, database, start + DAY,
+                          [start + i * DAY for i in (0, 2, 3, 4, 5, 6, 7, 8)], clock.now())
+    (cold,) = source.requests
+    assert cold.start == start and cold.response_rows == 215
+    assert_hourly_payloads([cold], gapped)
+
+    source.select(1)
+    attempts = []
+    errors = []
+    for attempt in (1, 2):
+        clock.advance(np.timedelta64(5, "s"))
+        offset = len(source.requests)
+        try:
+            result, calls, closed = measure_refresh(read, source, sqlite_reads, clock, f"deferred-sql-retry-{attempt}")
+        except Exception as error:
+            print("DEFERRED_RETRY_ERROR", attempt, repr(error), repr(error.__context__), source.requests[offset:])
+            errors.append(error)
+        else:
+            attempts.append((result, calls, closed))
+    if errors:
+        raise errors[0]
+    # A closed day already committed before the fault may be reused without requesting it.
+    # If a missing hour is actually supplied on retry, expect the adapter's genuine fields.
+    published = set()
+    snapshots = []
+    for i, (result, calls, closed) in enumerate(attempts):
+        assert_hourly_payloads(calls, retry_rows)
+        if i == 1:
+            assert not closed
+        expected = rows.copy()
+        for index in gap_indexes:
+            time = rows[index][0]
+            if filled and any(call.start <= time <= call.end for call in calls):
+                published.add(index)
+            if index not in published:
+                expected[index] = (time, np.nan, np.nan, np.nan, np.nan, 0)
+        if filled:
+            assert gap_indexes[1] in published, "the day whose write failed must accept the newly published hour"
+        assert_rows(result, expected)
+        snapshots.append((result, expected))
+    for snapshot, expected in snapshots:
+        assert_rows(snapshot, expected)
+    assert_hourly_restart(pools, source, sqlite_reads, start, database, snapshots[-1][1][:216], **options)
+
+
+@pytest.mark.usefixtures("default_hourly_batch")
+@pytest.mark.parametrize("omitted_open", [True, False], ids=["omitted-open", "corrected-open"])
+def test_rejected_live_open_is_not_a_confirmed_quote(
+        clock, local_source, pools, sqlite_reads, tmp_path, omitted_open):
+    from live_trading_indicators.exceptions import LTIExceptionTooManyEmptyBars
+
+    start = utc("2025-01-01")
+    midnight = start + DAY
+    rows = hourly_retry_rows(start, 25)
+    corrected_open = (midnight, 240, 247, 237, 244, 19)
+    key = (SYMBOL, "1h")
+    source = local_source([{key: offered} for offered in (
+        rows[:22],
+        rows[:22] + rows[23:],   # Missing closed 22:00, genuine closed 23:00 and open 00:00.
+        rows[:24],              # Cold control and warm retry see the same closed-only source.
+        [rows[22], corrected_open],  # 23:00 now survives solely from the rejected acquisition.
+    )], history_start=start)
+    options = dict(with_incomplete_bar=True, restore_empty_bars=False, max_empty_bars_consecutive=0)
+    pool = pools(start, **options)
+
+    def read():
+        return pool.OHLCV(*key)
+
+    clock.set("2025-01-01T21:00:05")
+    old = read()
+    assert_rows(old, rows[:22])
+    clock.set("2025-01-02T00:00:05")
+    source.select(1)
+    offset = len(source.requests)
+    with pytest.raises(LTIExceptionTooManyEmptyBars) as rejected:
+        read()
+    assert rejected.value.consecutive == 1
+    assert_hourly_payloads(source.requests[offset:], rows[:22] + rows[23:])
+    assert all(any(call.start <= row[0] <= call.end for call in source.requests[offset:]) for row in rows[23:])
+    assert pool.source_data.sql_bars_cache.sl3base.execute("SELECT COUNT(*) FROM quotes").fetchone() == (0,)
+
+    clock.set("2025-01-02T00:00:10")
+    if omitted_open:
+        source.select(2)
+        fresh = pools(start, quotation_database=str(tmp_path / "open-fresh.sqlite"), **options)
+        assert_rows(fresh.OHLCV(*key), rows[:24])
+        recovered, calls, closed = measure_refresh(read, source, sqlite_reads, clock, "open-omitted")
+        assert_hourly_payloads(calls, rows[:24])
+        assert not closed
+        assert_rows(recovered, rows[:24])
+        clock.advance(np.timedelta64(5, "s"))
+
+    source.select(3)
+    corrected, calls, closed = measure_refresh(read, source, sqlite_reads, clock, "open-corrected")
+    assert_hourly_payloads(calls, [rows[22], corrected_open])
+    assert any(call.start <= midnight <= call.end and call.response_rows for call in calls)
+    assert not closed
+    assert_rows(corrected, rows[:24] + [corrected_open])
+    assert_rows(old, rows[:22])
+    if omitted_open:
+        assert_rows(recovered, rows[:24])
+
+
+@pytest.mark.usefixtures("default_hourly_batch")
+@pytest.mark.parametrize("high", [np.nan, 299, 305], ids=["nan-high", "invalid-range", "valid-correction"])
+def test_retry_only_valid_ohlcv_can_replace_genuine_zero_volume(
+        clock, local_source, pools, sqlite_reads, tmp_path, high):
+    from live_trading_indicators.exceptions import LTIExceptionTooManyEmptyBars
+
+    start = utc("2025-01-01")
+    rows = hourly_retry_rows(start, 25)
+    replacement = (rows[22][0], 300, high, 298, 302, 0)
+    expected = rows.copy()
+    if high == 305:
+        expected[22] = replacement
+    failed_payload = rows[:21] + rows[22:]
+    retry_payload = [rows[21], replacement, rows[24]]
+    key = (SYMBOL, "1h")
+    source = local_source([{key: offered} for offered in (rows[:21], failed_payload, retry_payload, [])],
+                          history_start=start)
+    database = tmp_path / "zero-volume.sqlite"
+    options = dict(max_empty_bars_consecutive=0)
+    pool = pools(start, quotation_database=str(database), with_incomplete_bar=True,
+                 restore_empty_bars=False, **options)
+
+    def read():
+        return pool.OHLCV(*key)
+
+    clock.set("2025-01-01T20:00:05")
+    old = read()
+    assert_rows(old, rows[:21])
+
+    source.select(1)
+    clock.set("2025-01-02T00:00:05")
+    offset = len(source.requests)
+    with pytest.raises(LTIExceptionTooManyEmptyBars) as rejected:
+        read()
+    assert rejected.value.consecutive == 1
+    failed_calls = source.requests[offset:]
+    assert_hourly_payloads(failed_calls, failed_payload)
+    assert any(call.start <= rows[22][0] < rows[23][0] <= call.end for call in failed_calls)
+    cache = pool.source_data.sql_bars_cache
+    assert cache.sl3base.execute("SELECT COUNT(*) FROM quotes").fetchone() == (0,)
+
+    source.select(2)
+    clock.advance(np.timedelta64(5, "s"))
+    recovered, calls, closed = measure_refresh(read, source, sqlite_reads, clock, "zero-volume-retry")
+    assert_hourly_payloads(calls, retry_payload)
+    assert sum(call.response_rows for call in calls) == 3
+    assert not closed
+    assert_rows(old, rows[:21])
+
+    persisted = cache.load_day(pool.datasource_name, SYMBOL, recovered.timeframe, start.astype("datetime64[D]"))
+    assert persisted is not None
+    assert len(persisted) == 24
+    print("RETRY_QUOTE_22", [getattr(recovered, field)[22] for field in ("open", "high", "low", "close", "volume")],
+          "SQLITE_QUOTE_22", [getattr(persisted, field)[22] for field in ("open", "high", "low", "close", "volume")])
+    source.select(3)
+    assert_hourly_restart(pools, source, sqlite_reads, start, database, expected[:24], **options)
+    assert_rows(persisted, expected[:24])
+    assert_rows(recovered, expected)
