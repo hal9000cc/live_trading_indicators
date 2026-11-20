@@ -9,8 +9,8 @@ python -m venv .venv
 python -m pip install '.[test]'
 ```
 
-Extra `test` объявляет pytest, tox и используемые тестами CCXT, pandas,
-matplotlib. Основные зависимости (включая Numba и его NumPy/llvmlite) ставятся
+Extra `test` объявляет pytest, tox, setuptools/wheel для автономной проверки
+собранного wheel и используемые тестами CCXT, pandas, matplotlib. Основные зависимости (включая Numba и его NumPy/llvmlite) ставятся
 обычным resolver с учётом версии Python. .NET, stock-indicators и pythonnet
 не нужны и не должны присутствовать в среде итоговой автономной проверки.
 Личные кэши котировок и конфигурация не нужны.
