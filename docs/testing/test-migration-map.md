@@ -482,3 +482,45 @@ TASK-022/023 не заменяются историческими копиями
 64 budget ID сверяются отдельно; weekly 18 и handoff 651 входят в эти 1104.
 Runtime replay TASK-023 дал 1104 passed, но формальный gate TASK-005 и ревью
 нового SHA фиксируются отдельно. Это не приёмка TASK-024 и не whole-library green.
+
+## TASK-007: сокращение на принятой базе 20 ноября 2026
+
+Исходная база `b321328c2ca310e4e87c42b4367e792b5fb2a8ce`; полный обычный
+набор до правок содержит 2323 исполняемых ID (`indicators/core/scenarios/adapters`,
+`-m 'not benchmark'`). Исторические секции выше сохраняются как источник соответствий.
+Эта секция уточняет только перечисленные ниже строки. Формальная приёмка и
+интеграция выполняются отдельно root/reviewer.
+
+| Исходная проверка на базе | Статус / исполняемая замена | Обоснование |
+| --- | --- | --- |
+| `core/test_input_parameters.py::test_dates`, 132 ID | 84 preserved; 48 removed-duplicate | Все market×TF остаются на int/pool; весь date×API×TF на etcusdt; весь date×API×market на 1h. Полный cross 1m/5m сохранён из-за разных page limits 1000/1500/500. Удалённый вариант указывает три конкретных retained ID. |
+| `scenarios/test_intervals.py::test_fixed_bounds`, 66 ID | 36 preserved; 30 removed-duplicate | Обе ветви уже используют один clear_data и одинаковые quote/config/range assertions. Отличается только log_level. Каждый symbol×TF сохранён в INFO, каждый symbol — также в DEBUG на 1h. |
+| `scenarios/test_indicator_ranges.py`, Supertrend v1/c0 и v3/c0 | 2 removed-duplicate → v0/c0 и v2/c0 соответственно | Все поля полного runtime record, кроме исторической метки variant, равны. Те же period2/20, даты, полный вход и прогрев, restart и runner. |
+| Там же VWAP1 v1/c0 и VWAP2 v1/c0, по 10 symbols | 20 removed-duplicate → соответствующий v0/c0 с тем же symbol/TF | Исходный sma_period не передавался VWAP. Оба runtime kwargs пусты. Равны все поля, кроме variant, включая месячный pool для VWAP2. |
+| Остальные ID ordinary baseline | preserved | Исходные ID, assertions, полные входы и допуски сохранены. |
+| `core/test_reduction_examples.py`, 8 ID | added | Literal MA1/2, ROC1, WilliamsR2 с равными экстремумами, VWMA2 с одним нулевым объёмом; растущая/падающая/постоянная цена; два first-seed MA примера; длины period−1/period/period+1. |
+
+Это не сокращение временной оси и не замена численного oracle сравнением batch/live.
+В `legacy_indicator_cases.json` сохранены все 192 исходных записи/42 узла и их ID;
+`execution_cases` удаляет из коллекции только четыре явно перечисленные variant-записи
+после строгого сравнения остальных полей. Расширение по symbols превращает их в 22
+сценария. Из 651 handoff ID исполняются 629, все исходные 651 имеют явное назначение.
+Исторические 1040 сценариев: 988 preserved + 52 removed-duplicate с заменами;
+64 TASK-022 budget ID сохранены отдельно, итого новый scenarios-run 1052 ID.
+TASK-023 range/cutoff, все live, weekly (включая реальный переход TASK-017),
+repainting и необходимые длинные истории не сокращены.
+
+Особое решение TASK-003/024 сохраняется буквально: 304 обязательных архивных ID,
+включая 32 ZigZag; исходные manual/plot/loader/mutation/smoke и обе автономные
+`tests/test_ZigZag.py` regression. Биекция **721 = 663 + 58** и её 20 независимых
+controls неизменны. Deferred58 собирается только явным runner; здесь не запускался.
+Не изменены ни архивные inputs/expected, ни manifest/provenance/pins, ни policies.
+
+Полная machine-readable карта строится командой
+`python -m tools.testdata.reduction_audit --baseline BASE_COLLECTION.json
+--candidate CANDIDATE_COLLECTION.json --output MAP.json`.
+Она перечисляет каждый исходный ordinary ID, retained targets и основание, все новые ID;
+отвергает необъяснённые потери и проверяет равенство четырёх runtime-record пар.
+`preserved` не смешивается с `removed-duplicate`, controls — с исходными 663,
+budget64 — с историческими 1040. Mapping не переименовывает архивные caseIds.
+Команды, измерения и ограничения — в [test-size-report.md](test-size-report.md).
