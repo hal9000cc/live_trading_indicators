@@ -23,38 +23,63 @@ def test_history_update_close_next_and_restart(clock, local_source, pools, clear
     initial = pool.OHLCV("test", "1h")
     assert_rows(initial, history[-2:] + first)
     assert [(r.start, r.end) for r in source.requests] == [
-        (np.datetime64("2025-01-01T00:00:00.000"), np.datetime64("2025-01-02T02:25:00.000"))]
-    assert_values(pool.SMA("test", "1h", period=2), initial.time, sma=[32.5, 33.5, 34.5, 35.5, 36.5])
+        (np.datetime64("2025-01-01T00:00:00.000"), np.datetime64("2025-01-02T02:10:00.001"))]
+    initial_times = [row[0] for row in history[-2:] + first]
+    initial_sma = pool.SMA("test", "1h", period=2)
+    assert_values(initial_sma, initial_times, sma=[32.5, 33.5, 34.5, 35.5, 36.5])
 
     source.select(1)
     clock.advance(np.timedelta64(5, "m"))
     changed = pool.OHLCV("test", "1h")
     assert_rows(changed, history[-2:] + updated)
     assert_rows(changed[:-1], history[-2:] + first[:-1])
-    assert_values(pool.SMA("test", "1h", period=2), changed.time, sma=[32.5, 33.5, 34.5, 35.5, 37.5])
+    changed_sma = pool.SMA("test", "1h", period=2)
+    assert_values(changed_sma, initial_times, sma=[32.5, 33.5, 34.5, 35.5, 37.5])
     assert_rows(pool.OHLCV("test", "1h"), history[-2:] + updated)
 
     source.select(2)
     clock.set("2025-01-02T03:00:00")
-    assert_rows(pool.OHLCV("test", "1h"), history[-2:] + closed)
+    at_rollover = pool.OHLCV("test", "1h")
+    assert_rows(at_rollover, history[-2:] + closed)
     source.select(3)
     clock.advance(np.timedelta64(1, "s"))
     final = pool.OHLCV("test", "1h")
     assert_rows(final, history[-2:] + next_bar)
     assert_rows(final[:-1], history[-2:] + updated)
-    assert_values(pool.SMA("test", "1h", period=2), final.time, sma=[32.5, 33.5, 34.5, 35.5, 37.5, 40])
+    assert_values(pool.SMA("test", "1h", period=2), initial_times + ["2025-01-02T03"],
+                  sma=[32.5, 33.5, 34.5, 35.5, 37.5, 40])
+    assert_rows(initial, history[-2:] + first)
+    assert_rows(changed, history[-2:] + updated)
+    assert_rows(at_rollover, history[-2:] + closed)
+    assert_values(initial_sma, initial_times, sma=[32.5, 33.5, 34.5, 35.5, 36.5])
+    assert_values(changed_sma, initial_times, sma=[32.5, 33.5, 34.5, 35.5, 37.5])
+
     assert len(source.requests) == 8  # OHLCV and SMA each refresh live data.
     assert all(r.timeframe == "1h" and r.symbol == "test" for r in source.requests)
-    assert [r.start for r in source.requests[1:]] == list(np.array([
-        "2025-01-02T00", "2025-01-02T02", "2025-01-02T00", "2025-01-02T02",
-        "2025-01-02T02", "2025-01-02T03", "2025-01-02T00"], dtype="datetime64[ms]"))
+    # Each refresh overlaps the last accepted closed hour. At 03:00 the source
+    # still has to confirm 02:00, so the overlap moves to 02:00 on the next read.
+    assert [(r.state, r.start, r.end, r.response_rows) for r in source.requests] == [
+        (state, np.datetime64(start, "ms"), np.datetime64(end, "ms"), rows)
+        for state, start, end, rows in [
+            (0, "2025-01-01T00", "2025-01-02T02:10:00.001", 27),
+            (0, "2025-01-02T01", "2025-01-02T02:10:00.001", 2),
+            (1, "2025-01-02T01", "2025-01-02T02:15:00.001", 2),
+            (1, "2025-01-02T01", "2025-01-02T02:15:00.001", 2),
+            (1, "2025-01-02T01", "2025-01-02T02:15:00.001", 2),
+            (2, "2025-01-02T01", "2025-01-02T03:00:00.001", 3),
+            (3, "2025-01-02T02", "2025-01-02T03:00:01.001", 2),
+            (3, "2025-01-02T02", "2025-01-02T03:00:01.001", 2),
+        ]
+    ]
 
     with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
         assert database.execute("SELECT count(*) FROM quotes").fetchone()[0] == 1
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         database.execute("SELECT 1")
     requests_before = list(source.requests)
+    pool.source_data.sql_bars_cache.sl3base.close()
     restarted = pools("2025-01-01T22:00:00", "2025-01-01T23:59:59")
+    assert_rows(restarted.OHLCV("test", "1h"), history[-2:])
     assert_rows(restarted.OHLCV("test", "1h"), history[-2:])
     assert source.requests == requests_before
     assert restarted.source_data.count_file_load == 1
