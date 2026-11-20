@@ -3,6 +3,7 @@ import os.path as path
 import construct as cs
 import zlib
 import logging
+from typing import NamedTuple, Optional
 from ..exceptions import *
 from ..exceptions import _ohlcv_request
 from .online_source import _SourceRead, _valid_times
@@ -21,6 +22,12 @@ DAYS_WAIT_FOR_ENTIRE = 7
 MAX_CLIENT_TIME_ERROR = TIME_UNITS_IN_ONE_SECOND * 60 * 15
 
 BARS_FOR_INTERMEDIATE_SAVE = 10000
+
+
+class _LiveRetry(NamedTuple):
+    day: OHLCV_day
+    start: Optional[np.datetime64]
+    save_pending: bool = False
 
 
 class SourceData:
@@ -214,14 +221,14 @@ class SourceData:
         return bars_data
 
     def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow, live_now=None, time_end=None,
-                      *, live_days=None, day_updates=None):
+                      *, live_days=None, retry_days=None, day_updates=None):
         assert date_start.dtype.name == 'datetime64[D]'
         assert date_end.dtype.name == 'datetime64[D]'
 
         query_time_start = date_start.astype(TIME_TYPE)
         query_time_end = (date_end + 1).astype(TIME_TYPE) - 1
         request = _ohlcv_request(self, symbol)
-        confirmed_prefix = None
+        grid_start = None
         if live_now is None:
             now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
             last_bar_time_of_timeframe = timeframe.begin_of_tf(now - MAX_CLIENT_TIME_ERROR)
@@ -232,13 +239,16 @@ class SourceData:
             live_day = live_now.astype('datetime64[D]')
             query_time_start = max(query_time_start, self.online_source.history_start)
             query_time_end = min(query_time_end, time_end)
-            if live_days is not None:
-                confirmed_prefix = live_days.get(date_start)
-            if (confirmed_prefix is not None and confirmed_prefix.is_incomplete_day
-                    and query_time_start <= confirmed_prefix.end_bar_time <= query_time_end):
-                query_time_start = confirmed_prefix.end_bar_time
+            prefix = live_days.get(date_start) if live_days is not None else None
+            retry = retry_days.get(date_start) if retry_days is not None else None
+            if retry is not None:
+                grid_start = retry.start
+            elif prefix is not None and prefix.is_incomplete_day:
+                grid_start = prefix.end_bar_time
+            if grid_start is not None and query_time_start <= grid_start <= query_time_end:
+                query_time_start = grid_start
             else:
-                confirmed_prefix = None
+                grid_start = None
 
         if query_time_start > query_time_end:
             return []
@@ -260,10 +270,9 @@ class SourceData:
 
             time_end_day = (day_date + 1).astype(TIME_TYPE)
             time_start_day = day_date.astype(TIME_TYPE)
-            prefix = confirmed_prefix if day_date == date_start else None
-            grid_start = query_time_start if prefix is not None else None
-            if grid_start is not None:
-                time_start_day = grid_start
+            day_grid_start = grid_start if day_date == date_start else None
+            if day_grid_start is not None:
+                time_start_day = day_grid_start
 
             if live_now is not None:
                 time_end_day = min(time_end_day, query_time_end + 1)
@@ -283,7 +292,7 @@ class SourceData:
             grid_end = query_time_end if live_now is not None and is_incomplete_day else None
             if i_day_start == i_day_end:
                 day_data = OHLCV_day.empty_day(symbol, timeframe, self.datasource_id, day_date,
-                                              is_incomplete_day, grid_end, grid_start=grid_start)
+                                              is_incomplete_day, grid_end, grid_start=day_grid_start)
             else:
                 day_data = OHLCV_day({
                     'symbol': symbol,
@@ -297,40 +306,23 @@ class SourceData:
                     'close': bars_data[4][i_day_start: i_day_end],
                     'volume': bars_data[5][i_day_start: i_day_end]
                 })
-                day_data.fix_errors(day_date, grid_end, grid_start=grid_start)
-                day_data.check_day_data(symbol, timeframe, day_date, grid_start=grid_start)
+                day_data.fix_errors(day_date, grid_end, grid_start=day_grid_start)
+                day_data.check_day_data(symbol, timeframe, day_date, grid_start=day_grid_start)
                 if source_read is not None:
                     source_read.accept_day(day_data, query_time_end)
 
-            if prefix is not None:
-                day_data = day_data.prepend_closed_prefix(prefix)
+            accepted = live_days.get(day_date) if live_days is not None else None
+            retry = retry_days.get(day_date) if retry_days is not None else None
+            previous = accepted if retry is None else retry.day
+            if previous is not None:
+                day_data = day_data.merge_live_day(previous)
                 if request is not None:
-                    request.observe(timeframe, _valid_times(prefix.time, prefix.open, prefix.high,
-                                                            prefix.low, prefix.close, prefix.volume))
+                    self.observe_live_day(request, day_data)
 
-            rollover = live_days is not None and day_date in live_days and not is_incomplete_day
-            previous_day = live_now is not None and day_date == live_day - np.timedelta64(1, 'D')
-            at_overlap = previous_day and day_data.end_bar_time == timeframe.prev_bar_time(live_now)
-            pending_tail = None
-            if previous_day and (at_overlap or rollover):
-                last = slice(-1, None)
-                if not len(_valid_times(day_data.time[last], day_data.open[last], day_data.high[last],
-                                        day_data.low[last], day_data.close[last], day_data.volume[last])):
-                    pending_tail = day_data.closed_prefix(live_now)
-
-            if pending_tail is None:
+            if retry_days is None:
                 self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
-            if live_days is not None and (rollover or pending_tail is not None):
-                # Keep the rollover work if a later portion fails. The raw grid
-                # ends at the pending label, so the retry starts there.
-                live_days[day_date] = pending_tail if pending_tail is not None else day_data
-            if day_updates is not None:
-                if is_incomplete_day:
-                    day_updates[day_date] = day_data.closed_prefix(live_now)
-                else:
-                    # After a successful read only the last closed label can
-                    # remain pending. Older gaps stay on the public grid.
-                    day_updates[day_date] = pending_tail if at_overlap and pending_tail is not None else day_data
+            else:
+                self.stage_live_day(day_date, day_data, accepted, live_now, retry_days, day_updates)
             downloaded_days.append(day_data)
 
             if is_incomplete_day:
@@ -340,6 +332,33 @@ class SourceData:
 
         self.count_datasource_get += 1
         return downloaded_days
+
+    @staticmethod
+    def observe_live_day(request, day):
+        request.observe(day.timeframe, _valid_times(day.time, day.open, day.high, day.low, day.close, day.volume))
+
+    def stage_live_day(self, date, day, accepted, now, retry_days, day_updates):
+        # Accepted gaps before the overlap stay fixed. Gaps introduced by this
+        # read remain eligible for retry even when valid quotes follow them.
+        first = self.online_source.history_start if accepted is None else accepted.end_bar_time
+        start = np.searchsorted(day.time, first)
+        missing = day.time[start:][np.isnan(day.close[start:])]
+        retry_start = missing[0] if len(missing) else None
+        if retry_start is None and day.is_incomplete_day:
+            retry_start = day.end_bar_time
+
+        last = slice(-1, None)
+        at_overlap = (date == now.astype('datetime64[D]') - np.timedelta64(1, 'D')
+                      and day.end_bar_time == day.timeframe.prev_bar_time(now))
+        missing_overlap = at_overlap and not len(_valid_times(day.time[last], day.open[last], day.high[last],
+                                                              day.low[last], day.close[last], day.volume[last]))
+        if missing_overlap and retry_start is None:
+            retry_start = day.end_bar_time
+        if not day.is_incomplete_day and not missing_overlap and day.is_entire():
+            retry_days[date] = _LiveRetry(day, retry_start, save_pending=True)
+            self.save_to_cache_verified(day.symbol, day.timeframe, day, date, now)
+        retry_days[date] = _LiveRetry(day, retry_start)
+        day_updates[date] = day.closed_prefix(now) if day.is_incomplete_day or missing_overlap else day
 
     @staticmethod
     def append_series_from_day_data(day_data, series):
@@ -352,7 +371,7 @@ class SourceData:
         td_volume.append(day_data.volume)
 
     def download_days_to_series(self, symbol, timeframe, date_start, date_end, day_for_grow, series,
-                                live_now=None, time_end=None, *, live_days=None, day_updates=None):
+                                live_now=None, time_end=None, *, live_days=None, retry_days=None, day_updates=None):
         assert date_start.dtype == 'datetime64[D]'
         assert date_end.dtype == 'datetime64[D]'
 
@@ -363,7 +382,8 @@ class SourceData:
             date_to = min(date_from + intermediate_save_days - 1, date_end)
             try:
                 downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
-                                                     live_now, time_end, live_days=live_days, day_updates=day_updates)
+                                                     live_now, time_end, live_days=live_days, retry_days=retry_days,
+                                                     day_updates=day_updates)
             except (LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
                 raise
             except Exception as error:
@@ -379,7 +399,7 @@ class SourceData:
         return False
 
     def get_bar_data(self, symbol, timeframe, time_begin, time_end, day_for_grow=None, live_now=None,
-                     *, live_days=None, day_updates=None):
+                     *, live_days=None, retry_days=None, day_updates=None):
         assert time_begin is not None
         assert time_end is not None
         assert live_now is not None or time_begin <= time_end
@@ -404,7 +424,17 @@ class SourceData:
             try:
                 day_data = None
                 if day_date != live_day:
-                    if live_days is not None and day_date in live_days:
+                    retry = retry_days.get(day_date) if retry_days is not None else None
+                    if retry is not None:
+                        if retry.start is None:
+                            day_data = retry.day
+                            if retry.save_pending:
+                                self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
+                                retry_days[day_date] = _LiveRetry(day_data, None)
+                            day_updates[day_date] = day_data
+                            if request is not None:
+                                self.observe_live_day(request, day_data)
+                    elif live_days is not None and day_date in live_days:
                         day_data = live_days[day_date]
                         if day_data is not None and day_data.is_incomplete_day:
                             day_data = None
@@ -426,7 +456,7 @@ class SourceData:
                 last_day_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
                                                                       day_date - 1, day_for_grow, series,
                                                                       live_now, time_end, live_days=live_days,
-                                                                      day_updates=day_updates)
+                                                                      retry_days=retry_days, day_updates=day_updates)
                 assert not last_day_is_incomplete
                 start_day_for_download = None
 
@@ -437,7 +467,7 @@ class SourceData:
             tail_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
                                                               day_date - 1, day_for_grow, series,
                                                               live_now, time_end, live_days=live_days,
-                                                              day_updates=day_updates)
+                                                              retry_days=retry_days, day_updates=day_updates)
             is_live = is_live or tail_is_incomplete
 
         if not series[0] and not is_live:

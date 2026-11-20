@@ -522,14 +522,18 @@ class OHLCV_day(OHLCV_data):
             prefix.data['is_incomplete_day'] = True
             return prefix
 
-    def prepend_closed_prefix(self, prefix):
-        assert prefix.end_bar_time == self.first_bar_time
-        # An omitted overlap must not erase a previously confirmed quote.
-        prefix_end = None if np.isnan(self.close[0]) else -1
-        tail_start = 1 if prefix_end is None else 0
+    def merge_live_day(self, previous):
+        start = np.searchsorted(previous.time, self.first_bar_time)
+        overlap = min(len(previous) - start, len(self))
+        tail = slice(start, start + overlap)
+        assert np.array_equal(previous.time[tail], self.time[:overlap])
+        # A retry may fill a gap without re-serving the quotes on either side.
+        missing = start + np.flatnonzero(np.isnan(self.close[:overlap]))
         data = {**self.data}
         for field in ('time', 'open', 'high', 'low', 'close', 'volume'):
-            data[field] = np.concatenate((prefix.data[field][:prefix_end], self.data[field][tail_start:]))
+            values = np.concatenate((previous.data[field][:start], self.data[field]))
+            values[missing] = previous.data[field][missing]
+            data[field] = values
         return OHLCV_day(data)
 
 

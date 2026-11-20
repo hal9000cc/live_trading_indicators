@@ -552,10 +552,11 @@ class Indicators:
             time_start = max(output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]'), first_day)
         time_end = self.live_time_end(output_timeframe)
         key = (symbol, source_timeframe)
-        live_days = self._live_days.setdefault(key, {})
+        live_days, retry_days = self._live_days.setdefault(key, ({}, {}))
         day_updates = {}
         bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
-                                                 live_now=self.time_end, live_days=live_days, day_updates=day_updates)
+                                                 live_now=self.time_end, live_days=live_days, retry_days=retry_days,
+                                                 day_updates=day_updates)
 
         current_start = source_timeframe.begin_of_tf(self.time_end)
         bar_data.close[bar_data.close == 0] = np.nan  # for old version compatibility
@@ -572,9 +573,19 @@ class Indicators:
             else:
                 bar_data.restore_bar_data()
 
-        # Advance the live prefix after validation, using arrays separate from
-        # the public result where missing bars may have been restored.
+        # Only an accepted series can commit gaps in its raw daily grids.
+        try:
+            for date, day in day_updates.items():
+                if date in retry_days and day is not None and not day.is_incomplete_day and not day.is_entire():
+                    self.source_data.save_to_cache_verified(symbol, source_timeframe, day, date, self.time_end)
+        except Exception as error:
+            request = _ohlcv_request(self, symbol)
+            if request is not None and getattr(error, 'details', None) is None:
+                request.annotate(error, 'read_failed')
+            raise
         live_days.update(day_updates)
+        for date in day_updates:
+            retry_days.pop(date, None)
         return bar_data
 
     def check_bar_data(self, bar_data):
