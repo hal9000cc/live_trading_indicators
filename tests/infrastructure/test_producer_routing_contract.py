@@ -186,6 +186,24 @@ def test_real_root_routes_all_individual_ids_and_checker_accepts_small_profile(r
                            directory, label="checker"))
 
 
+def test_relative_junit_destination_survives_test_environment_chdir(tmp_path):
+    report = tmp_path / "relative-root.xml"
+    relative = os.path.relpath(report, ROOT)
+    result = invoke([sys.executable, "-B", "-m", "pytest", "tests/testdata", "-q",
+                     "-p", "no:cacheprovider", "--junitxml=" + relative],
+                    tmp_path, label="root", timeout=240)
+    require_success(result)
+    side = json.loads(Path(str(report) + ".producer.json").read_text())
+    assert side["root"]["xml_path"] == str(report)
+    assert Counter(side["projected"]) == Counter(producer_nodes())
+    assert side["root_exit"] == 0 and side["cleanup"]["removed"]
+    properties = {p.get("name"): p.get("value")
+                  for p in ET.parse(report).getroot().iter("property")}
+    assert properties["lti.routing.sidecar"] == str(report) + ".producer.json"
+    require_success(invoke([sys.executable, "-B", str(CHECKER), relative,
+                            "--profile", "producer-smoke"], tmp_path, label="relative-checker"))
+
+
 READBACK = r'''
 import hashlib
 import json

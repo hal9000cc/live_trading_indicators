@@ -123,6 +123,15 @@ def pytest_configure(config):
 class RoutingSession:
     def __init__(self, config):
         self.config = config
+        # TestEnvironment changes cwd during execution. Resolve the destination
+        # against pytest's invocation directory before any test can do so.
+        xml_path = config.getoption("xmlpath", default=None)
+        self.xml_path = None
+        if xml_path:
+            destination = Path(os.path.expandvars(os.path.expanduser(xml_path)))
+            if not destination.is_absolute():
+                destination = config.invocation_params.dir / destination
+            self.xml_path = Path(os.path.abspath(destination))
         self.report = None
         self.error = None
         self.attempted = False
@@ -143,8 +152,7 @@ class RoutingSession:
                              "argv": list(self.config.invocation_params.args), "pid": os.getpid(),
                              "started_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                              "imports": {},
-                             "xml_path": (str(Path(self.config.option.xmlpath).absolute())
-                                          if self.config.option.xmlpath else None)}
+                             "xml_path": str(self.xml_path) if self.xml_path else None}
             self.identity["imports"] = root_imports(root)
             self.identity["routing_files"] = {name: digest((root / name).read_bytes()) for name in ROUTING_FILES}
             require(all(self.identity["routing_files"][name] == digest(git(root, "show", head + ":" + name))
@@ -162,7 +170,7 @@ def pytest_sessionfinish(session, exitstatus):
     state = session.config.stash[_STATE]
     if state.attempted and state.error is not None:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    xml_path = session.config.getoption("xmlpath", default=None)
+    xml_path = state.xml_path
     if state.attempted and xml_path:
         from _pytest.junitxml import xml_key
         xml = session.config.stash.get(xml_key, None)
