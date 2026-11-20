@@ -33,6 +33,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+test = [
+    "pytest>=7.0",
+    "tox>=4.0",
+    "ccxt>=2.2.92",
+    "pandas>=1.0.0",
+    "matplotlib>=3.5.1",
+]
 ccxt = ["ccxt>=2.2.92"]
 pandas = ["pandas>=1.0.0"]
 plotting = ["matplotlib>=3.5.1"]
@@ -63,8 +70,6 @@ pythonpath = ["src", "tests"]
 addopts = [
     "--import-mode=prepend",
     "-m", "not benchmark",
-    # The legacy benchmark has no marker yet; keep functional tests selected.
-    "--deselect=tests/test_benchmark.py::test_benchmark",
 ]
 markers = [
     "network: tests requiring network access (also require --run-network; collection stays offline)",
