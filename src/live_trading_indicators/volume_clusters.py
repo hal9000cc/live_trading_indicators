@@ -71,6 +71,25 @@ def volume_hist_by_index_ranges(low, high, close, volume, n_bins, ix_begin, ix_e
     return hist, hist_prices
 
 
+def fixed_volume_hist(ohlcv, ohlcv_low, timeframe, timeframe_low, n_bins):
+
+    low_time = ohlcv_low.time
+    low, high, close, volume = ohlcv_low.low, ohlcv_low.high, ohlcv_low.close, ohlcv_low.volume
+    missing = np.isnan(close)
+    if missing.any():
+        # Unrestored gaps appear on the OHLCV grid without a lower candle.
+        present = ~missing
+        low_time = low_time[present]
+        low, high, close, volume = low[present], high[present], close[present], volume[present]
+
+    ix_begin = np.searchsorted(low_time, ohlcv.time)
+    ix_end = np.searchsorted(low_time, ohlcv.time + timeframe.timedelta64())
+    if not len(ix_begin) or np.any(ix_begin == ix_end):
+        raise LTIExceptionTooLittleData(f'timeframe_low {timeframe_low}, timeframe {timeframe!s}')
+
+    return volume_hist_by_index_ranges(low, high, close, volume, n_bins, ix_begin, ix_end)
+
+
 def calendar_volume_hist(ohlcv, ohlcv_low, timeframe, timeframe_low, bars_on_bins):
 
     ix_ohlcv = []

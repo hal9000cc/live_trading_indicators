@@ -4,8 +4,7 @@ import numpy as np
 from ..indicator_data import IndicatorData
 from ..timeframe import Timeframe
 from ..exceptions import *
-from ..constants import VOLUME_TYPE
-from ..volume_clusters import volume_hist, calendar_volume_hist
+from ..volume_clusters import fixed_volume_hist, calendar_volume_hist
 
 OUTPUT_SERIES = (
     {'name': 'open', 'type': 'price', 'range': None},
@@ -32,7 +31,6 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low
     if timeframe.value % timeframe_low_enum.value > 0:
         raise LTIExceptionBadParameterValue(f'the lower timeframe is not a multiple of the larger one ({timeframe!s} / {timeframe_low!s})')
 
-    timeframe_multiple = int(timeframe.value // timeframe_low_enum.value)
     n_bins = timeframe.value // timeframe_low_enum.value // bars_on_bins
 
     if n_bins < 2:
@@ -41,7 +39,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
     ohlcv_low = indicators.OHLCV.full_data(symbol, timeframe_low_enum)
 
-    hist_volumes, hist_prices = volume_hist(ohlcv_low.low, ohlcv_low.high, ohlcv_low.close, ohlcv_low.volume, n_bins, timeframe_multiple)
+    hist_volumes, hist_prices = fixed_volume_hist(ohlcv, ohlcv_low, timeframe, timeframe_low_enum, n_bins)
 
     ix_max_volumes = hist_volumes.argmax(1)
     mv_price = (hist_prices[np.arange(len(ix_max_volumes)), ix_max_volumes]
