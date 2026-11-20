@@ -71,9 +71,19 @@ def test_public_pandas_restore_missing_bars():
     assert out.is_entire()
 
 
-@pytest.mark.parametrize('index', [0, -1])
-def test_public_missing_endpoint(index):
+@pytest.mark.parametrize('missing_indices', [
+    pytest.param((0,), id='first'),
+    pytest.param((-1,), id='last'),
+    pytest.param((0, -1), id='both'),
+])
+def test_public_missing_endpoint(missing_indices):
+    symbol = 'fixture'
     data = frame(8)
-    data.loc[data.index[index], 'close'] = np.nan
-    with pytest.raises(LTIExceptionQuotationDataNotFound):
-        lti.Indicators(data, endpoints_required=True)
+    expected_date = data.time.iloc[missing_indices[0]]
+    data.loc[data.index[list(missing_indices)], 'close'] = np.nan
+
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as error:
+        lti.Indicators(data, symbol=symbol, endpoints_required=True)
+
+    assert error.value.symbol == symbol
+    assert error.value.date == expected_date

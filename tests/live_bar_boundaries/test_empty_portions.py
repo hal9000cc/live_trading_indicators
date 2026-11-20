@@ -5,6 +5,7 @@ import pytest
 
 import live_trading_indicators as lti
 import live_trading_indicators.datasources as sources
+from live_trading_indicators.exceptions import LTIExceptionQuotationDataNotFound
 
 from .helpers import FIELDS, columns, price_row, utc
 
@@ -15,6 +16,26 @@ def assert_columns(result, rows):
         assert actual.dtype == expected.dtype
         assert actual.shape == expected.shape
         np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["nonstrict", "strict"])
+def test_public_empty_live_endpoints(strict, clock, pools, local_source):
+    symbol = "first"
+    first = price_row(utc("2024-06-04T18:00"), 61, 9)
+    clock.set("2024-06-04T18:15")
+    source = local_source({(symbol, "1h"): [first]})
+    source.history_start = first[0]
+    pool = pools(first[0], with_incomplete_bar=False, endpoints_required=strict)
+
+    if strict:
+        with pytest.raises(LTIExceptionQuotationDataNotFound) as error:
+            pool.OHLCV(symbol, "1h")
+        assert error.value.symbol == symbol
+        assert error.value.date is None
+    else:
+        result = pool.OHLCV(symbol, "1h")
+        assert set(result.data_keys()) == set(FIELDS)
+        assert_columns(result, [])
 
 
 @pytest.mark.parametrize("include", [False, True])
