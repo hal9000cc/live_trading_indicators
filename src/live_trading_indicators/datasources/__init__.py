@@ -27,7 +27,6 @@ BARS_FOR_INTERMEDIATE_SAVE = 10000
 class _LiveRetry(NamedTuple):
     day: OHLCV_day
     start: Optional[np.datetime64]
-    save_pending: bool = False
 
 
 class SourceData:
@@ -108,7 +107,7 @@ class SourceData:
     def save_to_cache_verified(self, symbol, timeframe, bar_data, day_date, now=None):
 
         if bar_data.is_incomplete_day:
-            return
+            return False
 
         if now is None:
             now = np.datetime64(dt.datetime.now(), TIME_TYPE_UNIT)
@@ -118,10 +117,16 @@ class SourceData:
 
         if not bar_data.is_entire():
             if (np.datetime64(now, 'D') - day_date).astype(np.int64) < DAYS_WAIT_FOR_ENTIRE:
-                return
+                return False
 
         #assert timeframe.begin_of_tf(np.datetime64(day_date, TIME_TYPE_UNIT) + TIME_UNITS_IN_ONE_DAY) + timeframe.value + MAX_CLIENT_TIME_ERROR < now
         self.sql_bars_cache.save_day(self.datasource_id, symbol, timeframe, day_date, bar_data)
+        return True
+
+    def save_live_day(self, date, day, now, live_days, retry_days):
+        if self.save_to_cache_verified(day.symbol, day.timeframe, day, date, now):
+            live_days[date] = day
+            retry_days.pop(date)
 
     @staticmethod
     def block_header_struct():
@@ -265,6 +270,7 @@ class SourceData:
                                                       day_for_grow, source_read)
 
         downloaded_days = []
+        ready_to_save = []
         day_date = date_start
         while day_date <= date_end:
 
@@ -307,6 +313,8 @@ class SourceData:
                     'volume': bars_data[5][i_day_start: i_day_end]
                 })
                 day_data.fix_errors(day_date, grid_end, grid_start=day_grid_start)
+                if live_now is not None:
+                    self.discard_invalid_live_rows(day_data)
                 day_data.check_day_data(symbol, timeframe, day_date, grid_start=day_grid_start)
                 if source_read is not None:
                     source_read.accept_day(day_data, query_time_end)
@@ -323,6 +331,8 @@ class SourceData:
                 self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
             else:
                 self.stage_live_day(day_date, day_data, accepted, live_now, retry_days, day_updates)
+                if not is_incomplete_day and day_data.is_entire():
+                    ready_to_save.append((day_date, day_data))
             downloaded_days.append(day_data)
 
             if is_incomplete_day:
@@ -330,8 +340,23 @@ class SourceData:
 
             day_date += 1
 
+        # A write can fail on any day. Keep the acquired closed rows of the whole
+        # portion available for retry before attempting the first write.
+        for date, day in ready_to_save:
+            self.save_live_day(date, day, live_now, live_days, retry_days)
+
         self.count_datasource_get += 1
         return downloaded_days
+
+    @staticmethod
+    def discard_invalid_live_rows(day):
+        valid = _valid_times(day.time, day.open, day.high, day.low, day.close, day.volume)
+        if len(valid) == len(day):
+            return
+        invalid = np.ones(len(day), dtype=bool)
+        invalid[np.searchsorted(day.time, valid)] = False
+        for field in ('open', 'high', 'low', 'close', 'volume'):
+            day.data[field] = np.where(invalid, 0 if field == 'volume' else UNKNOWN_PRICE, day.data[field])
 
     @staticmethod
     def observe_live_day(request, day):
@@ -344,21 +369,18 @@ class SourceData:
         start = np.searchsorted(day.time, first)
         missing = day.time[start:][np.isnan(day.close[start:])]
         retry_start = missing[0] if len(missing) else None
-        if retry_start is None and day.is_incomplete_day:
-            retry_start = day.end_bar_time
+        closed = day.closed_prefix(now) if day.is_incomplete_day else day
+        if retry_start is None and day.is_incomplete_day and closed is not None:
+            retry_start = closed.end_bar_time
 
-        last = slice(-1, None)
         at_overlap = (date == now.astype('datetime64[D]') - np.timedelta64(1, 'D')
                       and day.end_bar_time == day.timeframe.prev_bar_time(now))
-        missing_overlap = at_overlap and not len(_valid_times(day.time[last], day.open[last], day.high[last],
-                                                              day.low[last], day.close[last], day.volume[last]))
+        missing_overlap = at_overlap and np.isnan(day.close[-1])
         if missing_overlap and retry_start is None:
             retry_start = day.end_bar_time
-        if not day.is_incomplete_day and not missing_overlap and day.is_entire():
-            retry_days[date] = _LiveRetry(day, retry_start, save_pending=True)
-            self.save_to_cache_verified(day.symbol, day.timeframe, day, date, now)
-        retry_days[date] = _LiveRetry(day, retry_start)
-        day_updates[date] = day.closed_prefix(now) if day.is_incomplete_day or missing_overlap else day
+        if closed is not None:
+            retry_days[date] = _LiveRetry(closed, retry_start)
+        day_updates[date] = day.closed_prefix(now) if missing_overlap and not day.is_incomplete_day else closed
 
     @staticmethod
     def append_series_from_day_data(day_data, series):
@@ -428,9 +450,8 @@ class SourceData:
                     if retry is not None:
                         if retry.start is None:
                             day_data = retry.day
-                            if retry.save_pending:
-                                self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
-                                retry_days[day_date] = _LiveRetry(day_data, None)
+                            if day_data.is_entire():
+                                self.save_live_day(day_date, day_data, live_now, live_days, retry_days)
                             day_updates[day_date] = day_data
                             if request is not None:
                                 self.observe_live_day(request, day_data)

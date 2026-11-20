@@ -577,7 +577,7 @@ class Indicators:
         try:
             for date, day in day_updates.items():
                 if date in retry_days and day is not None and not day.is_incomplete_day and not day.is_entire():
-                    self.source_data.save_to_cache_verified(symbol, source_timeframe, day, date, self.time_end)
+                    self.source_data.save_live_day(date, day, self.time_end, live_days, retry_days)
         except Exception as error:
             request = _ohlcv_request(self, symbol)
             if request is not None and getattr(error, 'details', None) is None:
