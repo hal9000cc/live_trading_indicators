@@ -597,3 +597,53 @@ def test_timeout_after_mixed_page_retains_only_valid_rows(pool, wire, monkeypatc
     assert calls == [call("1h", DAY, 3), call("1h", "2022-07-01T03:00", 3)]
     assert wire.calls == []
     assert_details(raised.value, "read_failed", DAY, DAY_END, observed=observed)
+
+
+@pytest.mark.parametrize("field", range(1, 6), ids=["open", "high", "low", "close", "volume"])
+@pytest.mark.parametrize("layout", ["all-nested", "one-scalar", "one-nested"])
+def test_timeout_after_nested_page_preserves_exception_and_scalar_observations(
+        pool, wire, monkeypatch, field, layout):
+    rows = [[epoch(row[0]), *row[1:]] for row in hours(0, 1, 2)]
+    rows[1][-1] = 0  # A genuine zero-volume candle remains admissible.
+    for index, row in enumerate(rows):
+        if layout == "all-nested" or (layout == "one-scalar" and index != 1) or (
+                layout == "one-nested" and index == 1):
+            row[field] = [row[field]]
+    calls = []
+    failure = TimeoutError("interrupted page")
+    cause = OSError("transport cause")
+    transport_traceback = None
+
+    def fetch(symbol, timeframe, since, limit, params=None):
+        nonlocal transport_traceback
+        calls.append((symbol, timeframe, since, limit, params))
+        if len(calls) == 1:
+            return rows
+        try:
+            raise cause
+        except OSError:
+            try:
+                raise failure from cause
+            except TimeoutError:
+                transport_traceback = failure.__traceback__
+                raise
+
+    fixed = pool("ccxt.binance", DAY, DAY, request_trys=1, exchange_params={"limit": 3})
+    monkeypatch.setattr(fixed.source_data.online_source.exchange, "fetch_ohlcv", fetch)
+    with pytest.raises(TimeoutError) as raised:
+        fixed.OHLCV(SYMBOL, "1h", "2022-07-01T01:00", "2022-07-01T04:00")
+
+    assert raised.value is failure and raised.value.args == ("interrupted page",)
+    assert str(raised.value) == "interrupted page"
+    assert raised.value.__cause__ is cause and raised.value.__context__ is cause
+    tail = raised.value.__traceback__
+    while tail.tb_next is not None:
+        tail = tail.tb_next
+    assert tail is transport_traceback
+    assert calls == [call("1h", DAY, 3), call("1h", "2022-07-01T03:00", 3)]
+    assert wire.calls == []
+    observed = {"all-nested": (None, None),
+                "one-scalar": ("2022-07-01T01:00", "2022-07-01T01:00"),
+                "one-nested": ("2022-07-01T02:00", "2022-07-01T02:00")}[layout]
+    assert_details(raised.value, "read_failed", "2022-07-01T01:00", "2022-07-01T04:00:59.999",
+                   observed=observed)

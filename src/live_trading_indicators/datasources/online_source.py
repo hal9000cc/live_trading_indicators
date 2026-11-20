@@ -11,6 +11,11 @@ _active_read = ContextVar('ohlcv_source_read', default=None)
 
 
 def _valid_times(time, open_, high, low, close, volume):
+    # Nested fields can otherwise broadcast a two-dimensional mask over time.
+    # Reject their shape so partial-page diagnostics can inspect scalar neighbours.
+    if any(column.ndim != 1 or column.shape != time.shape
+           for column in (time, open_, high, low, close, volume)):
+        raise ValueError('OHLCV columns must be one-dimensional and equally sized')
     valid = (np.isfinite(open_) & np.isfinite(high) & np.isfinite(low) & np.isfinite(close)
              & np.isfinite(volume) & (open_ > 0) & (close > 0) & (volume >= 0)
              & (high >= open_) & (high >= close) & (low <= open_) & (low <= close))
