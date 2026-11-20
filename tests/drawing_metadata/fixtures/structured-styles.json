@@ -1,0 +1,471 @@
+{
+  "examples": {
+    "ADX": {
+      "series_scales": {
+        "adx": "adx",
+        "p_di": "adx",
+        "m_di": "adx"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "adx"
+        },
+        {
+          "kind": "line",
+          "field": "p_di"
+        },
+        {
+          "kind": "line",
+          "field": "m_di"
+        }
+      ]
+    },
+    "ATR": {
+      "series_scales": {
+        "tr": "atr",
+        "atr": "atr",
+        "atrp": "atrp"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "tr"
+        },
+        {
+          "kind": "line",
+          "field": "atr"
+        },
+        {
+          "kind": "line",
+          "field": "atrp"
+        }
+      ]
+    },
+    "Aroon": {
+      "series_scales": {
+        "up": "aroon",
+        "down": "aroon",
+        "oscillator": "aroon_oscillator"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "up"
+        },
+        {
+          "kind": "line",
+          "field": "down"
+        },
+        {
+          "kind": "line",
+          "field": "oscillator"
+        }
+      ]
+    },
+    "Awesome": {
+      "series_scales": {
+        "awesome": "awesome"
+      },
+      "layers": [
+        {
+          "kind": "bars",
+          "field": "awesome",
+          "color_by": "increment"
+        }
+      ]
+    },
+    "BollingerBands": {
+      "series_scales": {
+        "mid_line": "price",
+        "up_line": "price",
+        "down_line": "price",
+        "z_score": "z_score"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "mid_line"
+        },
+        {
+          "kind": "line",
+          "field": "up_line"
+        },
+        {
+          "kind": "line",
+          "field": "down_line"
+        },
+        {
+          "kind": "line",
+          "field": "z_score"
+        }
+      ]
+    },
+    "CCI": {
+      "series_scales": {
+        "cci": "cci"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "cci"
+        },
+        {
+          "kind": "level",
+          "scale": "cci",
+          "value": -100
+        },
+        {
+          "kind": "level",
+          "scale": "cci",
+          "value": 100
+        }
+      ]
+    },
+    "Chandelier": {
+      "series_scales": {
+        "exit_short": "price",
+        "exit_long": "price"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "exit_short"
+        },
+        {
+          "kind": "line",
+          "field": "exit_long"
+        }
+      ]
+    },
+    "Keltner": {
+      "series_scales": {
+        "mid_line": "price",
+        "up_line": "price",
+        "down_line": "price",
+        "width": "width"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "mid_line"
+        },
+        {
+          "kind": "line",
+          "field": "up_line"
+        },
+        {
+          "kind": "line",
+          "field": "down_line"
+        },
+        {
+          "kind": "line",
+          "field": "width"
+        }
+      ]
+    },
+    "MACD": {
+      "series_scales": {
+        "macd": "macd",
+        "signal": "macd",
+        "hist": "macd"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "macd"
+        },
+        {
+          "kind": "line",
+          "field": "signal"
+        },
+        {
+          "kind": "bars",
+          "field": "hist"
+        }
+      ]
+    },
+    "MFI": {
+      "series_scales": {
+        "mfi": "mfi"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "mfi"
+        },
+        {
+          "kind": "level",
+          "scale": "mfi",
+          "value": 20
+        },
+        {
+          "kind": "level",
+          "scale": "mfi",
+          "value": 80
+        },
+        {
+          "kind": "axis_limits",
+          "scale": "mfi",
+          "min": 0,
+          "max": 100
+        }
+      ]
+    },
+    "OBV": {
+      "series_scales": {
+        "OBV": "obv"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "OBV"
+        }
+      ]
+    },
+    "OHLCV": {
+      "series_scales": {
+        "open": "price",
+        "high": "price",
+        "low": "price",
+        "close": "price",
+        "volume": "volume"
+      },
+      "layers": [
+        {
+          "kind": "candles",
+          "open": "open",
+          "high": "high",
+          "low": "low",
+          "close": "close"
+        },
+        {
+          "kind": "bars",
+          "field": "volume"
+        }
+      ]
+    },
+    "OHLCVM": {
+      "series_scales": {
+        "open": "price",
+        "high": "price",
+        "low": "price",
+        "close": "price",
+        "volume": "volume",
+        "mv_price": "price"
+      },
+      "layers": [
+        {
+          "kind": "candles",
+          "open": "open",
+          "high": "high",
+          "low": "low",
+          "close": "close"
+        },
+        {
+          "kind": "bars",
+          "field": "volume"
+        },
+        {
+          "kind": "bar_level",
+          "field": "mv_price"
+        }
+      ]
+    },
+    "ParabolicSAR": {
+      "series_scales": {
+        "sar": "price",
+        "signal": "sar_signal"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "sar"
+        },
+        {
+          "kind": "line",
+          "field": "signal"
+        }
+      ]
+    },
+    "ROC": {
+      "series_scales": {
+        "roc": "roc",
+        "smooth_roc": "roc"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "roc"
+        },
+        {
+          "kind": "line",
+          "field": "smooth_roc"
+        }
+      ]
+    },
+    "RSI": {
+      "series_scales": {
+        "rsi": "rsi"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "rsi"
+        },
+        {
+          "kind": "level",
+          "scale": "rsi",
+          "value": 30
+        },
+        {
+          "kind": "level",
+          "scale": "rsi",
+          "value": 70
+        },
+        {
+          "kind": "axis_limits",
+          "scale": "rsi",
+          "min": 0,
+          "max": 100
+        }
+      ]
+    },
+    "Stochastic": {
+      "series_scales": {
+        "value_d": "stochastic",
+        "value_k": "stochastic",
+        "oscillator": "stochastic"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "value_d",
+          "stroke": "dashed"
+        },
+        {
+          "kind": "line",
+          "field": "value_k"
+        },
+        {
+          "kind": "line",
+          "field": "oscillator"
+        },
+        {
+          "kind": "level",
+          "scale": "stochastic",
+          "value": 20
+        },
+        {
+          "kind": "level",
+          "scale": "stochastic",
+          "value": 80
+        },
+        {
+          "kind": "axis_limits",
+          "scale": "stochastic",
+          "min": 0,
+          "max": 100
+        }
+      ]
+    },
+    "TRIX": {
+      "series_scales": {
+        "trix": "trix"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "trix"
+        }
+      ]
+    },
+    "WilliamsR": {
+      "series_scales": {
+        "williams_r": "williams_r"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "williams_r"
+        },
+        {
+          "kind": "level",
+          "scale": "williams_r",
+          "value": -80
+        },
+        {
+          "kind": "level",
+          "scale": "williams_r",
+          "value": -20
+        },
+        {
+          "kind": "axis_limits",
+          "scale": "williams_r",
+          "min": -100,
+          "max": 0
+        }
+      ]
+    },
+    "ZigZag": {
+      "series_scales": {
+        "pivots": "price",
+        "pivot_types": null
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "pivots",
+          "connect_gaps": true
+        }
+      ]
+    },
+    "EMA(value=volume)": {
+      "series_scales": {
+        "ema": "volume"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "ema",
+          "panel": "price"
+        }
+      ]
+    },
+    "MA(value=volume)": {
+      "series_scales": {
+        "move_average": "volume"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "move_average",
+          "panel": "price"
+        }
+      ]
+    },
+    "SMA(value=volume)": {
+      "series_scales": {
+        "sma": "volume"
+      },
+      "layers": [
+        {
+          "kind": "line",
+          "field": "sma",
+          "panel": "price"
+        }
+      ]
+    }
+  },
+  "rendering": {
+    "dedicated_panels": "Distinct scales ordered by first layer occurrence after price and volume.",
+    "background": "Candles use open/high/low/close roles. With candles, volume-scale bars supply the volume background.",
+    "bars": "Histogram has width one third of nominal timeframe; increment-colored bars have width 0.6 and are gray, green, red for unchanged, positive, negative consecutive deltas, respectively.",
+    "bar_level": "Draws a zero-height horizontal mark with nominal candle interval width at the field value.",
+    "connect_gaps": "A line joins the finite pivot points, skipping missing ones.",
+    "level": "A dotted constant across out.time. Identity is scale and value.",
+    "axis_limits": "Set explicit y-axis lower and upper limits. Identity is scale.",
+    "panel": "An optional explicit panel name takes precedence over the field scale.",
+    "volume_clusters": "Use the result's standard OHLCV fields as background and render the named peak; edges and weights remain available to clients."
+  }
+}

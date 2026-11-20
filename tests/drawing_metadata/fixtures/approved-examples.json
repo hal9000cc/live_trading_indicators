@@ -1,0 +1,181 @@
+{
+  "ichimoku": {
+    "schema_version": 1,
+    "series": {
+      "tenkan": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "kijun": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "chikou": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "senkou_a": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "senkou_b": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      }
+    },
+    "layers": [
+      {
+        "kind": "line",
+        "field": "tenkan",
+        "group": "ichimoku"
+      },
+      {
+        "kind": "line",
+        "field": "kijun",
+        "group": "ichimoku"
+      },
+      {
+        "kind": "line",
+        "field": "chikou",
+        "group": "ichimoku"
+      },
+      {
+        "kind": "line",
+        "field": "senkou_a",
+        "group": "ichimoku",
+        "stroke": "dashed"
+      },
+      {
+        "kind": "line",
+        "field": "senkou_b",
+        "group": "ichimoku",
+        "stroke": "dashed"
+      },
+      {
+        "kind": "cloud",
+        "a": "senkou_a",
+        "b": "senkou_b",
+        "group": "ichimoku"
+      }
+    ]
+  },
+  "adl_none": {
+    "schema_version": 1,
+    "series": {
+      "adl": {
+        "rank": 1,
+        "unit": "volume",
+        "scale": "adl",
+        "range": null
+      }
+    },
+    "layers": [
+      {
+        "kind": "line",
+        "field": "adl",
+        "group": "adl"
+      }
+    ]
+  },
+  "adl_14": {
+    "schema_version": 1,
+    "series": {
+      "adl": {
+        "rank": 1,
+        "unit": "volume",
+        "scale": "adl",
+        "range": null
+      },
+      "adl_smooth": {
+        "rank": 1,
+        "unit": "volume",
+        "scale": "adl",
+        "range": null
+      }
+    },
+    "layers": [
+      {
+        "kind": "line",
+        "field": "adl",
+        "group": "adl"
+      },
+      {
+        "kind": "line",
+        "field": "adl_smooth",
+        "group": "adl",
+        "smooth_of": "adl"
+      }
+    ]
+  },
+  "volume_clusters": {
+    "schema_version": 1,
+    "series": {
+      "open": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "high": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "low": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "close": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "mv_price": {
+        "rank": 1,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "volume": {
+        "rank": 1,
+        "unit": "volume",
+        "scale": "volume",
+        "range": null
+      },
+      "clusters_price": {
+        "rank": 2,
+        "unit": "price",
+        "scale": "price",
+        "range": null
+      },
+      "clusters_volume": {
+        "rank": 2,
+        "unit": "volume",
+        "scale": "volume",
+        "range": null
+      }
+    },
+    "layers": [
+      {
+        "kind": "volume_clusters",
+        "edges": "clusters_price",
+        "weights": "clusters_volume",
+        "peak": "mv_price"
+      }
+    ]
+  }
+}

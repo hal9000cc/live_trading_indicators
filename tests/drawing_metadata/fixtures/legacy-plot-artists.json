@@ -1,0 +1,144 @@
+{
+  "base": "b4d1b38ef0b9888efd57253407698be4c197878f",
+  "plots": {
+    "ADL": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["adl"], "levels": [], "patches": 0, "collections": 0, "limits": [-13.491154784311718, 30.866509714316887]}
+    ],
+    "ADX": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["adx", "m_di", "p_di"], "levels": [], "patches": 0, "collections": 0, "limits": [-3.3768510783795462, 78.8190374752179]}
+    ],
+    "ATR": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["atr", "tr"], "levels": [], "patches": 0, "collections": 0, "limits": [3.9500004896724645, 5.049989716878241]},
+      {"labels": ["atrp"], "levels": [], "patches": 0, "collections": 0, "limits": [3.844681020615155, 5.791333064239103]}
+    ],
+    "Aroon": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["down", "up"], "levels": [], "patches": 0, "collections": 0, "limits": [-5.0, 105.0]},
+      {"labels": ["oscillator"], "levels": [], "patches": 0, "collections": 0, "limits": [-110.0, 110.0]}
+    ],
+    "Awesome": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": [], "levels": [], "patches": 207, "collections": 0, "limits": [-19.058511960285742, 19.33844797299558]}
+    ],
+    "BollingerBands": [
+      {"labels": ["down_line", "mid_line", "up_line"], "levels": [], "patches": 480, "collections": 0, "limits": [73.02412225548856, 125.89783010354047]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["z_score"], "levels": [], "patches": 0, "collections": 0, "limits": [-3.119388496678366, 3.095833055020925]}
+    ],
+    "CCI": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["cci"], "levels": [-100.0, 100.0], "patches": 0, "collections": 0, "limits": [-237.34828226119214, 241.62673822478635]}
+    ],
+    "Chandelier": [
+      {"labels": ["exit_long", "exit_short"], "levels": [], "patches": 480, "collections": 0, "limits": [74.92746775957006, 123.7067525368314]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "EMA": [
+      {"labels": ["ema"], "levels": [], "patches": 480, "collections": 0, "limits": [1.0482049137877896, 125.4712362123769]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "Ichimoku": [
+      {"labels": ["chikou", "kijun", "senkou_a", "senkou_b", "tenkan"], "levels": [], "patches": 480, "collections": 2, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "Keltner": [
+      {"labels": ["down_line", "mid_line", "up_line"], "levels": [], "patches": 480, "collections": 0, "limits": [76.50481956158583, 122.56362402626087]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["width"], "levels": [], "patches": 0, "collections": 0, "limits": [0.07736855547263338, 0.1139510900872257]}
+    ],
+    "MA": [
+      {"labels": ["move_average"], "levels": [], "patches": 480, "collections": 0, "limits": [1.8842178059688566, 125.43142607465398]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "MACD": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["macd", "signal"], "levels": [], "patches": 240, "collections": 0, "limits": [-7.159631497972337, 6.760008687569505]}
+    ],
+    "MFI": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["mfi"], "levels": [20.0, 80.0], "patches": 0, "collections": 0, "limits": [0.0, 100.0]}
+    ],
+    "OBV": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["OBV"], "levels": [], "patches": 0, "collections": 0, "limits": [-346.15, 97.15]}
+    ],
+    "OHLCV": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "OHLCVM": [
+      {"labels": [], "levels": [], "patches": 720, "collections": 0, "limits": [100.0, 118.9]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 192.15]}
+    ],
+    "ParabolicSAR": [
+      {"labels": ["sar"], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["signal"], "levels": [], "patches": 0, "collections": 0, "limits": [-1.1, 1.1]}
+    ],
+    "ROC": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["roc", "smooth_roc"], "levels": [], "patches": 0, "collections": 0, "limits": [-0.22378631654752634, 0.27165641666541795]}
+    ],
+    "RSI": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["rsi"], "levels": [30.0, 70.0], "patches": 0, "collections": 0, "limits": [0.0, 100.0]}
+    ],
+    "SMA": [
+      {"labels": ["sma"], "levels": [], "patches": 480, "collections": 0, "limits": [1.8842178059688566, 125.43142607465398]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "Stochastic": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["oscillator", "value_d", "value_k"], "levels": [20.0, 80.0], "patches": 0, "collections": 0, "limits": [0.0, 100.0]}
+    ],
+    "Supertrend": [
+      {"labels": ["sumpertrend_mid", "supertrend"], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "TEMA": [
+      {"labels": ["tema"], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "TRIX": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["trix"], "levels": [], "patches": 0, "collections": 0, "limits": [-0.9920292517676204, 1.0100463850459933]}
+    ],
+    "VWAP": [
+      {"labels": ["vwap"], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "VWMA": [
+      {"labels": ["vwma"], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "VolumeOsc": [
+      {"labels": ["osc"], "levels": [], "patches": 480, "collections": 0, "limits": [-34.69015859372048, 127.17306304606777]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ],
+    "WilliamsR": [
+      {"labels": [], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]},
+      {"labels": ["williams_r"], "levels": [-80.0, -20.0], "patches": 0, "collections": 0, "limits": [-100.0, 0.0]}
+    ],
+    "ZigZag": [
+      {"labels": ["pivots"], "levels": [], "patches": 480, "collections": 0, "limits": [79.15023847986151, 121.8489141506609]},
+      {"labels": [], "levels": [], "patches": 240, "collections": 0, "limits": [0.0, 17.85]}
+    ]
+  }
+}
