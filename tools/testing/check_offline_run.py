@@ -220,7 +220,8 @@ def main(argv=None):
     except (OSError, OfflineReportError, SyntaxError, json.JSONDecodeError) as exc:
         print(f"Offline report rejected: {exc}", file=sys.stderr)
         return 1
-    label = "Complete ordinary offline report" if args.profile == "full" else "Small producer-only report (not full gate)"
+    label = ("Complete ordinary offline report" if args.profile == "full"
+             else "Small producer-only report (not full gate)")
     print(label + ": " + json.dumps(counts, sort_keys=True))
     print("Executed source contexts: " + json.dumps(routing, sort_keys=True))
     return 0

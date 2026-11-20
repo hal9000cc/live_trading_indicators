@@ -243,6 +243,7 @@ def validate_routing(report_path, inventory, *, profile="full"):
 
 
 def _validate_routing(report_path, inventory, profile):
+    require(profile in ("full", "producer-smoke"), "unknown routing profile")
     root = Path(__file__).resolve().parents[2]
     side_path = Path(str(report_path) + ".producer.json")
     side = load(side_path)
@@ -271,8 +272,9 @@ def _validate_routing(report_path, inventory, profile):
         if record is None:
             require(name == "prepare", "missing root import")
         else:
-            require(record == {"path": str(root / relative), "sha256": digest(git(root, "show", head + ":" + relative))},
-                    "foreign root import/hash")
+            expected_import = {"path": str(root / relative),
+                               "sha256": digest(git(root, "show", head + ":" + relative))}
+            require(record == expected_import, "foreign root import/hash")
             require(digest((root / relative).read_bytes()) == record["sha256"], "dirty root source")
     xml = report_path.read_bytes()
     require(digest(xml) == side["root_xml_sha256"], "root XML hash mismatch")
@@ -298,8 +300,8 @@ def _validate_routing(report_path, inventory, profile):
     require(load(directory / "root-invocation.json") == identity, "foreign/stale root invocation")
     report = load(path)
     check_context(root, report, identity, directory)
-    require(dt.datetime.fromisoformat(report["identity"]["finished_at"]) <= dt.datetime.fromisoformat(side["finished_at"]),
-            "child outlived root completion")
+    child_finish = dt.datetime.fromisoformat(report["identity"]["finished_at"])
+    require(child_finish <= dt.datetime.fromisoformat(side["finished_at"]), "child outlived root completion")
     roots = [report[label]["root"] for label in ("producer", "runtime")]
     require(side["cleanup"] == {"fixture_roots": roots, "removed": True}, "missing cleanup receipt")
     return {"producer": 140, "runtime": 8, "profile": profile, "head": head}
