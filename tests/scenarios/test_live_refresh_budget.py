@@ -870,3 +870,200 @@ def test_retry_only_valid_ohlcv_can_replace_genuine_zero_volume(
     assert_hourly_restart(pools, source, sqlite_reads, start, database, expected[:24], **options)
     assert_rows(persisted, expected[:24])
     assert_rows(recovered, expected)
+
+
+def fix4_hourly_rows(start, step=HOUR, count=25, offset=0):
+    # The FIX3 review vector uses offset zero and i = 0..24.
+    return [(start + i * step, 100 + offset + i, 105 + offset + i,
+             98 + offset + i, 102 + offset + i, 10 + offset + i)
+            for i in range(count)]
+
+
+def assert_fix4_tail(calls, closed_reads, rows, key, previous_open, step, new_intervals):
+    assert_tail_budget(calls, closed_reads, previous_open, step, new_intervals)
+    assert len(calls) <= 1, calls
+    for call in calls:
+        assert (call.symbol.lower(), call.timeframe) == key
+        assert call.response_rows == sum(call.start <= row[0] <= call.end for row in rows)
+
+
+@pytest.mark.usefixtures("default_hourly_batch")
+@pytest.mark.parametrize("restore", [False, True], ids=["raw-gap", "restored-gap"])
+@pytest.mark.parametrize("refresh_with_ohlcv", [False, True], ids=["sma-repeat", "sma-ohlcv-sma"])
+def test_warmed_sma_recovers_late_closed_candle(
+        clock, local_source, pools, sqlite_reads, restore, refresh_with_ohlcv):
+    start = utc("2025-01-01")
+    midnight = start + DAY
+    rows = fix4_hourly_rows(start)
+    missing = rows[:23] + rows[24:]
+    key = ("coin", "1h")
+    source = local_source([{key: state} for state in (missing, rows)], history_start=start)
+    pool = pools(start, with_incomplete_bar=False, restore_empty_bars=restore)
+    clock.set(midnight + np.timedelta64(5, "s"))
+
+    def read_sma():
+        return pool.SMA(*key, period=2)
+
+    labels = [row[0] for row in rows[:24]]
+    prefix = [np.nan] + [102.5 + i for i in range(22)]
+    expected_before = prefix + [124 if restore else np.nan]
+    expected_after = prefix + [124.5]
+    first = read_sma()
+    assert_values(first, labels, sma=expected_before)
+
+    source.select(1)
+    clock.advance(np.timedelta64(5, "s"))
+    if refresh_with_ohlcv:
+        direct, calls, closed_reads = measure_refresh(
+            lambda: pool.OHLCV(*key), source, sqlite_reads, clock, "ohlcv-publishes-23")
+        assert_rows(direct, rows[:24])
+        assert_fix4_tail(calls, closed_reads, rows, key, midnight, HOUR, 0)
+        (call,) = calls
+        assert call.start <= labels[-1] <= call.end
+        assert_values(first, labels, sma=expected_before)
+
+    actual, calls, closed_reads = measure_refresh(read_sma, source, sqlite_reads, clock, "late-sma")
+    assert_values(actual, labels, sma=expected_after)
+    assert_values(first, labels, sma=expected_before)
+    assert_fix4_tail(calls, closed_reads, rows, key, midnight, HOUR, 0)
+    if not refresh_with_ohlcv:
+        (call,) = calls
+        assert call.start <= labels[-1] <= call.end
+
+    current, calls, closed_reads = measure_refresh(
+        lambda: pool.OHLCV(*key), source, sqlite_reads, clock, "ohlcv-after-late-sma")
+    assert_rows(current, rows[:24])
+    assert_fix4_tail(calls, closed_reads, rows, key, midnight, HOUR, 0)
+    assert_values(first, labels, sma=expected_before)
+    assert_values(actual, labels, sma=expected_after)
+    if refresh_with_ohlcv:
+        assert_rows(direct, rows[:24])
+
+
+@pytest.mark.parametrize("history_days", [1, 3], ids=["one-day", "three-days"])
+@pytest.mark.parametrize("hour", ["00:02", "12:00", "23:00"])
+@pytest.mark.parametrize("incomplete", [False, True], ids=["closed", "current"])
+def test_sma_minute_refresh_budget(
+        clock, local_source, pools, sqlite_reads, history_days, hour, incomplete):
+    opened = utc(f"2025-01-04T{hour}")
+    start = utc("2025-01-04") - history_days * DAY
+    key = ("coin", "1m")
+    initial = raw_rows(start, opened + MINUTE, MINUTE)
+    _, open_, high, low, close, volume = initial[-1]
+    revised = (opened, open_, high + 20, low - 1, close + 10, volume + 1)
+    following = (opened + MINUTE, close + 9, close + 30, close + 8, close + 20, volume + 2)
+    corrected = initial[:-1] + [revised]
+    states = (initial, corrected, corrected + [following])
+    source = local_source([{key: state} for state in states], history_start=start)
+    clock.set(opened + np.timedelta64(5, "s"))
+    pool = pools(start, with_incomplete_bar=incomplete, restore_empty_bars=False)
+
+    def read_sma():
+        return pool.SMA(*key, period=2)
+
+    snapshots = [(read_sma(), initial)]
+    observations = []
+    for name, state, new_intervals, seconds in (
+        ("repeat", 0, 0, 5), ("correction", 1, 0, 10), ("next", 2, 1, 10)
+    ):
+        source.select(state)
+        clock.set(opened + new_intervals * MINUTE + np.timedelta64(seconds, "s"))
+        actual, calls, closed_reads = measure_refresh(read_sma, source, sqlite_reads, clock, f"sma-{name}")
+        snapshots.append((actual, states[state]))
+        observations.append((calls, closed_reads, states[state], new_intervals))
+
+    for snapshot, published in snapshots:
+        visible = published if incomplete else published[:-1]
+        manual = [np.nan] + [(previous[4] + candle[4]) / 2
+                             for previous, candle in zip(visible, visible[1:])]
+        assert_values(snapshot, [row[0] for row in visible], sma=manual)
+    for calls, closed_reads, published, new_intervals in observations:
+        assert_fix4_tail(calls, closed_reads, published, key, opened, MINUTE, new_intervals)
+        # Dense input makes the source interval's size and delivered rows observable.
+        assert len(calls) == 1, calls
+        (call,) = calls
+        assert call.response_rows == 2 + new_intervals
+        assert call.start <= opened - MINUTE <= opened + new_intervals * MINUTE <= call.end
+
+
+@pytest.mark.usefixtures("default_hourly_batch")
+def test_live_symbol_spellings_share_rollover_in_memory_and_sqlite(
+        clock, local_source, pools, sqlite_reads, tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    from live_trading_indicators import Timeframe
+    from support.source import SOURCE_ID
+
+    start = utc("2025-01-01")
+    midnight = start + DAY
+    series = {
+        ("coin", "1h"): fix4_hourly_rows(start),
+        ("other", "1h"): fix4_hourly_rows(start, offset=100),
+        ("coin", "2h"): fix4_hourly_rows(start, step=2 * HOUR, count=13, offset=200),
+    }
+    aliases = {("COIN", "1h"): series[("coin", "1h")], ("COIN", "2h"): series[("coin", "2h")]}
+    source = local_source([series | aliases], history_start=start)
+    database = tmp_path / "aliases.sqlite"
+    pool = pools(start, quotation_database=str(database), with_incomplete_bar=False, restore_empty_bars=False)
+    sequence = (("coin", "1h"), ("COIN", "1h"), ("other", "1h"), ("COIN", "2h"))
+    before_midnight = midnight - HOUR
+    clock.set(before_midnight + np.timedelta64(5, "s"))
+    snapshots = []
+
+    for spelling, timeframe in sequence:
+        rows = series[spelling.lower(), timeframe]
+        step = rows[1][0] - rows[0][0]
+        expected = [row for row in rows if row[0] + step <= before_midnight]
+        first, calls, closed_reads = measure_refresh(
+            lambda: pool.OHLCV(spelling, timeframe), source, sqlite_reads, clock, f"before-{spelling}-{timeframe}")
+        assert_rows(first, expected)
+        snapshots.append((first, expected))
+        if spelling == "COIN" and timeframe == "1h":
+            warm_alias = (calls, closed_reads, rows, (spelling.lower(), timeframe), before_midnight, step, 0)
+
+    clock.set(midnight + np.timedelta64(5, "s"))
+
+    def read_rollover(key, name, new_intervals):
+        spelling, timeframe = key
+        canonical = (spelling.lower(), timeframe)
+        rows = series[canonical]
+        step = rows[1][0] - rows[0][0]
+        result, calls, closed_reads = measure_refresh(
+            lambda: pool.OHLCV(*key), source, sqlite_reads, clock, f"{name}-{spelling}-{timeframe}")
+        snapshots.append((result, rows[:-1]))
+        assert_rows(result, rows[:-1])
+        assert_fix4_tail(calls, closed_reads, rows, canonical, midnight - new_intervals * step, step, new_intervals)
+
+    coin, alias, other, two_hour = sequence
+    read_rollover(coin, "first-rollover", 1)
+    read_rollover(alias, "after-lowercase-save", 0)
+    read_rollover(alias, "uppercase-repeat", 0)
+    read_rollover(other, "other-rollover", 1)
+    read_rollover(two_hour, "other-timeframe-rollover", 1)
+    assert_fix4_tail(*warm_alias)
+
+    day = start.astype("datetime64[D]")
+    day_number = int(day.astype(int))
+    keys = sorted((SOURCE_ID, symbol, Timeframe.cast(timeframe).value, day_number)
+                  for symbol, timeframe in series)
+    cache = pool.source_data.sql_bars_cache
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as stored:
+        assert stored.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert stored.execute("SELECT source, symbol, timeframe, day FROM quotes ORDER BY 1, 2, 3, 4").fetchall() == keys
+        before_repeats = stored.execute("SELECT * FROM quotes ORDER BY source, symbol, timeframe, day").fetchall()
+        for spelling, timeframe in sequence:
+            result = cache.load_day(SOURCE_ID, spelling, Timeframe.cast(timeframe), day)
+            assert_rows(result, series[spelling.lower(), timeframe][:-1])
+
+        # A real SQLite write would fail, even if it attempted to overwrite identical values.
+        cache.sl3base.execute("PRAGMA query_only=ON")
+        try:
+            for key in sequence:
+                read_rollover(key, "read-only-repeat", 0)
+        finally:
+            cache.sl3base.execute("PRAGMA query_only=OFF")
+        assert stored.execute("SELECT * FROM quotes ORDER BY source, symbol, timeframe, day").fetchall() == before_repeats
+
+    for snapshot, expected in snapshots:
+        assert_rows(snapshot, expected)
