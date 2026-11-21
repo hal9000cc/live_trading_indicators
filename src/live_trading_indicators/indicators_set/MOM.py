@@ -3,7 +3,6 @@ Momentum: the absolute change of a selected field over a fixed number of bars.""
 from types import SimpleNamespace
 
 import numpy as np
-from numba import njit
 
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
@@ -24,7 +23,6 @@ OUTPUT_SERIES = DRAWING.output_series()
 _VALUE_FIELDS = ('open', 'high', 'low', 'close', 'volume')
 
 
-@njit(cache=True)
 def mom_calculate(values, period):
 
     n = len(values)
@@ -32,13 +30,18 @@ def mom_calculate(values, period):
 
     # The first min(period, n) bars have no bar period bars earlier; when the
     # whole history is no longer than the period every value stays NaN.
-    warmup = period if period < n else n
-    result[:warmup] = np.nan
+    if period >= n:
+        result[:] = np.nan
+        return result
+
+    result[:period] = np.nan
 
     # A plain two-point difference: NaN on either endpoint yields NaN and NaN
     # between the endpoints has no effect. No window sum, division or smoothing.
-    for t in range(period, n):
-        result[t] = values[t] - values[t - period]
+    # values[:n - period] is the same view as values[:-period] for every
+    # reachable period >= 1 and keeps a direct period == 0 call zeroing the
+    # result, exactly like the measured Numba loop it replaces.
+    np.subtract(values[period:], values[:n - period], out=result[period:])
 
     return result
 
