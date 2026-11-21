@@ -1,6 +1,7 @@
 """Compatibility oracle captured on b4d1b38 via module and public result reads."""
 from importlib import import_module
 import json
+from os.path import splitext
 
 import live_trading_indicators as lti
 import pytest
@@ -8,6 +9,17 @@ import pytest
 from .fixtures_data import CALLS, FIXTURES, indicator_name, result_for
 
 BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
+
+# Approved additions to the strict catalog since the b4d1b38 capture. Every historical
+# name stays required; nothing else may appear. TASK-036 adds Momentum and nothing more.
+APPROVED_ADDITIONS = ("MOM",)
+
+
+def expected_modules():
+    # indicators_list() sorts module file names, so reproduce that rule here: the frozen
+    # names keep their captured order and only the approved additions are new.
+    names = [f"{name}.py" for name in (*BASELINE["modules"], *APPROVED_ADDITIONS)]
+    return [splitext(name)[0] for name in sorted(names)]
 
 
 def typed(value):
@@ -20,7 +32,16 @@ def typed(value):
 
 
 def test_all_builtins_accounted_for():
-    assert lti.indicators_list() == BASELINE["modules"]
+    assert lti.indicators_list() == expected_modules()
+
+
+def test_only_approved_indicators_were_added_to_the_strict_catalog():
+    # Keep the frozen comparison strict: no silent removal, rename or extra module.
+    names = lti.indicators_list()
+    assert set(BASELINE["modules"]) <= set(names), sorted(set(BASELINE["modules"]) - set(names))
+    assert set(names) - set(BASELINE["modules"]) == set(APPROVED_ADDITIONS), \
+        sorted(set(names) - set(BASELINE["modules"]))
+    assert len(names) == len(set(names)) == len(BASELINE["modules"]) + len(APPROVED_ADDITIONS)
 
 
 @pytest.mark.parametrize("case", BASELINE["cases"])
