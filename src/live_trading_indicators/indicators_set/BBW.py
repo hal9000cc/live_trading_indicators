@@ -86,10 +86,11 @@ def rolling_extreme(values, window, warmup, find_max):
 
 def _rolling_extreme(values, length, find_max):
 
-    # A window longer than the whole history never warms up, and passing such a
-    # Python integer to Numba could overflow. Both limits are already int64-safe.
+    # Pine reports the window over the bars available when its length exceeds
+    # the bars in history, so such a window never waits for warmup. Clamping to
+    # the bar count also keeps both integer arguments far from Numba overflow.
     if length > values.size:
-        return np.full(values.size, np.nan, dtype=np.float64)
+        return rolling_extreme(values, values.size, 0, find_max)
     return rolling_extreme(values, length, length - 1, find_max)
 
 
