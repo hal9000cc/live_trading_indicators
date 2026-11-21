@@ -1,10 +1,10 @@
 """BollingerBands(period=20, deviation=2, ma_type='sma', value='close')
 Bollinger bands."""
 import numpy as np
-import numba as nb
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
+from ..rolling_statistics import calc_std_deviations
 
 DRAWING = DrawingDeclaration({
     'mid_line': Output(source_parameter='value', legacy_type='price'),
@@ -18,19 +18,6 @@ DRAWING = DrawingDeclaration({
     {'kind': 'line', 'field': 'z_score'},
 ))
 OUTPUT_SERIES = DRAWING.output_series()
-
-
-@nb.njit(cache=True)
-def calc_std_deviations(values, period):
-
-    values_len = len(values)
-
-    result = np.empty(values_len)
-    result[:period - 1] = np.nan
-    for i in range(period, values_len + 1):
-        result[i - 1] = values[i - period: i].std()
-
-    return result
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=20, deviation=2, ma_type='sma', value='close'):

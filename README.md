@@ -323,6 +323,7 @@ print(lti.help())
 - ROC(period=14, ma_period=14, ma_type='sma', value='close') - Rate of Change.
 - RSI(period=, ma_type='mma', value='close') - Relative strength index.
 - SMA(period=, value='close') - Simple moving average.
+- StdDev(period=20, value='close', ddof=0) - Standard deviation of the selected field over the last observations, NaN values skipped: ddof 0 is the population value, 1 the sample value.
 - Stochastic(period=, period_d=, smooth=3, ma_type='sma') - Stochastic oscillator.
 - Supertrend(period=10, multipler=3, ma_type='mma') - Supertrend indicator.
 - TEMA(period=, value='close') - Triple exponential moving average.
