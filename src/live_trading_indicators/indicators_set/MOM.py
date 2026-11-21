@@ -53,6 +53,10 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, perio
 
     if not isinstance(value, str) or value not in _VALUE_FIELDS:
         raise LTIExceptionBadParameterValue(f"value must be one of {', '.join(_VALUE_FIELDS)}")
+    try:
+        hash(value)
+    except TypeError:
+        raise LTIExceptionBadParameterValue('value must be hashable') from None
 
     return indicators.get_indicator_out_cached(
         'MOM', _cached_calculation, symbol, timeframe,
@@ -64,7 +68,9 @@ def _calculate(indicators, symbol, timeframe, out_for_grow, period=10, value='cl
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
     source_values = ohlcv.data[value]
 
-    mom = mom_calculate(source_values, period)
+    # Larger periods all produce the same empty warmup, and need not fit in
+    # Numba's integer argument. Keep the original period in cache and metadata.
+    mom = mom_calculate(source_values, min(period, len(source_values)))
 
     return IndicatorData({
         'indicators': indicators,

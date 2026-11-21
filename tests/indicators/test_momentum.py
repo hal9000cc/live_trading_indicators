@@ -486,6 +486,39 @@ def test_numpy_integer_period_is_accepted():
         assert not vector_problems(result.mom, reference.mom)
 
 
+@pytest.mark.parametrize('period', [
+    pytest.param(2**64, id='python-int-beyond-uint64'),
+    pytest.param(np.uint64(2**64 - 1), id='numpy-uint64-max'),
+])
+def test_large_valid_period_preserves_metadata_and_returns_all_nan(period):
+    frame = make_frame(closes=CLOSE_MANUAL)
+    pool = offline_pool(frame)
+    warm = pool.MOM(period=1).mom.copy()
+    result = pool.MOM(period=period)
+    assert_mom(result, frame.close.to_numpy(dtype=np.float64), int(period),
+               time_axis=time_of(frame), value='close', label='large valid period')
+    assert type(result.parameters['period']) is int
+    assert result.parameters['period'] == int(period)
+    assert result.mom.shape == (6,) and np.isnan(result.mom).all()
+    assert not vector_problems(pool.MOM(period=1).mom, warm)
+
+
+def test_unhashable_valid_field_is_rejected_before_cache_lookup(monkeypatch):
+    class Field(str):
+        __hash__ = None
+
+    pool = offline_pool(make_frame(closes=CLOSE_MANUAL))
+    warm = pool.MOM(period=1, value='close').mom.copy()
+    with monkeypatch.context() as patch:
+        def unexpected_cache_lookup(*args, **kwargs):
+            pytest.fail('invalid value reached the indicator cache')
+
+        patch.setattr(pool, 'get_indicator_out_cached', unexpected_cache_lookup)
+        with pytest.raises(LTIExceptionBadParameterValue):
+            pool.MOM(period=1, value=Field('close'))
+    assert not vector_problems(pool.MOM(period=1, value='close').mom, warm)
+
+
 def test_output_is_an_absolute_difference_not_a_normalized_series():
     small, large = make_frame(count=16), make_frame(count=16, factor=8.0)
     small_pool, large_pool = offline_pool(small), offline_pool(large)
