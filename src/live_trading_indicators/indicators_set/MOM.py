@@ -45,6 +45,11 @@ def mom_calculate(values, period):
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, period=10, value='close'):
 
+    # Check the supplied object before int() can erase an unhashable subclass.
+    try:
+        hash(period)
+    except TypeError:
+        raise LTIExceptionBadParameterValue('period must be hashable') from None
     if isinstance(period, np.integer) and period.dtype.kind in ('i', 'u'):
         period = int(period)
     if isinstance(period, bool) or not isinstance(period, int) or period < 1:

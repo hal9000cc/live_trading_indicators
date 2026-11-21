@@ -519,6 +519,22 @@ def test_unhashable_valid_field_is_rejected_before_cache_lookup(monkeypatch):
     assert not vector_problems(pool.MOM(period=1, value='close').mom, warm)
 
 
+def test_unhashable_integer_period_is_rejected_before_normalization_and_cache(monkeypatch):
+    class Period(int):
+        __hash__ = None
+
+    pool = offline_pool(make_frame(closes=CLOSE_MANUAL))
+    warm = pool.MOM(period=1, value='close').mom.copy()
+    with monkeypatch.context() as patch:
+        def unexpected_cache_lookup(*args, **kwargs):
+            pytest.fail('unhashable period reached the indicator cache')
+
+        patch.setattr(pool, 'get_indicator_out_cached', unexpected_cache_lookup)
+        with pytest.raises(LTIExceptionBadParameterValue):
+            pool.MOM(period=Period(1), value='close')
+    assert not vector_problems(pool.MOM(period=1, value='close').mom, warm)
+
+
 def test_output_is_an_absolute_difference_not_a_normalized_series():
     small, large = make_frame(count=16), make_frame(count=16, factor=8.0)
     small_pool, large_pool = offline_pool(small), offline_pool(large)
