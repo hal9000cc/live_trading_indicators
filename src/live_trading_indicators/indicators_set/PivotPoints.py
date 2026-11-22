@@ -154,6 +154,12 @@ def _row_levels(time, keys, high, low, close, pivot_timeframe):
 
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, pivot_timeframe='1d'):
+    if not isinstance(pivot_timeframe, (str, Timeframe)):
+        raise LTIExceptionBadParameterValue('pivot_timeframe must be a string or Timeframe')
+    try:
+        hash(pivot_timeframe)
+    except TypeError:
+        raise LTIExceptionBadParameterValue('pivot_timeframe must be hashable') from None
     timeframe = Timeframe.cast(timeframe)
     pivot_timeframe = Timeframe.cast(pivot_timeframe)
     _require_nested(timeframe, pivot_timeframe)
