@@ -1149,3 +1149,37 @@ def test_legacy_bands_scaled_norm_keeps_finite_extreme_results(values):
     expected = statistics.pstdev(values)
     np.testing.assert_array_equal(np.isnan(result), [True] * (len(values) - 1) + [False])
     assert result[-1] == pytest.approx(expected, rel=1e-14, abs=0)
+
+
+@pytest.mark.parametrize('dtype, values, expected', [
+    (np.bool_, [True, False, False, True], [math.nan, 0.5, 0.0, 0.5]),
+    (np.complex64, [1+2j, 2-1j, 2-1j, 1+2j],
+     [math.nan, math.sqrt(2.5), 0.0, math.sqrt(2.5)]),
+    (np.complex128, [1+2j, 2-1j, 2-1j, 1+2j],
+     [math.nan, math.sqrt(2.5), 0.0, math.sqrt(2.5)]),
+])
+@pytest.mark.parametrize('readonly', [False, True])
+@pytest.mark.parametrize('keywords', [False, True])
+def test_legacy_bands_boolean_and_complex_dtype_compatibility(dtype, values, expected,
+                                                             readonly, keywords):
+    source = np.array(values, dtype=dtype)
+    source.flags.writeable = not readonly
+    original = source.tobytes()
+    result = (calc_std_deviations(values=source, period=2) if keywords
+              else calc_std_deviations(source, 2))
+    assert result.dtype == np.float64
+    np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
+    np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0, equal_nan=True)
+    assert source.tobytes() == original
+    assert source.flags.writeable == (not readonly)
+
+
+@pytest.mark.parametrize('dtype', [np.complex64, np.complex128])
+@pytest.mark.parametrize('missing', [complex(math.nan, 0), complex(0, math.nan)])
+def test_legacy_bands_complex_nan_component_poisons_only_containing_windows(dtype, missing):
+    source = np.array([1+2j, missing, 2-1j, 2-1j, 1+2j], dtype=dtype)
+    source.flags.writeable = False
+    result = calc_std_deviations(source, 2)
+    expected = [math.nan, math.nan, math.nan, 0.0, math.sqrt(2.5)]
+    np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
+    np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0, equal_nan=True)

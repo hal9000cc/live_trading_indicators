@@ -13,34 +13,38 @@ def _window_standard_deviation(window, ddof):
     if divisor <= 0:
         return np.nan
 
-    # Convert before subtraction: legacy callers may supply unsigned arrays.
+    # A common float64-component accumulator also accepts legacy boolean and
+    # complex arrays. Convert before subtraction to avoid unsigned wraparound.
     # Keep the mean relative to a shift, so half an ulp of the price is retained.
-    shift = float(window[0])
-    if not math.isfinite(shift):
+    shift = np.complex128(window[0])
+    if not math.isfinite(shift.real) or not math.isfinite(shift.imag):
         return np.nan
     largest_offset = 0.0
-    largest_value = abs(shift)
+    largest_value = max(abs(shift.real), abs(shift.imag))
     for j in range(count):
-        value = float(window[j])
-        if not math.isfinite(value):
+        value = np.complex128(window[j])
+        if not math.isfinite(value.real) or not math.isfinite(value.imag):
             return np.nan
-        largest_offset = max(largest_offset, abs(value - shift))
-        largest_value = max(largest_value, abs(value))
+        offset = value - shift
+        largest_offset = max(largest_offset, abs(offset.real), abs(offset.imag))
+        largest_value = max(largest_value, abs(value.real), abs(value.imag))
     if largest_offset == 0.0:
         return 0.0
     if not math.isfinite(largest_offset):
         # Opposite finite extremes can overflow the initial subtraction.
-        shift = 0.0
+        shift = 0.0j
         largest_offset = largest_value
 
     # Power-of-two scaling is exact, including when the scale itself would
     # overflow/underflow. Squaring the normalized offsets keeps the norm finite;
     # restore its exponent only after taking the square root.
     _, exponent = math.frexp(largest_offset)
-    total = 0.0
-    correction = 0.0
+    total = 0.0j
+    correction = 0.0j
     for j in range(count):
-        offset = math.ldexp(float(window[j]) - shift, -exponent)
+        difference = np.complex128(window[j]) - shift
+        offset = complex(math.ldexp(difference.real, -exponent),
+                         math.ldexp(difference.imag, -exponent))
         delta = offset - correction
         updated = total + delta
         correction = (updated - total) - delta
@@ -50,8 +54,12 @@ def _window_standard_deviation(window, ddof):
     squared_sum = 0.0
     correction = 0.0
     for j in range(count):
-        deviation = math.ldexp(float(window[j]) - shift, -exponent) - mean_offset
-        delta = deviation * deviation - correction
+        difference = np.complex128(window[j]) - shift
+        offset = complex(math.ldexp(difference.real, -exponent),
+                         math.ldexp(difference.imag, -exponent))
+        deviation = offset - mean_offset
+        # Complex variance uses squared magnitude; real inputs have zero imaginary part.
+        delta = (deviation.real * deviation.real + deviation.imag * deviation.imag) - correction
         updated = squared_sum + delta
         correction = (updated - squared_sum) - delta
         squared_sum = updated
