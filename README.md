@@ -384,6 +384,14 @@ ma22 = indicators.SMA('um/ethusdt', '1h', 'close', 22, 20220905, 20220915) # the
 #### 3. Real-time mode
 In this variant, when creating *Indicators*, only the start date is specified. The data is always received up to the current moment.
 When creating Indicators, you can specify *with_incomplete_bar=True*, then the data of the last, incomplete bar will be received. See the example above.
+#### 4. A DataFrame datasource defines the period
+When *Indicators* receives a Pandas *DataFrame*, the table itself sets the working period.
+Passing *time_begin*, *time_end* (any value other than None, including 0 and an empty string) or
+*with_incomplete_bar=True* to the constructor raises *LTIExceptionBadParameterValue* naming the
+argument. Sub-period filtering in each OHLCV or indicator call remains available.
+Before reading the table the constructor validates it: the columns *time*, *open*, *high*, *low*,
+*close*, and *volume* are required, and the first two rows must supply a pair of usable time marks
+to determine the timeframe. Otherwise *LTIExceptionBadOfflineDataSource* is raised with the reason.
 
 ### OHLCV error details
 
@@ -441,6 +449,16 @@ Sometimes the **ccxt** source may need additional parameters passed through *par
 ```python
 indicators = lti.Indicators('ccxt.okx', exchange_params={'limit': 300})
 ```
+### Datasource module
+The *datasource* argument of *Indicators* accepts both a string and a module object.
+A module of a built-in adapter is identified by its registered short name, so passing
+the binance module is equivalent to the 'binance' string: the same configuration, dates,
+datasource id and quote cache are used. A third-party module must provide
+*get_source(config, datasource_id, exchange_params)* and is identified by its full import
+name, so same-named modules from different packages keep separate persistent cache keys.
+The built-in ccxt adapter is parametrized by the exchange, so it is addressed only by a
+string such as *ccxt.bybit*; passing the bare ccxt module raises *LTIExceptionBadDatasource*
+with this hint.
 ### Types of move average
 live-trading-indicators supports the following types of moving averages:
 - 'sma' - simple move average

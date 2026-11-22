@@ -15,6 +15,10 @@ from ..datasources.history_bounds import EMPTY, MILLISECOND, UNKNOWN, known
 
 logger = logging.getLogger(__name__)
 
+_OFFLINE_DATASOURCE_ID = 'pandas'
+
+_OFFLINE_REQUIRED_COLUMNS = ('time', 'open', 'high', 'low', 'close', 'volume')
+
 
 def _history_bounds_now():
     return np.datetime64(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None), TIME_TYPE_UNIT)
@@ -35,10 +39,17 @@ class Indicators:
 
         datasource:
             Source of trading quotes. The name of the module from datasources or the module itself.
+            A module of a built-in adapter is identified by its registered short name, so passing
+            the binance module equals the 'binance' string. A third-party module is identified by
+            its full import name and must provide get_source(config, datasource_id, exchange_params).
+            The built-in ccxt adapter is parametrized by an exchange, so only its string form
+            (for example 'ccxt.bybit') is a valid datasource.
 
         date_begin, date_end:
             Start and end dates of the indicator calculation interval. Dates are set inclusive.
             Dates can be set as date, datetime, datetime64, string ISO 8601, or as an integer of the form YYYYMMDD.
+            A DataFrame datasource defines the working period by itself; setting these dates for it
+            is a parameter error.
 
         config_mod:
             Configuration modification.
@@ -80,7 +91,8 @@ class Indicators:
             self.init_online_source(datasource_module, datasource, exchange_params, time_begin, time_end)
 
         elif datasource_type.__name__ == 'module':
-            self.init_online_source(datasource, time_begin, time_end)
+            self.init_online_source(datasource, self._module_datasource_id(datasource), exchange_params,
+                                    time_begin, time_end)
         elif datasource_type.__name__ == 'DataFrame':
             self.init_offline_source(datasource, time_begin, time_end, with_incomplete_bar)
         else:
@@ -89,27 +101,82 @@ class Indicators:
         self._history_time_begin = self.time_begin
         self._history_time_end = self.time_end
 
+    @staticmethod
+    def _module_datasource_id(datasource_module):
+        """Return the persistent datasource id of a module: built-in short name or full import name."""
+
+        module_name = getattr(datasource_module, '__name__', None)
+        if not isinstance(module_name, str) or not module_name:
+            raise LTIExceptionBadDatasource(datasource_module)
+
+        builtin_prefix = f'{datasources.__name__}.'
+        short_name = module_name[len(builtin_prefix):] if module_name.startswith(builtin_prefix) else None
+        if short_name is not None and (not short_name or '.' in short_name):
+            raise LTIExceptionBadDatasource(module_name)
+
+        if not callable(getattr(datasource_module, 'get_source', None)):
+            if module_name in ('ccxt', f'{builtin_prefix}ccxt'):
+                raise LTIExceptionBadDatasource(
+                    f'{module_name} is a ccxt module without an exchange; '
+                    'pass a datasource string like "ccxt.bybit"')
+            raise LTIExceptionBadDatasource(
+                f'{module_name} is not a datasource module: '
+                'it has no get_source(config, datasource_id, exchange_params)')
+
+        if short_name == 'ccxt':
+            raise LTIExceptionBadDatasource(
+                f'{module_name} is the built-in ccxt module without an exchange; '
+                'pass a datasource string like "ccxt.bybit"')
+
+        return short_name if short_name is not None else module_name
+
     def init_offline_source(self, datasource, time_begin, time_end, with_incomplete_bar):
 
-        if time_begin or time_end or with_incomplete_bar:
-            LTIExceptionBadParameterValue('cannot specify time_begin, time_end, with_incomplete_bar in offline mode')
+        for parameter_name, parameter_value in (('time_begin', time_begin), ('time_end', time_end)):
+            if parameter_value is not None:
+                raise LTIExceptionBadParameterValue(
+                    f'{parameter_name} cannot be set for a dataframe datasource: '
+                    'the table defines the working period')
 
-        if datasource.time.count() < 2:
-            LTIExceptionBadDatasource('dataframe is empty')
+        if with_incomplete_bar:
+            raise LTIExceptionBadParameterValue(
+                'with_incomplete_bar cannot be set for a dataframe datasource: '
+                'the table defines the working period')
 
-        time_series = datasource.time.to_numpy(dtype=TIME_TYPE, copy=True)
-
-        self.offline_timeframe = Timeframe.cast(int((time_series[1] - time_series[0]).astype(np.int64)))
-        self.time_begin = time_series[0]
-        self.time_end = Timeframe.begin_of_tf(self.offline_timeframe, time_series[-1])
-
-        not_found_columns = {'time', 'open', 'high', 'low', 'close', 'volume'} - set(datasource.columns)
+        not_found_columns = set(_OFFLINE_REQUIRED_COLUMNS) - set(datasource.columns)
         if not_found_columns:
             raise LTIExceptionBadOfflineDataSource(
                 f'columns not found: {not_found_columns}'
             )
 
-        self.datasource_id = 'pandas'
+        if len(datasource) < 2:
+            raise LTIExceptionBadOfflineDataSource(
+                f'too little data: {len(datasource)} time marks, '
+                'at least two rows are required to determine the timeframe'
+            )
+
+        try:
+            time_series = datasource.time.to_numpy(dtype=TIME_TYPE, copy=True)
+        except (TypeError, ValueError) as error:
+            raise LTIExceptionBadOfflineDataSource(f'cannot read the time marks from the time column: {error}') \
+                from error
+
+        if np.isnat(time_series[0]) or np.isnat(time_series[1]):
+            raise LTIExceptionBadOfflineDataSource(
+                f'no suitable pair of time marks to determine the timeframe: {time_series[0]} and {time_series[1]}'
+            )
+
+        try:
+            self.offline_timeframe = Timeframe.cast(int((time_series[1] - time_series[0]).astype(np.int64)))
+        except LTIExceptionBadTimeframeValue as error:
+            raise LTIExceptionBadOfflineDataSource(
+                f'no suitable pair of time marks to determine the timeframe: {time_series[0]} and {time_series[1]}'
+            ) from error
+
+        self.time_begin = time_series[0]
+        self.time_end = Timeframe.begin_of_tf(self.offline_timeframe, time_series[-1])
+
+        self.datasource_id = _OFFLINE_DATASOURCE_ID
         self.source_data = OHLCV_data({
             'symbol': self.offline_symbol,
             'timeframe': self.offline_timeframe,
@@ -251,7 +318,10 @@ class Indicators:
         logging.config.dictConfig(get_logging_config(self.config))
 
     def __del__(self):
-        del self.source_data
+        # A partially built object must not mask the original constructor error:
+        # touch the instance dict directly, never the __getattr__ indicator lookup.
+        if 'source_data' in self.__dict__:
+            del self.source_data
         self.indicators = None
 
     def __str__(self):
