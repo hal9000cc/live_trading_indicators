@@ -315,6 +315,7 @@ print(lti.help())
 - Chandelier(period=22, multiplier=3, use_close=False) - Chandelier Exit.
 - DonchianChannels(period=20, offset=1) - Donchian channel: rolling maximum of high and minimum of low with their half-sum and a signed bar shift.
 - EMA(period=, value='close') - Exponential moving average.
+- HV(period=10, bars_per_year=None) - Historical volatility: annualized percent standard deviation of log close returns.
 - Ichimoku(period_short=9, period_mid=26, period_long=52, offset_senkou=26, offset_chikou=26) - Ichimoku indicator.
 - Keltner(period=10, multiplier=1, period_atr=10, ma_type='ema', ma_type_atr='mma') - Keltner channel.
 - MA(period=, value='close', ma_type='sma') - Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0'
