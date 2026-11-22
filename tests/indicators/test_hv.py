@@ -1364,3 +1364,42 @@ def test_real_annual_factors_beyond_plain_float_conversion(kind, policy, warm):
     np.testing.assert_array_equal(first.hv, second.hv)
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
     assert np.isfinite(pool.HV(period=2, bars_per_year=1).hv[-1])
+
+
+@pytest.mark.parametrize('kind', ['fraction', 'longdouble'])
+@pytest.mark.parametrize('warm', [False, True])
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+def test_subnormal_annual_factor_keeps_precision_and_distinct_cache_key(kind, warm, policy):
+    from fractions import Fraction
+
+    exact = Fraction(3, 2**1076)
+    if kind == 'longdouble':
+        if np.finfo(np.longdouble).minexp - np.finfo(np.longdouble).nmant > -1076:
+            pytest.skip('longdouble cannot represent three quarters of the float64 minimum')
+        factor = np.ldexp(np.longdouble(3), -1076)
+    else:
+        factor = exact
+    rounded = float.fromhex('0x0.0000000000001p-1022')
+    expected = 100 * math.log(1.1) * math.sqrt(3) * 2.0**-538
+    rounded_expected = 100 * math.log(1.1) * 2.0**-537
+    pool = offline_pool(make_frame(closes=[100.0, 110.0, 100.0], flat=True))
+
+    with np.errstate(all=policy):
+        before = dict(np.geterr())
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            if warm:
+                control = pool.HV(period=2, bars_per_year=rounded)
+                assert control.hv[-1] == pytest.approx(rounded_expected, rel=1e-12, abs=0)
+            first = pool.HV(period=2, bars_per_year=factor)
+            second = pool.HV(period=2, bars_per_year=factor)
+            control = pool.HV(period=2, bars_per_year=rounded)
+            final = pool.HV(period=2, bars_per_year=factor)
+        assert np.geterr() == before
+
+    assert np.isnan(first.hv[:2]).all()
+    assert first.hv[-1] == pytest.approx(expected, rel=1e-12, abs=0)
+    assert control.hv[-1] == pytest.approx(rounded_expected, rel=1e-12, abs=0)
+    np.testing.assert_array_equal(first.hv, second.hv)
+    np.testing.assert_array_equal(first.hv, final.hv)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]

@@ -76,12 +76,13 @@ def _normalize_bars_per_year(value):
             number = float(value)
         except OverflowError:
             return Fraction(value)
-        if number == 0:
+        # Subnormal conversion can discard a substantial fraction before sqrt.
+        if number < np.finfo(np.float64).tiny:
             return Fraction(value)
     else:
         number = float(value)
         if isinstance(value, np.floating) and np.isfinite(value) and value > 0:
-            if not math.isfinite(number) or number == 0:
+            if not math.isfinite(number) or number < np.finfo(np.float64).tiny:
                 return Fraction(*value.as_integer_ratio())
     if not math.isfinite(number) or number <= 0:
         raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number') from None
