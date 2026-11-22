@@ -1113,3 +1113,38 @@ def test_online_repeated_and_invalid_calls(online_pool):
     assert vector_problems(other.wma, warm.wma), 'different parameters returned one cache entry'
     numpy_int = pool.WMA(SYMBOL, '1m', START, START, period=np.int64(4), value='volume')
     assert not tolerance_problems(numpy_int.wma, wma_oracle(volumes, 4))
+
+
+@pytest.mark.parametrize('numpy_period', [
+    pytest.param(np.int8(12), id='int8-12'),
+    pytest.param(np.int16(200), id='int16-200'),
+    pytest.param(np.uint8(20), id='uint8-20'),
+    pytest.param(np.uint16(300), id='uint16-300'),
+])
+@pytest.mark.parametrize('numpy_first', [True, False], ids=['numpy-first', 'python-first'])
+@pytest.mark.parametrize('source', ['constant', 'varying', 'gaps'])
+def test_numpy_integer_periods_match_both_public_paths_before_and_after_cache(
+        numpy_period, numpy_first, source):
+    """MA(wma) must not overflow a NumPy scalar or cache its incorrect arithmetic."""
+    period = int(numpy_period)
+    closes = np.full(period + 12, 10., dtype=np.float64)
+    if source != 'constant':
+        closes += np.arange(len(closes)) % 7
+    frame = wma_frame(closes=closes, nan_at=(1, period + 3) if source == 'gaps' else ())
+    pool = offline_pool(frame, restore_empty_bars=False)
+    expected = wma_oracle(frame.close.to_numpy(dtype=np.float64), period)
+    periods = (numpy_period, period) if numpy_first else (period, numpy_period)
+    for request_period in periods:
+        # MA goes first to exercise the original NumPy value before any equivalent
+        # Python int can supply a cached result for that public entry point.
+        average = pool.MA(period=request_period, ma_type='wma', value='close')
+        weighted = pool.WMA(period=request_period, value='close')
+        for out, values in ((average, average.move_average), (weighted, weighted.wma)):
+            np.testing.assert_array_equal(time_of(out), time_of(frame))
+            np.testing.assert_array_equal(np.isnan(values), np.isnan(expected))
+            assert values.dtype == np.dtype('float64')
+            np.testing.assert_allclose(values, expected, rtol=1e-12, atol=1e-12)
+            assert int(out.parameters['period']) == period
+        np.testing.assert_array_equal(average.move_average, weighted.wma)
+    np.testing.assert_array_equal(frame.close.to_numpy(dtype=np.float64),
+                                  offline_ohlcv(pool).close)

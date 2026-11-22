@@ -104,6 +104,10 @@ def wma_calculate(source_values, period):
 
     # The window is the last `period` observations that are not NaN, never the last
     # `period` bars: oldest weight 1, newest weight `period`, divisor period(period+1)/2.
+    # MA forwards NumPy integer scalars too. Promote before products, negative
+    # steps or bounds can overflow in their narrow signed/unsigned dtype.
+    if isinstance(period, np.integer) and period.dtype.kind in ('i', 'u'):
+        period = int(period)
     assert period >= 1
 
     values = np.asarray(source_values, dtype=np.float64)
