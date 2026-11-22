@@ -11,8 +11,9 @@ from .fixtures_data import CALLS, FIXTURES, indicator_name, result_for
 BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
 
 # Approved additions to the strict catalog since the b4d1b38 capture. Every historical
-# name stays required; nothing else may appear. TASK-036 adds Momentum and nothing more.
-APPROVED_ADDITIONS = ("MOM",)
+# name stays required; nothing else may appear. TASK-036 adds Momentum, TASK-038 adds exactly
+# Bollinger BandWidth (BBW) and nothing more.
+APPROVED_ADDITIONS = ("MOM", "BBW")
 
 
 def expected_modules():
