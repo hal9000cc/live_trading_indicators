@@ -301,6 +301,7 @@ The list of supported indicators and their parameters can be obtained by calling
 import live_trading_indicators as lti
 print(lti.help())
 ```
+- AC(period_fast=5, period_slow=34, period_signal=5) - Accelerator oscillator: the Awesome oscillator minus a simple moving average of itself.
 - ADL(ma_period=None, ma_type='sma') - Accumulation/distribution line.
 - ADX(period=14, smooth=14, ma_type='mma') - Average directional movement index.
 - ATR(smooth=14, ma_type='mma') - Average true range.
