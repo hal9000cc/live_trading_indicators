@@ -70,11 +70,13 @@ def _pine_extreme(values, length, find_max):
 
 def pine_highest(values, length):
     """Pine ta.highest of finite observations; see DonchianChannels for the rule."""
+    length = _check_int(length, 'length', True)
     return _pine_extreme(np.asarray(values, dtype=np.float64), length, True)
 
 
 def pine_lowest(values, length):
     """Pine ta.lowest of finite observations; see DonchianChannels for the rule."""
+    length = _check_int(length, 'length', True)
     return _pine_extreme(np.asarray(values, dtype=np.float64), length, False)
 
 
