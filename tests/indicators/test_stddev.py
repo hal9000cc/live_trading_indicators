@@ -1081,3 +1081,30 @@ def test_online_repeated_and_invalid_calls(online_pool):
     reversed_order = pool.StdDev(SYMBOL, '1m', START, START, period=4, value='volume', ddof=0)
     assert not close_problems(reversed_order.stddev, std_oracle(volumes, 4, 0))
     assert vector_problems(reversed_order.stddev, other.stddev), 'ddof modes collided on one pool'
+
+
+@pytest.mark.parametrize('level', [1.0, 100_000_000.0, 100_000_000_000_000.0])
+@pytest.mark.parametrize('ddof', [0, 1])
+def test_adjacent_float64_prices_keep_sub_ulp_mean_precision(level, ddof):
+    closes = [level, math.nextafter(level, math.inf)]
+    frame = make_frame(closes=closes)
+    pool = offline_pool(frame)
+    ohlcv = offline_ohlcv(pool)
+    np.testing.assert_array_equal(ohlcv.close, closes)
+    result = pool.StdDev(period=2, ddof=ddof)
+    np.testing.assert_array_equal(result.time, ohlcv.time)
+    assert result.stddev.dtype == np.float64
+    np.testing.assert_array_equal(np.isnan(result.stddev), [True, False])
+    expected = (statistics.pstdev if ddof == 0 else statistics.stdev)(closes)
+    assert result.stddev[1] == pytest.approx(expected, rel=1e-14, abs=0)
+
+
+@pytest.mark.parametrize('level', [100_000_000.0, 100_000_000_000_000.0])
+def test_bands_helper_and_stddev_share_precise_adjacent_price_math(level):
+    closes = [level, math.nextafter(level, math.inf)]
+    expected = statistics.pstdev(closes)
+    legacy = calc_std_deviations(np.array(closes, dtype=np.float64), 2)
+    public = offline_pool(make_frame(closes=closes)).StdDev(period=2).stddev
+    np.testing.assert_array_equal(np.isnan(legacy), [True, False])
+    assert legacy[1] == pytest.approx(expected, rel=1e-14, abs=0)
+    np.testing.assert_array_equal(public, legacy)

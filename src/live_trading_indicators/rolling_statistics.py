@@ -6,16 +6,47 @@ import numba as nb
 
 
 @nb.njit(cache=True)
+def _window_standard_deviation(window, ddof):
+    """Shared variance arithmetic; callers choose which observations form a window."""
+    count = len(window)
+    divisor = count - ddof
+    if divisor <= 0:
+        return np.nan
+
+    # Keep the mean in shifted coordinates: adding the price level back can
+    # round away half an ulp when two adjacent float64 values form the window.
+    shift = window[0]
+    total = 0.0
+    correction = 0.0
+    for j in range(count):
+        delta = (window[j] - shift) - correction
+        updated = total + delta
+        correction = (updated - total) - delta
+        total = updated
+    mean_offset = total / count
+
+    squared_sum = 0.0
+    correction = 0.0
+    for j in range(count):
+        deviation = (window[j] - shift) - mean_offset
+        delta = deviation * deviation - correction
+        updated = squared_sum + delta
+        correction = (updated - squared_sum) - delta
+        squared_sum = updated
+    return math.sqrt(squared_sum / divisor)
+
+
+@nb.njit(cache=True)
 def calc_std_deviations(values, period):
     # Legacy BollingerBands rule: window over consecutive bars, a NaN inside any
-    # containing window propagates NaN, divisor N. Moved here unchanged.
+    # containing window propagates NaN, divisor N.
 
     values_len = len(values)
 
     result = np.empty(values_len)
     result[:period - 1] = np.nan
     for i in range(period, values_len + 1):
-        result[i - 1] = values[i - period: i].std()
+        result[i - 1] = _window_standard_deviation(values[i - period: i], 0)
 
     return result
 
@@ -52,18 +83,6 @@ def calc_std_deviations_skip_nan(values, period, ddof):
             result[i] = np.nan
             continue
 
-        # Two passes with a shift keep a small spread at a large level exact.
-        shift = window[0]
-        total = 0.0
-        for j in range(period):
-            total += window[j] - shift
-        mean = shift + total / period
-
-        squared_sum = 0.0
-        for j in range(period):
-            deviation = window[j] - mean
-            squared_sum += deviation * deviation
-
-        result[i] = math.sqrt(squared_sum / divisor)
+        result[i] = _window_standard_deviation(window, ddof)
 
     return result
