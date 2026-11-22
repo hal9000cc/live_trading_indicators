@@ -1386,3 +1386,74 @@ def test_online_reader_after_the_producer_closed_the_cache(online_pool):
     finally:
         restarted.source_data.sql_bars_cache.sl3base.close()
     assert len(source.requests) == requests_before, 'the reader asked the adapter for bars again'
+
+
+# Public regressions from TASK-045 review: one live snapshot and finite logarithms.
+@pytest.mark.parametrize('change', ['update-current', 'new-bar'])
+def test_review_live_calculation_uses_one_source_snapshot(monkeypatch, lti_environment, change):
+    from support.clock import Clock
+
+    class ChangingSource(LocalSource):
+        def bars_online_request(self, *args):
+            result = super().bars_online_request(*args)
+            self.select(1)
+            return result
+
+    times = [utc(START) + i * MINUTE for i in range(3)]
+    original = [(t, 10., 11., 10., 10., 1.) for t in times]
+    updated = [*original[:-1], (times[-1], 10., 14., 10., 10., 1.)]
+    before, after = (original, updated) if change == 'update-current' else (original[:-1], original)
+    source = ChangingSource([{(SYMBOL, '1m'): rows} for rows in (before, after)], history_start=START)
+    Clock(str(times[-1] + np.timedelta64(5, 's'))).install(monkeypatch)
+    pool = lti.Indicators(source.install(monkeypatch), START, with_incomplete_bar=True,
+                          quotation_database=str(lti_environment.work / ('live-' + change + '.sqlite')),
+                          print_log=False)
+    try:
+        first = pool.CHOP(SYMBOL, '1m', period=2)
+        np.testing.assert_array_equal(first.time, row_axis(before))
+        np.testing.assert_allclose(first.chop, [math.nan] + [100.] * (len(before) - 1),
+                                   rtol=1e-12, atol=ATOL)
+        assert len(source.requests) == 1, 'one CHOP calculation re-read the live source'
+
+        # A new request may see the changed candle, but must use its entire snapshot.
+        pool.reset()
+        second = pool.CHOP(SYMBOL, '1m', period=2)
+        expected = chop_oracle(row_column(after, 2), row_column(after, 3), row_column(after, 4), 2)
+        np.testing.assert_array_equal(second.time, row_axis(after))
+        np.testing.assert_allclose(second.chop, expected, rtol=1e-12, atol=ATOL)
+        assert len(source.requests) == 2
+    finally:
+        pool.source_data.sql_bars_cache.sl3base.close()
+
+
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+@pytest.mark.parametrize('scale', [1., float(2 ** 1021)], ids=['ordinary', 'overflowing-sum'])
+def test_review_finite_chop_survives_unrepresentable_sum(policy, scale):
+    pool = offline_pool(bar_frame([6 * scale] * 2, [scale] * 2, [4 * scale] * 2))
+    with np.errstate(all=policy):
+        original_policy = np.geterr().copy()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            result = pool.CHOP(period=2)
+        assert np.geterr() == original_policy
+    # S/R = (5*scale + 5*scale)/(5*scale) = 2 without representing S itself.
+    np.testing.assert_array_equal(np.isnan(result.chop), [True, False])
+    np.testing.assert_array_equal(result.time, pool.OHLCV().time)
+    np.testing.assert_allclose(result.chop[-1], 100., rtol=1e-12, atol=ATOL)
+
+
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+def test_review_finite_chop_survives_unrepresentable_ratio(policy):
+    large, small, delta = 2. ** 450, 2. ** -550, 2. ** -600
+    pool = offline_pool(bar_frame([large, small + delta, small + delta],
+                                  [large, small, small], [large, small, small]))
+    with np.errstate(all=policy):
+        original_policy = np.geterr().copy()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            result = pool.CHOP(period=2)
+        assert np.geterr() == original_policy
+    # Last S rounds to 2**450 and R is exactly 2**-600. log2(S/R) = 1050.
+    np.testing.assert_array_equal(np.isnan(result.chop), [True, False, False])
+    np.testing.assert_array_equal(result.time, pool.OHLCV().time)
+    np.testing.assert_allclose(result.chop[-1], 105000., rtol=1e-12, atol=ATOL)

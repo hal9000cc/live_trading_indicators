@@ -18,7 +18,8 @@ from numba import njit
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
-from .CMF import _add_window_value, _window_sum
+from . import ATR
+from .CMF import _add_window_value, _window_sum, _sum_partials
 from .DonchianChannels import _shifted
 
 # Validate every public request before the shared cache can build a key from it:
@@ -50,8 +51,9 @@ def chop_windows(tr, high, low, period):
     n = tr.shape[0]
     s = np.full(n, np.nan)
     r = np.full(n, np.nan)
+    sum_exponent = np.zeros(n, dtype=np.int64)
     if n == 0 or period > n:
-        return s, r
+        return s, r, sum_exponent
 
     sum_partials = [0.0]
     large_sum_partials = [0.0]
@@ -109,9 +111,15 @@ def chop_windows(tr, high, low, period):
         # and the logarithm below belong to NumPy.
         if t >= period - 1 and unknown == 0:
             s[t] = _window_sum(sum_partials, large_sum_partials)
+            if not np.isfinite(s[t]):
+                # TR is nonnegative: an overflowing sum still has a finite logarithm.
+                # Publish in the accumulator's exact power-of-two units instead of
+                # discarding the window. Small-bin rounding cannot affect this scale.
+                s[t] = _sum_partials(large_sum_partials) + np.ldexp(_sum_partials(sum_partials), -512)
+                sum_exponent[t] = 512
             r[t] = high[max_idx[max_head]] - low[min_idx[min_head]]
 
-    return s, r
+    return s, r, sum_exponent
 
 
 def _chop_base(tr, high, low, period):
@@ -122,20 +130,26 @@ def _chop_base(tr, high, low, period):
         # reach Numba's int64 argument. The original period stays in cache and metadata.
         return np.full(n_bars, np.nan, dtype=np.float64)
 
-    s, r = chop_windows(np.ascontiguousarray(tr), np.ascontiguousarray(high),
-                        np.ascontiguousarray(low), period)
+    s, r, sum_exponent = chop_windows(np.ascontiguousarray(tr), np.ascontiguousarray(high),
+                                      np.ascontiguousarray(low), period)
 
     # Where the kernel published a finite sum and a finite positive range, the single
     # rounded division and log10 mirror `100 * log10(S / R) / log10(N)`. The operation
     # order is the scalar one: multiply by 100 after the logarithm, then divide by
     # log10(N), never a folded factor.
     defined = np.isfinite(s) & np.isfinite(r) & (s > 0.0) & (r > 0.0)
-    with np.errstate(divide='ignore', invalid='ignore'):
-        ratio = np.divide(s, r, out=np.full(n_bars, np.nan, dtype=np.float64), where=defined)
-        # A representable S over a tiny R can still overflow the ratio to infinity;
-        # such a bar has no finite value and never reaches the logarithm.
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
+        ordinary = defined & (sum_exponent == 0)
+        ratio = np.divide(s, r, out=np.full(n_bars, np.nan, dtype=np.float64), where=ordinary)
         log_ratio = np.full(n_bars, np.nan, dtype=np.float64)
         np.log10(ratio, out=log_ratio, where=np.isfinite(ratio) & (ratio > 0.0))
+        fallback = defined & ~np.isfinite(log_ratio)
+        # Decompose only exceptional ratios; keep ordinary-window rounding unchanged.
+        # Bounded mantissas avoid overflow/underflow and preserve exact powers of two.
+        sm, se = np.frexp(s[fallback])
+        rm, re = np.frexp(r[fallback])
+        log_ratio[fallback] = (np.log10(sm / rm)
+                               + (se - re + sum_exponent[fallback]) * np.log10(2.0))
         chop = (100.0 * log_ratio) / np.log10(period)
 
     assert chop.dtype == np.float64
@@ -169,16 +183,20 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, perio
         {'period': period, 'offset': offset}, time_begin, time_end)
 
 
+class _SnapshotIndicators:
+    def __init__(self, indicators, ohlcv):
+        self.datasource_id = indicators.datasource_id
+        self.OHLCV = SimpleNamespace(full_data=lambda *args, **kwargs: ohlcv)
+
+
 def _calculate(indicators, symbol, timeframe, out_for_grow, period=14, offset=0):
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
 
-    # The contract takes true range from the public ATR row, so the first-bar rule and the
-    # previous-close distances are not duplicated here. smooth and ma_type shape only the
-    # averaged row; ATR builds tr itself as max(high-low, |previous close-high|,
-    # |previous close-low|) with high-low on the first bar of the whole history.
-    atr = indicators.ATR.full_data(symbol, timeframe, smooth=1, ma_type='sma')
-    assert len(atr) == len(ohlcv)
+    # Reuse the public ATR calculation against this captured OHLCV, without another
+    # live source read. The temporary owner has no cache and cannot mutate the pool.
+    snapshot = _SnapshotIndicators(indicators, ohlcv)
+    atr = ATR.get_indicator_out(snapshot, symbol, timeframe, None, smooth=1, ma_type='sma')
 
     base = _chop_base(atr.tr, ohlcv.high, ohlcv.low, period)
 
