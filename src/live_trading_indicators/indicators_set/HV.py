@@ -62,15 +62,15 @@ def _normalize_bars_per_year(value):
     except TypeError:
         raise LTIExceptionBadParameterValue('bars_per_year must be hashable') from None
 
-    # A plain float keeps signed and unsigned NumPy scalars exact for the cache
-    # key and lets math.isfinite judge Python integers of any width. The
-    # conversion is only a judge: values of other accepted types pass below.
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
+    if isinstance(value, np.generic) and value.dtype.kind not in ('i', 'u', 'f'):
+        raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
+
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number') from None
-    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
-        raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
     if not math.isfinite(number) or number <= 0:
         raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
     return number
@@ -98,14 +98,15 @@ def calc_hv(close, period, bars_per_year):
     returns = np.full(close.shape, np.nan, dtype=np.float64)
 
     if close.size > 1:
-        # The masked positions never divide, so an absent or poisoned pair keeps
-        # its NaN without touching the caller's NumPy error policy. A pair of
-        # positive finite prices with a nonrepresentable ratio overflows to an
-        # inf return, which the shared kernel reports as NaN for every window
-        # containing it.
         pair = np.isfinite(close[:-1]) & np.isfinite(close[1:]) & (close[:-1] > 0) & (close[1:] > 0)
-        np.divide(close[1:], close[:-1], out=returns[1:], where=pair)
-        np.log(returns[1:], out=returns[1:])
+        # Keep ratio rounding on ordinary prices, especially nearly equal closes.
+        # A finite logarithm can exist even when the ratio exceeds float64 range.
+        with np.errstate(over='ignore', under='ignore'):
+            np.divide(close[1:], close[:-1], out=returns[1:], where=pair)
+        regular = pair & np.isfinite(returns[1:]) & (returns[1:] > 0)
+        np.log(returns[1:], out=returns[1:], where=regular)
+        exceptional = pair & ~regular
+        returns[1:][exceptional] = np.log(close[1:][exceptional]) - np.log(close[:-1][exceptional])
 
     # The first bar is never a known return, so a period that long can never
     # fill a window. Guard huge Python integers before Numba conversion and
