@@ -354,7 +354,7 @@ LEGACY_DEFAULT_LAYERS = [{'kind': 'line', 'field': 'pivots', 'connect_gaps': Tru
 BASE_CATALOG = frozenset([
     'AC', 'ADL', 'ADX', 'ATR', 'Aroon', 'Awesome', 'BBTrend', 'BBW', 'BollingerBands', 'CCI',
     'CHOP', 'CMF', 'Chandelier', 'DonchianChannels', 'EMA', 'HV', 'Ichimoku', 'Keltner', 'MA',
-    'MACD', 'MFI', 'MOM', 'OBV', 'OHLCV', 'OHLCVM', 'PPO', 'ParabolicSAR', 'ROC', 'RSI', 'SMA',
+    'MACD', 'MFI', 'MOM', 'OBV', 'OHLCV', 'OHLCVM', 'PPO', 'ParabolicSAR', 'PivotPoints', 'ROC', 'RSI', 'SMA',
     'StdDev', 'StochRSI', 'Stochastic', 'Supertrend', 'TEMA', 'TRIX', 'UO', 'VWAP', 'VWMA', 'VolumeClusters',
     'VolumeOsc', 'WMA', 'WilliamsR', 'ZigZag',
 ])
