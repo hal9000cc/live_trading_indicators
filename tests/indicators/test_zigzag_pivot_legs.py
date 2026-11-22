@@ -1136,3 +1136,27 @@ def test_zero_dimensional_array_rejected_before_ohlcv_and_cache(warm, monkeypatc
     assert calls == []
     assert before.keys() == pool.cache.keys()
     assert all(before[key] is pool.cache[key] for key in before)
+
+
+@pytest.mark.parametrize('warm', [False, True], ids=['cold', 'warm'])
+def test_unbounded_negative_pivot_legs_rejected_before_ohlcv_and_cache(warm, monkeypatch):
+    from live_trading_indicators.indicators_set import IndicatorProxy
+    pool = Indicators(manual_frame(EX5_HIGH, EX5_LOW), print_log=False)
+    if warm:
+        pool.ZigZag(pivot_legs=np.int64(2))
+    before = dict(pool.cache)
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError('invalid pivot_legs reached OHLCV/cache')
+
+    monkeypatch.setattr(IndicatorProxy, 'data', forbidden)
+    monkeypatch.setattr(pool, 'get_indicator_out_cached', forbidden)
+    # Formatting this integer exceeds Python's default decimal conversion limit.
+    # The domain error must not depend on converting the rejected value to text.
+    with pytest.raises(LTIExceptionBadParameterValue, match='pivot_legs'):
+        pool.ZigZag(pivot_legs=-(10**5000))
+    assert calls == []
+    assert before.keys() == pool.cache.keys()
+    assert all(before[key] is pool.cache[key] for key in before)

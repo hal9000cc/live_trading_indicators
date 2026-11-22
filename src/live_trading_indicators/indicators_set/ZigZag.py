@@ -192,7 +192,7 @@ def check_pivot_legs(pivot_legs):
     value = int(pivot_legs)
 
     if value < 2:
-        raise LTIExceptionBadParameterValue(f'pivot_legs = {pivot_legs!r}')
+        raise LTIExceptionBadParameterValue('pivot_legs must be at least 2')
 
     return value, max(2, value // 2)
 
