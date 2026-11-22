@@ -323,6 +323,7 @@ print(lti.help())
 - OBV() - On Balance Volume.
 - OHLCV() - Quotes: open, high, low, close, volume.
 - OHLCVM(timeframe_low='1m', bars_on_bins=6) - Quotes and the price of the maximum volume: open, high, low, close, volume, mv_price.
+- PPO(period_short=12, period_long=26, period_signal=9, ma_type='ema', ma_type_signal='ema', value='close') - Percentage Price Oscillator: the fast-slow difference of the selected field as a percent of the slow average, its signal average and histogram.
 - ParabolicSAR(start=0.02, maximum=0.2, increment=0.02) - Parabolic SAR.
 - ROC(period=14, ma_period=14, ma_type='sma', value='close') - Rate of Change.
 - RSI(period=, ma_type='mma', value='close') - Relative strength index.
