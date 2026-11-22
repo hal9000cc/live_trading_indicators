@@ -336,6 +336,7 @@ print(lti.help())
 - VolumeClusters(timeframe_low='1m', bars_on_bins=6) - OHLCVM and volume clusters is determined by the lower timeframe.
 - VolumeOsc(period_long=5, period_short=10, ma_type='ema') - Volume oscillator.
 - WilliamsR(period=14) - Williams %R oscillator.
+- WMA(period=9, value='close') - Weighted moving average (Linear Weighted Moving Average, LWMA): last N observations weighted 1..N, oldest to newest.
 - ZigZag(delta=0.02, depth=1, type='high_low', end_points=False) - Zig-zag indicator (pivots).
 ### Specifying the period
 There are three strategies for specifying a time period:

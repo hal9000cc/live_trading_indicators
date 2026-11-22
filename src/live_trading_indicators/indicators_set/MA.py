@@ -1,9 +1,9 @@
 """MA(period=, value='close', ma_type='sma')
-Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0'
+Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0', 'wma'
 Parameters:
     value - quote value used (can be 'open', 'high', 'low', 'close', 'volume')
     ma_period - moving average period, int
-    ma_type - moving average type (can be 'sma', 'ema', 'mma', 'ema0', 'mma0')"""
+    ma_type - moving average type (can be 'sma', 'ema', 'mma', 'ema0', 'mma0', 'wma')"""
 
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output

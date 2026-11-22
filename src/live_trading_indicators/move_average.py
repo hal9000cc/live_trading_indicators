@@ -12,6 +12,7 @@ class MA_Type(Enum):
     mma = 3
     ema0 = 4
     mma0 = 5
+    wma = 6
 
     @staticmethod
     def cast(str_value):
@@ -26,6 +27,8 @@ class MA_Type(Enum):
             return MA_Type.ema0
         if str_value == 'mma0':
             return MA_Type.mma0
+        if str_value == 'wma':
+            return MA_Type.wma
 
         raise ValueError(f'Unknown move average type: {str_value}')
 
@@ -97,10 +100,55 @@ def iema_calculate(source_values, period, alpha):
     return ema_calculate(source_values, alpha, first_value, start + period - 1)
 
 
+def wma_calculate(source_values, period):
+
+    # The window is the last `period` observations that are not NaN, never the last
+    # `period` bars: oldest weight 1, newest weight `period`, divisor period(period+1)/2.
+    assert period >= 1
+
+    values = np.asarray(source_values, dtype=np.float64)
+    data_len = len(values)
+
+    # A history shorter than the period never warms up. Answer before building any
+    # array whose length depends on the period, so a huge period allocates nothing.
+    if data_len < period:
+        return np.full(data_len, np.nan, dtype=np.float64)
+
+    known = ~np.isnan(values)
+    known_count = int(known.sum())
+    if known_count < period:
+        return np.full(data_len, np.nan, dtype=np.float64)
+
+    # np.convolve pairs the first coefficient with the newest sample of every window,
+    # so the weights 1..N in oldest-to-newest order are passed in reversed order.
+    divisor = period * (period + 1) / 2
+    reversed_weights = np.arange(period, 0, -1, dtype=np.float64)
+
+    if known_count == data_len:
+        out = np.empty(data_len, dtype=np.float64)
+        out[:period - 1] = np.nan
+        out[period - 1:] = np.convolve(values, reversed_weights, mode='valid') / divisor
+        return out
+
+    # NaN bars keep the window of the preceding observations: the sums run over the
+    # compressed known series and each result is carried forward across the gaps.
+    positions = np.flatnonzero(known)
+    results = np.empty(known_count, dtype=np.float64)
+    results[:period - 1] = np.nan
+    results[period - 1:] = np.convolve(values[positions], reversed_weights, mode='valid') / divisor
+
+    bar_results = np.full(data_len, np.nan, dtype=np.float64)
+    bar_results[positions] = results
+    carry = np.maximum.accumulate(np.where(np.isnan(bar_results), -1, np.arange(data_len)))
+    return np.where(carry >= 0, bar_results[np.clip(carry, 0, None)], np.nan)
+
+
 def ma_calculate(source_values, period, ma_type):
 
     if ma_type == MA_Type.sma:
         return sma_calculate(source_values, period)
+    if ma_type == MA_Type.wma:
+        return wma_calculate(source_values, period)
     if ma_type == MA_Type.ema0:
         alpha = 2.0 / (period + 1)
         return ema_calculate(source_values, alpha)
