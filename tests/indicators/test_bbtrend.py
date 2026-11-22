@@ -1371,3 +1371,18 @@ def test_fix1_oracle_uses_scaled_population_standard_deviation(window):
     assert expected_std > 0 and math.isfinite(expected_std)
     assert upper[-1] == pytest.approx(expected_mid + expected_std, rel=RTOL, abs=0)
     assert lower[-1] == pytest.approx(expected_mid - expected_std, rel=RTOL, abs=0)
+
+
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+def test_fix2_underflow_in_bands_preserves_finite_percent_and_policy(policy):
+    volumes = [1e-307, 2e-307]
+    pool = offline_pool(volume_frame(volumes))
+    expected = bbtrend_oracle(volumes, 1, 2, 0.3)
+    with np.errstate(divide='raise', invalid='raise', over='raise', under=policy):
+        before = np.geterr()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            out = pool.BBTrend(period_short=1, period_long=2, deviation=0.3, value='volume')
+        assert np.geterr() == before
+    np.testing.assert_array_equal(np.isnan(out.bbtrend), np.isnan(expected))
+    np.testing.assert_allclose(out.bbtrend, expected, atol=ATOL, rtol=RTOL, equal_nan=True)

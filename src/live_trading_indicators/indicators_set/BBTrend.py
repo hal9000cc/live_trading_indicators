@@ -128,7 +128,7 @@ def _calculate(indicators, symbol, timeframe, out_for_grow,
         # the caller's complete np.geterr() on entry and returns it even when the
         # dependency overwrites the global state or raises; it also quiets the band
         # gaps and the percent division, whose non-finite outcomes are NaN by rule.
-        with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
             # The two published BollingerBands are the only band source: each runs
             # its own SMA and population standard deviation over the full history
             # for one shared value and deviation.
