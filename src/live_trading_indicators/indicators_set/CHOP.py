@@ -1,7 +1,7 @@
 """CHOP(period=14, offset=0)
 Choppiness Index: how far the sum of true ranges of the last `period` bars exceeds the
 high-low range of the same window, `100 * log10(S / R) / log10(period)`. The single float64
-row stays on the original OHLCV time axis. TR is taken from the public ATR row over the full
+row stays on the original OHLCV time axis. TR follows the public ATR rule over the full
 history: the first bar is high-low, every other bar also accounts for the previous close.
 Signed `offset` moves the row across bars of the full history: out[i] = base[i - offset],
 outside the history is NaN and |offset| no smaller than the whole history yields only NaN.
@@ -18,8 +18,7 @@ from numba import njit
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
-from . import ATR
-from .CMF import _add_window_value, _window_sum, _sum_partials
+from .CMF import _add_partial, _add_window_value, _window_sum, _sum_partials
 from .DonchianChannels import _shifted
 
 # Validate every public request before the shared cache can build a key from it:
@@ -39,7 +38,7 @@ OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
-def chop_windows(tr, high, low, period):
+def chop_windows(tr, tr_exponent, high, low, period):
 
     # Each window holds exactly `period` consecutive bars ending at the current one. The TR
     # sum reuses the accepted compensated kernel, so a published S is the correctly rounded
@@ -52,8 +51,9 @@ def chop_windows(tr, high, low, period):
     s = np.full(n, np.nan)
     r = np.full(n, np.nan)
     sum_exponent = np.zeros(n, dtype=np.int64)
+    range_exponent = np.zeros(n, dtype=np.int64)
     if n == 0 or period > n:
-        return s, r, sum_exponent
+        return s, r, sum_exponent, range_exponent
 
     sum_partials = [0.0]
     large_sum_partials = [0.0]
@@ -77,12 +77,16 @@ def chop_windows(tr, high, low, period):
             leaving_tr = tr[outgoing]
             if not np.isfinite(leaving_tr):
                 unknown -= 1
+            elif tr_exponent[outgoing]:
+                _add_partial(large_sum_partials, -np.ldexp(leaving_tr, -511))
             else:
                 _add_window_value(sum_partials, large_sum_partials, -leaving_tr)
 
         incoming_tr = tr[t]
         if not np.isfinite(incoming_tr):
             unknown += 1
+        elif tr_exponent[t]:
+            _add_partial(large_sum_partials, np.ldexp(incoming_tr, -511))
         else:
             _add_window_value(sum_partials, large_sum_partials, incoming_tr)
 
@@ -118,11 +122,41 @@ def chop_windows(tr, high, low, period):
                 s[t] = _sum_partials(large_sum_partials) + np.ldexp(_sum_partials(sum_partials), -512)
                 sum_exponent[t] = 512
             r[t] = high[max_idx[max_head]] - low[min_idx[min_head]]
+            if np.isinf(r[t]):
+                r[t] = high[max_idx[max_head]] * 0.5 - low[min_idx[min_head]] * 0.5
+                range_exponent[t] = 1
 
-    return s, r, sum_exponent
+    return s, r, sum_exponent, range_exponent
 
 
-def _chop_base(tr, high, low, period):
+def _true_range(high, low, close):
+    # Same vector rule as ATR.tr, without constructing its unrelated ATR% output.
+    # Only overflowing differences use half units; ordinary TR rounding is unchanged.
+    if len(high) == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
+    with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+        current = high - low
+        previous_high = np.hstack((np.zeros(1), np.abs(close[:-1] - high[1:])))
+        previous_low = np.hstack((np.zeros(1), np.abs(close[:-1] - low[1:])))
+        tr = np.vstack((current, previous_low, previous_high)).max(0)
+        exponent = np.zeros(len(tr), dtype=np.int64)
+        overflow = np.isinf(tr)
+        if overflow.any():
+            indices = np.flatnonzero(overflow)
+            half_high = high[indices] * 0.5
+            half_low = low[indices] * 0.5
+            half_tr = half_high - half_low
+            later = indices > 0
+            prev = close[indices[later] - 1] * 0.5
+            half_tr[later] = np.maximum(half_tr[later],
+                                        np.maximum(np.abs(prev - half_high[later]),
+                                                   np.abs(prev - half_low[later])))
+            tr[overflow] = half_tr
+            exponent[overflow] = 1
+    return tr, exponent
+
+
+def _chop_base(tr, tr_exponent, high, low, period):
 
     n_bars = tr.shape[0]
     if period > n_bars:
@@ -130,8 +164,8 @@ def _chop_base(tr, high, low, period):
         # reach Numba's int64 argument. The original period stays in cache and metadata.
         return np.full(n_bars, np.nan, dtype=np.float64)
 
-    s, r, sum_exponent = chop_windows(np.ascontiguousarray(tr), np.ascontiguousarray(high),
-                                      np.ascontiguousarray(low), period)
+    s, r, sum_exponent, range_exponent = chop_windows(
+        np.ascontiguousarray(tr), tr_exponent, np.ascontiguousarray(high), np.ascontiguousarray(low), period)
 
     # Where the kernel published a finite sum and a finite positive range, the single
     # rounded division and log10 mirror `100 * log10(S / R) / log10(N)`. The operation
@@ -139,7 +173,7 @@ def _chop_base(tr, high, low, period):
     # log10(N), never a folded factor.
     defined = np.isfinite(s) & np.isfinite(r) & (s > 0.0) & (r > 0.0)
     with np.errstate(divide='ignore', invalid='ignore', over='ignore', under='ignore'):
-        ordinary = defined & (sum_exponent == 0)
+        ordinary = defined & (sum_exponent == 0) & (range_exponent == 0)
         ratio = np.divide(s, r, out=np.full(n_bars, np.nan, dtype=np.float64), where=ordinary)
         log_ratio = np.full(n_bars, np.nan, dtype=np.float64)
         np.log10(ratio, out=log_ratio, where=np.isfinite(ratio) & (ratio > 0.0))
@@ -149,7 +183,7 @@ def _chop_base(tr, high, low, period):
         sm, se = np.frexp(s[fallback])
         rm, re = np.frexp(r[fallback])
         log_ratio[fallback] = (np.log10(sm / rm)
-                               + (se - re + sum_exponent[fallback]) * np.log10(2.0))
+                               + (se - re + sum_exponent[fallback] - range_exponent[fallback]) * np.log10(2.0))
         chop = (100.0 * log_ratio) / np.log10(period)
 
     assert chop.dtype == np.float64
@@ -183,22 +217,12 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, perio
         {'period': period, 'offset': offset}, time_begin, time_end)
 
 
-class _SnapshotIndicators:
-    def __init__(self, indicators, ohlcv):
-        self.datasource_id = indicators.datasource_id
-        self.OHLCV = SimpleNamespace(full_data=lambda *args, **kwargs: ohlcv)
-
-
 def _calculate(indicators, symbol, timeframe, out_for_grow, period=14, offset=0):
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
 
-    # Reuse the public ATR calculation against this captured OHLCV, without another
-    # live source read. The temporary owner has no cache and cannot mutate the pool.
-    snapshot = _SnapshotIndicators(indicators, ohlcv)
-    atr = ATR.get_indicator_out(snapshot, symbol, timeframe, None, smooth=1, ma_type='sma')
-
-    base = _chop_base(atr.tr, ohlcv.high, ohlcv.low, period)
+    tr, tr_exponent = _true_range(ohlcv.high, ohlcv.low, ohlcv.close)
+    base = _chop_base(tr, tr_exponent, ohlcv.high, ohlcv.low, period)
 
     return IndicatorData({
         'indicators': indicators,

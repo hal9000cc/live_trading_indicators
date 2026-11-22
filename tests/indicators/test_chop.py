@@ -1457,3 +1457,43 @@ def test_review_finite_chop_survives_unrepresentable_ratio(policy):
     np.testing.assert_array_equal(np.isnan(result.chop), [True, False, False])
     np.testing.assert_array_equal(result.time, pool.OHLCV().time)
     np.testing.assert_allclose(result.chop[-1], 105000., rtol=1e-12, atol=ATOL)
+
+
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+@pytest.mark.parametrize('case', ['atr-percent', 'atr-percent-gap', 'range', 'range-control',
+                                  'true-range-recovery'])
+def test_review_only_true_range_and_scaled_window_range_are_needed(policy, case):
+    large = 2. ** 1023
+    center = large / 16.
+    if case == 'atr-percent':
+        high, low, close = [large] * 2, [1.] * 2, [1.] * 2
+        expected = [math.nan, 100.]
+    elif case == 'atr-percent-gap':
+        small, delta = 2. ** -550, 2. ** -600
+        high, low, close = [2. ** 500, small + delta, small + delta], [2. ** 500, small, small], \
+                           [2. ** 500, small, small]
+        expected = [math.nan, 0., 110000.]
+    elif case in ('range', 'range-control'):
+        scale = 1. if case == 'range' else 0.25
+        high, low, close = [center * scale, large * scale], [-large * scale, center * scale], \
+                           [center * scale, large * scale]
+        expected = [math.nan, 0.]
+    else:
+        high, low, close = [large, large, 11., 11., 11.], [-large, -large, 10., 10., 10.], \
+                           [1., 1., 10., 10., 10.]
+        # Each initial TR is 2*large. After both leave, S=10+1 and then 1+1.
+        expected = [math.nan, 100., 0., 100. * math.log10(11.) / math.log10(2.), 100.]
+    pool = offline_pool(bar_frame(high, low, close))
+    raw = pool.OHLCV()
+    np.testing.assert_array_equal(raw.high, high)
+    np.testing.assert_array_equal(raw.low, low)
+    np.testing.assert_array_equal(raw.close, close)
+    with np.errstate(all=policy):
+        original_policy = np.geterr().copy()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', RuntimeWarning)
+            result = pool.CHOP(period=2)
+        assert np.geterr() == original_policy
+    np.testing.assert_array_equal(result.time, raw.time)
+    np.testing.assert_array_equal(np.isnan(result.chop), np.isnan(expected))
+    np.testing.assert_allclose(result.chop, expected, rtol=1e-12, atol=ATOL)
