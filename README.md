@@ -332,6 +332,7 @@ print(lti.help())
 - RSI(period=, ma_type='mma', value='close') - Relative strength index.
 - SMA(period=, value='close') - Simple moving average.
 - StdDev(period=20, value='close', ddof=0) - Standard deviation of the selected field over the last observations, NaN values skipped: ddof 0 is the population value, 1 the sample value.
+- StochRSI(period_rsi=14, period_stoch=14, smooth_k=3, smooth_d=3, value='close') - Stochastic RSI: the position of Wilder RSI inside the range of its own consecutive window.
 - Stochastic(period=, period_d=, smooth=3, ma_type='sma') - Stochastic oscillator.
 - Supertrend(period=10, multipler=3, ma_type='mma') - Supertrend indicator.
 - TEMA(period=, value='close') - Triple exponential moving average.
