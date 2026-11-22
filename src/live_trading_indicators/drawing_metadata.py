@@ -12,6 +12,7 @@ import numpy as np
 # Role order is fixed by kind, independently of the insertion order of layer keys.
 LAYER_ROLES = {
     'line': {'field': 1},
+    'pivot_line': {'high': 1, 'low': 1},
     'bars': {'field': 1},
     'cloud': {'a': 1, 'b': 1},
     'candles': {'open': 1, 'high': 1, 'low': 1, 'close': 1},

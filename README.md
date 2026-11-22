@@ -345,7 +345,23 @@ print(lti.help())
 - VolumeOsc(period_long=5, period_short=10, ma_type='ema') - Volume oscillator.
 - WilliamsR(period=14) - Williams %R oscillator.
 - WMA(period=9, value='close') - Weighted moving average (Linear Weighted Moving Average, LWMA): last N observations weighted 1..N, oldest to newest.
-- ZigZag(delta=0.02, depth=1, type='high_low', end_points=False) - Zig-zag indicator (pivots).
+- ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None) - Zig-zag indicator (pivots).
+#### ZigZag confirmed pivots (pivot_legs)
+`ZigZag` accepts an optional `pivot_legs` (an integer >= 2, NumPy integer scalars included). When set,
+only confirmed pivots are returned, in the event order of TradingView/ZigZag: a corner at bar j needs
+`max(2, pivot_legs // 2)` bars on each side and is accepted after the bar `j + k` has closed. The first
+confirmed pivot is kept; an opposite corner is accepted on a move of at least `delta` (a fraction of
+the last pivot price) in its direction; a stronger corner of the same kind moves the last pivot. The
+result carries the price rows `pivot_highs` and `pivot_lows` aligned with the OHLCV axis: NaN where a
+point of that kind is absent, on one bar the high is handled before the low and both rows can be
+filled. The compatible `pivots`/`pivot_types` follow the rows: a bar with both points keeps the low
+and type -1. `depth` and `end_points` do not take part in this calculation; for previous calls and for
+`pivot_legs=None` everything stays exactly as before.
+##### Example
+```python
+out = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, pivot_legs=10)
+highs, lows = out.pivot_highs, out.pivot_lows
+```
 ### Specifying the period
 There are three strategies for specifying a time period:
 #### 1. The time period is specified when creating Indicators (base period)

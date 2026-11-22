@@ -165,6 +165,14 @@ def _plot_layer(axis, timeframe, time, data, layer):
             time, values = time[present], values[present]
         axis.plot(time, values, label=field, linestyle=layer.get('stroke'))
 
+    elif kind == 'pivot_line':
+        # Vertices run along the time axis, high before low, so a double bar draws both points
+        # at one coordinate; absent prices drop out and the polyline connects the rest.
+        vertices = np.column_stack((data[layer['high']], data[layer['low']])).reshape(-1)
+        present = np.isfinite(vertices)
+        axis.plot(np.repeat(time, 2)[present], vertices[present], label=layer.get('id', kind),
+                  linestyle=layer.get('stroke'))
+
     elif kind == 'bars':
         field = layer['field']
         values = data[field]
