@@ -37,6 +37,10 @@ def _add_partial(partials, value):
         if abs(value) < abs(other):
             value, other = other, value
         total = value + other
+        # Publication can exceed float64 even though the live, scaled bins
+        # remain finite. Do not put an infinity (and its NaN error) in a list.
+        if not np.isfinite(total):
+            return False
         error = other - (total - value)
         if error != 0.0:
             partials[used] = error
@@ -48,6 +52,7 @@ def _add_partial(partials, value):
         partials[used] = value
     while len(partials) > used + 1:
         partials.pop()
+    return True
 
 
 @njit(cache=True)
@@ -76,6 +81,32 @@ def _sum_partials(partials):
 
 
 @njit(cache=True)
+def _add_window_value(partials, large_partials, value):
+    # Keep large inputs in a second expansion, scaled by an exact power of two.
+    # In either bin, even int64-max bars cannot overflow its intermediate sum:
+    # ordinary inputs are < 2**512 and scaled inputs are < 2**512.
+    # Small/subnormal inputs retain their original precision in the first bin.
+    if abs(value) >= 2.0 ** 512:
+        _add_partial(large_partials, np.ldexp(value, -512))
+    else:
+        _add_partial(partials, value)
+
+
+@njit(cache=True)
+def _window_sum(partials, large_partials):
+    if len(large_partials) == 1 and large_partials[0] == 0.0:
+        return _sum_partials(partials)
+    # Only this disposable publication buffer can exceed float64. The exact
+    # live expansions survive, so removing an outlier restores the next window.
+    combined = partials.copy()
+    for value in large_partials:
+        unscaled = np.ldexp(value, 512)
+        if not np.isfinite(unscaled) or not _add_partial(combined, unscaled):
+            return np.nan
+    return _sum_partials(combined)
+
+
+@njit(cache=True)
 def cmf_calculate(flows, volumes, period):
 
     n = len(flows)
@@ -87,6 +118,8 @@ def cmf_calculate(flows, volumes, period):
     # Missing values are counted separately and cannot poison later windows.
     flow_partials = [0.0]
     volume_partials = [0.0]
+    large_flow_partials = [0.0]
+    large_volume_partials = [0.0]
     flow_unknown = 0
     volume_unknown = 0
 
@@ -95,33 +128,33 @@ def cmf_calculate(flows, volumes, period):
         # bars never need to share an intermediate sum.
         if t >= period:
             outgoing_flow = flows[t - period]
-            if np.isnan(outgoing_flow):
+            if not np.isfinite(outgoing_flow):
                 flow_unknown -= 1
             else:
-                _add_partial(flow_partials, -outgoing_flow)
+                _add_window_value(flow_partials, large_flow_partials, -outgoing_flow)
 
             outgoing_volume = volumes[t - period]
-            if np.isnan(outgoing_volume):
+            if not np.isfinite(outgoing_volume):
                 volume_unknown -= 1
             else:
-                _add_partial(volume_partials, -outgoing_volume)
+                _add_window_value(volume_partials, large_volume_partials, -outgoing_volume)
 
         incoming_flow = flows[t]
-        if np.isnan(incoming_flow):
+        if not np.isfinite(incoming_flow):
             flow_unknown += 1
         else:
-            _add_partial(flow_partials, incoming_flow)
+            _add_window_value(flow_partials, large_flow_partials, incoming_flow)
 
         incoming_volume = volumes[t]
-        if np.isnan(incoming_volume):
+        if not np.isfinite(incoming_volume):
             volume_unknown += 1
         else:
-            _add_partial(volume_partials, incoming_volume)
+            _add_window_value(volume_partials, large_volume_partials, incoming_volume)
 
         if t >= period - 1 and flow_unknown == 0 and volume_unknown == 0:
-            volume_sum = _sum_partials(volume_partials)
+            volume_sum = _window_sum(volume_partials, large_volume_partials)
             if volume_sum > 0.0:
-                result[t] = _sum_partials(flow_partials) / volume_sum
+                result[t] = _window_sum(flow_partials, large_flow_partials) / volume_sum
 
     return result
 

@@ -1434,3 +1434,25 @@ def test_window_sums_discard_departed_bar_rounding(positions, volumes, period, e
     np.testing.assert_array_equal(np.isnan(result.cmf), np.isnan(expected))
     np.testing.assert_array_equal(result.cmf, expected)
     np.testing.assert_array_equal(pool.CMF(period=period).cmf, expected)
+
+
+@pytest.mark.parametrize('period', [2, 3])
+@pytest.mark.parametrize('direction', [1., -1.], ids=['positive', 'negative'])
+def test_first_representable_window_recovers_after_volume_overflow(period, direction):
+    positions = (1. + direction * np.array([1., 1., 0., -1., 1., 1.])) / 2.
+    volumes = [1e308, 1e308, math.nan, 1., 2., 3.]
+    frame = frame_of(bar_columns(positions, volumes))
+    pool = offline_pool(frame)
+    result = pool.CMF(period=period)
+    np.testing.assert_array_equal(offline_ohlcv(pool).volume, volumes)
+    np.testing.assert_array_equal(result.time, time_of(frame))
+    assert result.cmf.dtype == np.dtype('float64')
+    # Windows ending before this point contain an unknown volume or a sum
+    # outside float64. The first known, representable window must recover.
+    first = 3 + period - 1
+    assert np.isnan(result.cmf[:first]).all()
+    table = columns_of(frame)
+    for index in range(first, len(frame)):
+        window = [table[key][index - period + 1:index + 1] for key in INPUTS]
+        assert result.cmf[index] == cmf_window(*window)
+    np.testing.assert_array_equal(pool.CMF(period=period).cmf, result.cmf)
