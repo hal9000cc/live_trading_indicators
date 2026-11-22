@@ -17,9 +17,9 @@ BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
 # Approved additions to the strict catalog since the b4d1b38 capture. Every historical
 # name stays required; nothing else may appear. Approved additions: Momentum,
 # Bollinger BandWidth, Standard Deviation, Donchian Channels, Chaikin Money Flow, WMA,
-# Accelerator Oscillator, Percentage Price Oscillator, Choppiness Index and Historical Volatility.
+# Accelerator Oscillator, Percentage Price Oscillator, Choppiness Index, Historical Volatility and BBTrend.
 APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev", "DonchianChannels", "CMF", "WMA", "AC", "PPO",
-                      "CHOP", "HV")
+                      "CHOP", "HV", "BBTrend")
 
 
 
