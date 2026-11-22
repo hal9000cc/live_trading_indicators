@@ -1,6 +1,7 @@
 import logging
 import logging.config
 import importlib
+from types import ModuleType
 from enum import Enum
 from abc import ABC, abstractmethod
 from ..config import config_load, get_logging_config
@@ -90,7 +91,7 @@ class Indicators:
 
             self.init_online_source(datasource_module, datasource, exchange_params, time_begin, time_end)
 
-        elif datasource_type.__name__ == 'module':
+        elif isinstance(datasource, ModuleType):
             self.init_online_source(datasource, self._module_datasource_id(datasource), exchange_params,
                                     time_begin, time_end)
         elif datasource_type.__name__ == 'DataFrame':
@@ -157,9 +158,12 @@ class Indicators:
 
         try:
             time_series = datasource.time.to_numpy(dtype=TIME_TYPE, copy=True)
-        except (TypeError, ValueError) as error:
+        except (TypeError, ValueError, OverflowError) as error:
             raise LTIExceptionBadOfflineDataSource(f'cannot read the time marks from the time column: {error}') \
                 from error
+
+        if time_series.ndim != 1:
+            raise LTIExceptionBadOfflineDataSource('time marks must come from one time column')
 
         if np.isnat(time_series[0]) or np.isnat(time_series[1]):
             raise LTIExceptionBadOfflineDataSource(

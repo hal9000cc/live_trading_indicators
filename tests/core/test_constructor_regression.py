@@ -318,3 +318,66 @@ def test_ccxt_bare_string_rejected():
     # Existing accepted behaviour: an unqualified 'ccxt' string is not a source.
     with pytest.raises(LTIExceptionBadDatasource):
         lti.Indicators('ccxt')
+
+
+@pytest.mark.parametrize('defect', ['duplicate-time', 'unrepresentable-integer'])
+def test_offline_time_conversion_defects_use_table_error(defect):
+    import pandas as pd
+    table = frame(2)
+    if defect == 'duplicate-time':
+        table = pd.concat([table, table[['time']]], axis=1)
+    else:
+        table['time'] = pd.Series([10**30, 10**30 + 1], dtype=object)
+    with pytest.raises(LTIExceptionBadOfflineDataSource, match=r'(?i)time|label|timeframe'):
+        lti.Indicators(table)
+
+
+@pytest.mark.parametrize('interval', [-1, -2, -3])
+def test_offline_preserves_existing_calendar_interval_sentinels(interval):
+    table = frame(2)
+    begin = np.datetime64('2022-07-01', 'ms')
+    table['time'] = [begin, begin + np.timedelta64(interval, 'ms')]
+    pool = lti.Indicators(table)
+    assert pool.offline_timeframe == lti.Timeframe.cast(interval)
+
+
+def test_lazy_and_regular_external_module_share_qualified_cache_key(monkeypatch, lti_environment):
+    import importlib.util
+    plugin = lti_environment.work / 'lazy_adapter.py'
+    plugin.write_text(
+        'from support.source import LocalSource\n'
+        'CALLS = []\n'
+        'SOURCE = LocalSource([{("sym/one", "1h"): ' + repr(adapter_rows()) + '}])\n'
+        'def get_source(config, datasource_id, exchange_params):\n'
+        '    CALLS.append((config, datasource_id, exchange_params))\n'
+        '    return SOURCE\n')
+    module_name = 'review_pkg.adapter'
+    database = lti_environment.work / 'lazy-module.sqlite'
+    pools = []
+    for lazy in (False, True):
+        spec = importlib.util.spec_from_file_location(module_name, plugin)
+        if lazy:
+            spec.loader = importlib.util.LazyLoader(spec.loader)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, module_name, module)
+        spec.loader.exec_module(module)
+        if lazy:
+            assert type(module).__name__ == '_LazyModule'
+        pool = lti.Indicators(module, 20220701, 20220702, exchange_params={'limit': 7},
+                              quotation_database=str(database), task028_probe=13)
+        pools.append(pool)
+        assert pool.datasource_id == module_name
+        assert len(module.CALLS) == 1
+        config, datasource_id, params = module.CALLS[0]
+        assert datasource_id == module_name
+        assert params == {'limit': 7} and config['task028_probe'] == 13
+        out = pool.OHLCV('sym/one', '1h')
+        assert_adapter_output(out)
+        if lazy:
+            assert module.SOURCE.requests == []
+    for field in FIELDS:
+        np.testing.assert_array_equal(pools[0].OHLCV('sym/one', '1h').data[field],
+                                      pools[1].OHLCV('sym/one', '1h').data[field])
+    with sqlite3.connect(database) as connection:
+        assert connection.execute('select source, count(*) from quotes group by source').fetchall() == [
+            (module_name, 2)]
