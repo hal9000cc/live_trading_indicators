@@ -150,10 +150,15 @@ class LTIExceptionBadTimeframeValue(LTIException):
 
 
 class LTIExceptionTimeBeginLaterTimeEnd(LTIException):
-    def _init_(self, time_begin, time_end):
+    def __init__(self, time_begin, time_end):
         self.time_begin = time_begin
         self.time_end = time_end
-        super().__init__(f'Time begin is later than time end ({time_begin} < {time_end}')
+        # Keep the original objects in e.args (types and order); the readable
+        # message is produced by __str__ so that args stay machine-checkable.
+        super().__init__(time_begin, time_end)
+
+    def __str__(self):
+        return f'Time begin {self.time_begin} is later than time end {self.time_end}'
 
 
 class LTIExceptionTooManyEmptyBars(LTIException):
@@ -209,8 +214,13 @@ class LTIExceptionBadParameterValue(LTIException):
 
 
 class LTIExceptionTooLittleData(LTIException):
-    def __int__(self, reason):
-        super().__int__(f'Too little data: {reason}')
+    def __init__(self, reason):
+        self.reason = reason
+        # Keep the raw reason in e.args and e.reason; __str__ adds the prefix.
+        super().__init__(reason)
+
+    def __str__(self):
+        return f'Too little data: {self.reason}'
 
 
 class LTIExceptionBadDataCachFile:

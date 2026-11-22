@@ -426,6 +426,30 @@ except lti.LTIExceptionQuotationDataNotFound as exc:
         raise
 ```
 
+### Period and insufficient-data exceptions
+
+Two exceptions report the period and the data-length checks with explicit
+fields and a readable `str(exc)`, while keeping the original constructor
+arguments in `exc.args` so existing `except` handlers stay compatible:
+
+| Class | Fields | `exc.args` | `str(exc)` |
+| --- | --- | --- | --- |
+| `LTIExceptionTimeBeginLaterTimeEnd(time_begin, time_end)` | `time_begin`, `time_end` hold the original arguments unchanged | `(time_begin, time_end)` in the original types and order | `Time begin {time_begin} is later than time end {time_end}` |
+| `LTIExceptionTooLittleData(reason)` | `reason` holds the original text unchanged | `(reason,)` | `Too little data: {reason}` |
+
+Public calls pass the parsed interval through, so for a fixed-range
+`Indicators` the two bounds are UTC `numpy.datetime64[ms]` values: a request
+starting `2025-01-03` and ending `2025-01-02` raises
+`LTIExceptionTimeBeginLaterTimeEnd` with `exc.time_begin` and `exc.time_end`
+set to the converted boundaries. `Indicator` calculations raise
+`LTIExceptionTooLittleData` when the loaded bars are fewer than the period,
+for example `Too little data: data length 3 < 5`.
+
+> Note: the `str(exc)` text for these two classes has changed. It no longer
+> relies on the default tuple/`args` rendering and now states the relationship
+> (begin later than end) or the `Too little data:` prefix explicitly. Read the
+> `time_begin`, `time_end`, and `reason` fields rather than parsing `str(exc)`.
+
 ### Binance source
 #### Binance trading symbol codes
 - For the spot market, they completely coincide with the code on binance (*btcusdt*, *ethusdt*, etc.)
