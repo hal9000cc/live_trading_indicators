@@ -179,17 +179,17 @@ def add_last_point(pivot_types, pivots, high, low, close, delta, depth):
 
 def check_pivot_legs(pivot_legs):
 
+    try:
+        hash(pivot_legs)
+    except TypeError:
+        raise LTIExceptionBadParameterValue('pivot_legs must be a hashable integer') from None
+
     # numpy timedelta64 answers isinstance() with np.integer, so it must be refused explicitly.
     forbidden = (bool, np.bool_, np.timedelta64, dt.timedelta, dt.date, dt.time)
 
-    if isinstance(pivot_legs, np.ndarray):
-        if pivot_legs.ndim != 0 or pivot_legs.dtype.kind not in 'iu':
-            raise LTIExceptionBadParameterValue(f'pivot_legs = {pivot_legs!r}')
-        value = int(pivot_legs.item())
-    elif isinstance(pivot_legs, forbidden) or not isinstance(pivot_legs, (int, np.integer)):
+    if isinstance(pivot_legs, forbidden) or not isinstance(pivot_legs, (int, np.integer)):
         raise LTIExceptionBadParameterValue(f'pivot_legs = {pivot_legs!r}')
-    else:
-        value = int(pivot_legs)
+    value = int(pivot_legs)
 
     if value < 2:
         raise LTIExceptionBadParameterValue(f'pivot_legs = {pivot_legs!r}')
@@ -301,7 +301,10 @@ def get_indicator_out_pivot_legs(indicators, symbol, timeframe, time_begin, time
     pivot_highs = np.full(n_bars, np.nan, dtype=PRICE_TYPE)
     pivot_lows = np.full(n_bars, np.nan, dtype=PRICE_TYPE)
 
-    calc_pivot_legs(high, low, k, delta, pivot_highs, pivot_lows)
+    # A confirmed corner needs 2*k+1 bars. Keep unbounded Python periods out of Numba
+    # until the loaded history can contain a candidate and k fits its index arithmetic.
+    if k <= (n_bars - 1) // 2:
+        calc_pivot_legs(high, low, k, delta, pivot_highs, pivot_lows)
 
     # Compatible rows: both points on a bar mean low/-1, a single point keeps its price and sign.
     has_high = np.isfinite(pivot_highs)

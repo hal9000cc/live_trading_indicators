@@ -1096,3 +1096,43 @@ def test_full_rows_match_snapshot_state_matrix(profile, single_bar_online):
     problems = _run_profile_matrix(profile, full_state_check=True,
                                    single_pool_bar=single_bar_online)
     assert not problems, f'{profile["tag"]}: {len(problems)} prefixes differ, first: {problems[:3]}'
+
+
+@pytest.mark.parametrize('legs', [pytest.param(2**80, id='python-big-int'),
+                                pytest.param(np.uint64(np.iinfo(np.uint64).max), id='uint64-max')])
+def test_pivot_legs_beyond_history_preserves_empty_rows_and_exact_parameter(legs):
+    frame = manual_frame(EX5_HIGH[:5], EX5_LOW[:5])
+    pool = Indicators(frame, print_log=False)
+    result = pool.ZigZag(pivot_legs=legs)
+    np.testing.assert_array_equal(result.time, frame['time'].to_numpy())
+    assert result.parameters['pivot_legs'] == int(legs)
+    for name in ('pivots', 'pivot_highs', 'pivot_lows'):
+        values = np.asarray(getattr(result, name))
+        assert values.shape == (5,) and values.dtype == np.dtype('float64')
+        assert np.isnan(values).all()
+    np.testing.assert_array_equal(result.pivot_types, np.zeros(5, dtype=np.int8))
+    # A later ordinary request in the same pool must still confirm the double point.
+    ordinary = pool.ZigZag(pivot_legs=np.int64(2))
+    assert ordinary.pivot_highs[2] == 110.0 and ordinary.pivot_lows[2] == 90.0
+
+
+@pytest.mark.parametrize('warm', [False, True], ids=['cold', 'warm'])
+def test_zero_dimensional_array_rejected_before_ohlcv_and_cache(warm, monkeypatch):
+    from live_trading_indicators.indicators_set import IndicatorProxy
+    pool = Indicators(manual_frame(EX5_HIGH, EX5_LOW), print_log=False)
+    if warm:
+        pool.ZigZag(pivot_legs=np.int64(2))
+    before = dict(pool.cache)
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError('invalid pivot_legs reached OHLCV/cache')
+
+    monkeypatch.setattr(IndicatorProxy, 'data', forbidden)
+    monkeypatch.setattr(pool, 'get_indicator_out_cached', forbidden)
+    with pytest.raises(LTIExceptionBadParameterValue):
+        pool.ZigZag(pivot_legs=np.array(2))
+    assert calls == []
+    assert before.keys() == pool.cache.keys()
+    assert all(before[key] is pool.cache[key] for key in before)
