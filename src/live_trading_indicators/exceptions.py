@@ -177,7 +177,9 @@ class LTIExceptionQuotationDataNotFound(LTIException):
         super().__init__(f'Quotation data not found! Symbol {self.symbol}, date {self.date}.')
 
 
-class LTIExceptionIndicatorNotFound(LTIException):
+class LTIExceptionIndicatorNotFound(LTIException, AttributeError):
+    # AttributeError keeps dynamic attribute access (hasattr/getattr/copy) on the standard
+    # Python protocol while explicit lookups still surface the domain class with its name.
     def __init__(self, indicator_name):
         self.indicator_name = indicator_name
         super().__init__(f'Indicator "{self.indicator_name}" not found.')

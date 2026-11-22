@@ -409,6 +409,10 @@ class Indicators:
         raise NotImplementedError(self.indicators_mode)
 
     def __getattr__(self, item):
+        # Python looks up special methods such as __deepcopy__ on instances that support the
+        # copy protocol; such names are method probes, never indicator requests.
+        if item.startswith('__') and item.endswith('__') and len(item) > 4:
+            raise AttributeError(f'{type(self).__name__} object has no attribute {item!r}')
         return self.get_indicator(item)
 
     def get_indicator(self, indicator_name):
@@ -724,6 +728,14 @@ class Indicators:
         return error
 
 
+def _is_missing_module(module_name, missing_name):
+    # Falling back to the builtin lookup is allowed only when the custom indicator file itself
+    # or one of its parent packages is absent. Any other missing dependency means an existing
+    # custom module failed to import, so the original error must reach the caller unchanged.
+    return missing_name is not None and (missing_name == module_name
+                                         or module_name.startswith(f'{missing_name}.'))
+
+
 class IndicatorProxy(ABC):
 
     def __init__(self, indicator_name, indicators):
@@ -732,18 +744,20 @@ class IndicatorProxy(ABC):
 
         self.indicator_module = None
         if indicators.custom_indicators is not None:
+            custom_module_name = f'{indicators.custom_indicators}{indicator_name}'
             try:
-                self.indicator_module = importlib.import_module(f'{indicators.custom_indicators}{indicator_name}')
+                self.indicator_module = importlib.import_module(custom_module_name)
                 self.indicators = indicators
             except ModuleNotFoundError as error:
-                pass
+                if not _is_missing_module(custom_module_name, error.name):
+                    raise
 
         if self.indicator_module is None:
             try:
                 self.indicator_module = importlib.import_module(f'.{indicator_name}', __package__)
                 self.indicators = indicators
             except ModuleNotFoundError as error:
-                if error.name.split('.')[-1] == indicator_name:
+                if error.name == f'{__package__}.{indicator_name}':
                     raise LTIExceptionIndicatorNotFound(indicator_name) from error
                 raise
 
