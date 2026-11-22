@@ -12,7 +12,6 @@ import numpy as np
 # Role order is fixed by kind, independently of the insertion order of layer keys.
 LAYER_ROLES = {
     'line': {'field': 1},
-    'pivot_line': {'high': 1, 'low': 1},
     'bars': {'field': 1},
     'cloud': {'a': 1, 'b': 1},
     'candles': {'open': 1, 'high': 1, 'low': 1, 'close': 1},
@@ -21,6 +20,13 @@ LAYER_ROLES = {
     'level': {},
     'axis_limits': {},
 }
+
+
+def layer_roles(layer):
+    """A line names either one series or an ordered high/low pair."""
+    if layer['kind'] == 'line' and 'field' not in layer:
+        return {'high': 1, 'low': 1}
+    return LAYER_ROLES[layer['kind']]
 
 
 @dataclass(frozen=True)
@@ -64,7 +70,7 @@ def _identity(layer):
         return kind, layer['scale'], layer['value']
     if kind == 'axis_limits':
         return kind, layer['scale']
-    return kind, *(layer[role] for role in LAYER_ROLES[kind])
+    return kind, *(layer[role] for role in layer_roles(layer))
 
 
 class DrawingDeclaration:
@@ -78,7 +84,7 @@ class DrawingDeclaration:
         counts = Counter(_identity(layer) for layer in self._layers)
         ids = set()
         for layer in self._layers:
-            fields = [layer[role] for role in LAYER_ROLES[layer['kind']]]
+            fields = [layer[role] for role in layer_roles(layer)]
             if 'smooth_of' in layer:
                 fields.append(layer['smooth_of'])
             if set(fields).difference(self._outputs):
@@ -105,7 +111,7 @@ class DrawingDeclaration:
 
         layers = []
         for layer in self._layers:
-            roles = LAYER_ROLES[layer['kind']]
+            roles = layer_roles(layer)
             if any(series.get(layer[role], {}).get('rank') != rank for role, rank in roles.items()):
                 continue
             if 'smooth_of' in layer and layer['smooth_of'] not in series:

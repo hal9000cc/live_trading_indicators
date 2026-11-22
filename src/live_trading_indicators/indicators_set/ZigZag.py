@@ -38,7 +38,7 @@ DRAWING_PIVOT_LEGS = DrawingDeclaration({
     'pivot_highs': PRICE_OUTPUT,
     'pivot_lows': PRICE_OUTPUT,
 }, (
-    {'kind': 'pivot_line', 'id': 'zigzag', 'high': 'pivot_highs', 'low': 'pivot_lows'},
+    {'kind': 'line', 'id': 'zigzag', 'high': 'pivot_highs', 'low': 'pivot_lows'},
 ))
 OUTPUT_SERIES_PIVOT_LEGS = DRAWING_PIVOT_LEGS.output_series()
 

@@ -4,7 +4,7 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib import ticker
 from .constants import TIME_TYPE_UNIT
-from .drawing_metadata import LAYER_ROLES, OHLCV_LAYERS
+from .drawing_metadata import LAYER_ROLES, OHLCV_LAYERS, layer_roles
 from .exceptions import LTIException
 from .indicator_data import OHLCV_data
 
@@ -145,7 +145,7 @@ def _plot_layout(metadata):
         if kind not in LAYER_ROLES:
             continue
 
-        role = next(iter(LAYER_ROLES[kind]), None)
+        role = next(iter(layer_roles(layer)), None)
         if kind == 'volume_clusters':
             role = 'peak'
         scale = series[layer[role]]['scale'] if role is not None else layer['scale']
@@ -157,21 +157,20 @@ def _plot_layout(metadata):
 
 def _plot_layer(axis, timeframe, time, data, layer):
     kind = layer['kind']
-    if kind == 'line':
+    if kind == 'line' and 'field' not in layer:
+        # Double bars contribute high then low at the same time coordinate.
+        vertices = np.column_stack((data[layer['high']], data[layer['low']])).reshape(-1)
+        present = np.isfinite(vertices)
+        axis.plot(np.repeat(time, 2)[present], vertices[present], label=layer.get('id', kind),
+                  linestyle=layer.get('stroke'))
+
+    elif kind == 'line':
         field = layer['field']
         values = data[field]
         if layer.get('connect_gaps'):
             present = np.isfinite(values)
             time, values = time[present], values[present]
         axis.plot(time, values, label=field, linestyle=layer.get('stroke'))
-
-    elif kind == 'pivot_line':
-        # Vertices run along the time axis, high before low, so a double bar draws both points
-        # at one coordinate; absent prices drop out and the polyline connects the rest.
-        vertices = np.column_stack((data[layer['high']], data[layer['low']])).reshape(-1)
-        present = np.isfinite(vertices)
-        axis.plot(np.repeat(time, 2)[present], vertices[present], label=layer.get('id', kind),
-                  linestyle=layer.get('stroke'))
 
     elif kind == 'bars':
         field = layer['field']
