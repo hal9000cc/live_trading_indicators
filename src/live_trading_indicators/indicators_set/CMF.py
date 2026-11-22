@@ -56,7 +56,7 @@ def _add_partial(partials, value):
 
 
 @njit(cache=True)
-def _sum_partials(partials):
+def _sum_partials(partials, sticky=0.0):
     # Round only for publication; keep the expansion intact for the next bar.
     total = 0.0
     index = len(partials)
@@ -71,13 +71,36 @@ def _sum_partials(partials):
             break
     # If the remaining tail continues in the rounding direction, resolve the
     # halfway case before the final float64 rounding.
-    if index and ((error < 0.0 and partials[index - 1] < 0.0) or
-                  (error > 0.0 and partials[index - 1] > 0.0)):
+    tail = partials[index - 1] if index else sticky
+    if ((error < 0.0 and tail < 0.0) or
+            (error > 0.0 and tail > 0.0)):
         twice_error = error * 2.0
         rounded = total + twice_error
         if rounded - total == twice_error:
             total = rounded
     return total
+
+
+@njit(cache=True)
+def _sum_near_overflow(partials, large_partials):
+    # A leading component can represent 2**1024 while its negative tail makes
+    # the rounded window sum finite. Combine ALL corrections in half units,
+    # round there, then undo the single power-of-two scale. The live bins stay
+    # untouched. Any overflow in half units is outside float64 after rescaling.
+    combined = [0.0]
+    underflow = [0.0]
+    for value in partials:
+        half = value * 0.5
+        _add_partial(combined, half)
+        # Halving a subnormal can lose half an ulp. Preserve its sign for the
+        # final halfway decision; every other remaining tail dominates it.
+        _add_partial(underflow, value - half * 2.0)
+    for value in large_partials:
+        half = np.ldexp(value, 511)
+        if not np.isfinite(half) or not _add_partial(combined, half):
+            return np.nan
+    total = np.ldexp(_sum_partials(combined, _sum_partials(underflow)), 1)
+    return total if np.isfinite(total) else np.nan
 
 
 @njit(cache=True)
@@ -102,7 +125,7 @@ def _window_sum(partials, large_partials):
     for value in large_partials:
         unscaled = np.ldexp(value, 512)
         if not np.isfinite(unscaled) or not _add_partial(combined, unscaled):
-            return np.nan
+            return _sum_near_overflow(partials, large_partials)
     return _sum_partials(combined)
 
 

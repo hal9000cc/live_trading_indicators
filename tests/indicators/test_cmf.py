@@ -1456,3 +1456,25 @@ def test_first_representable_window_recovers_after_volume_overflow(period, direc
         window = [table[key][index - period + 1:index + 1] for key in INPUTS]
         assert result.cmf[index] == cmf_window(*window)
     np.testing.assert_array_equal(pool.CMF(period=period).cmf, result.cmf)
+
+
+@pytest.mark.parametrize('direction', [1., -1., 0.], ids=['upper', 'lower', 'middle'])
+def test_finite_window_at_float64_limit_is_independent_of_departed_bar(direction):
+    a = 2.0**970
+    volumes = [a, math.nextafter(a, 0.), np.finfo(np.float64).max]
+    frame = frame_of(bar_columns([(direction + 1.) / 2.] * 3, volumes))
+    pool = offline_pool(frame)
+    result = pool.CMF(period=2)
+    np.testing.assert_array_equal(offline_ohlcv(pool).volume, volumes)
+    np.testing.assert_array_equal(result.time, time_of(frame))
+    expected = oracle_of(columns_of(frame), 2)
+    np.testing.assert_array_equal(expected, [math.nan, direction, direction])
+    np.testing.assert_array_equal(result.cmf, expected)
+    # Remove the already departed bar from the input, not merely the output.
+    # Start the shortened table at midnight as well: this comparison concerns
+    # the values in the window, independently of the offline pool's day bounds.
+    suffix_frame = frame.iloc[1:].copy()
+    suffix_frame['time'] = frame['time'].to_numpy()[:len(suffix_frame)]
+    suffix = offline_pool(suffix_frame).CMF(period=2)
+    assert suffix.cmf[-1] == result.cmf[-1] == direction
+    np.testing.assert_array_equal(pool.CMF(period=2).cmf, expected)
