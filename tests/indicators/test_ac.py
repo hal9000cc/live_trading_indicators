@@ -529,7 +529,7 @@ def test_close_and_volume_changes_alone_do_not_move_the_ac():
     medians = medians_series(24)
     frame = build_frame(medians)
     before = offline_pool(frame).AC(period_fast=2, period_slow=3, period_signal=2)
-    assert math.isfinite(before.ac).any(), 'the fixture must produce a warmed AC'
+    assert np.isfinite(before.ac).any(), 'the fixture must produce a warmed AC'
 
     moved = frame.copy(deep=True)
     moved['close'] = moved.low  # every close changes and is still not the mid on odd bars
@@ -702,10 +702,10 @@ def test_unhashable_int_subclass_is_rejected_before_normalization_and_cache(monk
     assert same_values(pool.AC(period_fast=2, period_slow=3, period_signal=2).ac, warm)
 
 
-def test_unhashable_bool_subclass_is_rejected_before_the_cache(monkeypatch):
-    class Flag(bool):
-        __hash__ = None
-
+@pytest.mark.parametrize('parameter', PERIOD_NAMES)
+@pytest.mark.parametrize('flag', [True, False, np.bool_(True), np.bool_(False)])
+def test_bool_scalars_are_rejected_before_the_cache(monkeypatch, parameter, flag):
+    # bool cannot be subclassed in Python. Exercise the actual public scalar types.
     pool, _, _ = _warmed_pool()
     with monkeypatch.context() as patch:
         def unexpected_cache_lookup(*args, **kwargs):
@@ -713,7 +713,8 @@ def test_unhashable_bool_subclass_is_rejected_before_the_cache(monkeypatch):
 
         patch.setattr(pool, 'get_indicator_out_cached', unexpected_cache_lookup)
         with pytest.raises(LTIExceptionBadParameterValue):
-            pool.AC(period_fast=Flag(True), period_slow=3, period_signal=2)
+            pool.AC(**{'period_fast': 2, 'period_slow': 3, 'period_signal': 2,
+                       parameter: flag})
 
 
 # ------------------------------------------------------------------- huge periods
@@ -807,7 +808,12 @@ def test_plot_draws_ac_histogram_on_its_own_panel():
     try:
         assert matplotlib.get_backend().lower() == 'agg'
         assert len(fig.axes) >= 3, 'AC must add a panel of its own'
-        heights = np.sort(result.ac)
+        # Increment coloring needs both this value and the preceding value.
+        # The first warmed bar follows NaN and has no known increment to paint.
+        finite = np.isfinite(result.ac)
+        painted = finite & np.r_[True, finite[:-1]]
+        heights = np.sort(result.ac[painted])
+        assert heights.size > 0, 'the fixture needs drawable increments'
 
         def bar_heights(axis):
             return np.sort(np.array([patch.get_height() for patch in axis.patches],
@@ -817,6 +823,11 @@ def test_plot_draws_ac_histogram_on_its_own_panel():
                    if bar_heights(axis).shape == heights.shape
                    and np.array_equal(bar_heights(axis), heights, equal_nan=True)]
         assert holders, 'the ac histogram was not drawn on an extra panel'
+        from matplotlib.dates import date2num
+        expected_x = np.sort(date2num(result.time[painted]))
+        for axis in holders:
+            centers = np.sort([bar.get_x() + bar.get_width() / 2 for bar in axis.patches])
+            np.testing.assert_allclose(centers, expected_x, rtol=0, atol=1e-9)
         for axis in fig.axes[:2]:
             assert not (bar_heights(axis).shape == heights.shape
                         and np.array_equal(bar_heights(axis), heights, equal_nan=True)), \
