@@ -1,0 +1,174 @@
+"""UO(period_fast=7, period_mid=14, period_slow=28)
+Ultimate Oscillator: the fixed weights 4, 2 and 1 of the argument names combine the buyer pressure over true range ratios of three independent windows into one row on a separate 0-100 scale.
+The weights belong to the argument names, so the periods may coincide and come in any
+order. Each sum holds the last N known observations of its own source on the full
+history, following Pine math.sum. Missing observations retain that sum after warmup;
+an unfinished window or zero sum of true ranges gives NaN. The first bar of the
+whole history has no previous close, so its buyer
+pressure and true range are NaN."""
+from types import SimpleNamespace
+
+import numpy as np
+from numba import njit
+
+from ..indicator_data import IndicatorData
+from ..drawing_metadata import DrawingDeclaration, Output
+from ..exceptions import *
+from .CMF import _add_window_value, _window_sum
+
+# Validate each public request before the shared cache can match equal values of
+# different types (True, 1.0 and 1 would otherwise collide on the cache key).
+# The numerical calculation below still uses that cache.
+no_cached = True
+
+DRAWING = DrawingDeclaration({
+    'uo': Output(unit='index', scale='uo', bounds=(0, 100)),
+}, (
+    {'kind': 'line', 'field': 'uo'},
+    {'kind': 'axis_limits', 'scale': 'uo', 'min': 0, 'max': 100},
+))
+OUTPUT_SERIES = DRAWING.output_series()
+
+
+def _period(name, value):
+
+    # Check the supplied object before int() can erase an unhashable subclass.
+    try:
+        hash(value)
+    except TypeError:
+        raise LTIExceptionBadParameterValue(f'{name} must be hashable') from None
+    if isinstance(value, np.integer) and value.dtype.kind in ('i', 'u'):
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise LTIExceptionBadParameterValue(f'{name} must be a positive integer')
+
+    # A plain Python int keeps signed and unsigned NumPy inputs exact and keeps a
+    # huge value out of the cache key as an exotic hashable subclass.
+    return int(value)
+
+
+@njit(cache=True)
+def _pine_sum(source, period):
+
+    result = np.full(len(source), np.nan)
+    if period > len(source):
+        return result
+    window = np.empty(period, dtype=np.float64)
+    partials = [0.0]
+    large_partials = [0.0]
+    count = 0
+    nonfinite = 0
+    for index in range(len(source)):
+        value = source[index]
+        if not np.isnan(value):
+            slot = count % period
+            if count >= period:
+                outgoing = window[slot]
+                if np.isfinite(outgoing):
+                    _add_window_value(partials, large_partials, -outgoing)
+                else:
+                    nonfinite -= 1
+            window[slot] = value
+            # An overflowing difference is known, unlike a missing observation.
+            # Keep its window position, but never feed infinity into finite bins.
+            if np.isfinite(value):
+                _add_window_value(partials, large_partials, value)
+            else:
+                nonfinite += 1
+            count += 1
+        if count >= period and nonfinite == 0:
+            result[index] = _window_sum(partials, large_partials)
+    return result
+
+
+def _window_fraction(bp, tr, period, n_bars):
+
+    if period > n_bars:
+        return np.full(n_bars, np.nan, dtype=np.longdouble), np.zeros(n_bars, dtype=np.int32)
+    # Pine counts known observations separately for BP and TR; their gaps need not
+    # align. Reuse the accepted exact-sum primitives with a ring of known values.
+    bp_sum = _pine_sum(bp, period)
+    tr_sum = _pine_sum(tr, period)
+    known = np.isfinite(bp_sum) & np.isfinite(tr_sum) & (tr_sum > 0.0)
+    bp_mantissa, bp_exponent = np.frexp(bp_sum)
+    tr_mantissa, tr_exponent = np.frexp(tr_sum)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        mantissa = np.divide(bp_mantissa.astype(np.longdouble), tr_mantissa,
+                             out=np.full(n_bars, np.nan, dtype=np.longdouble), where=known)
+    return mantissa, bp_exponent - tr_exponent
+
+
+def _weighted_percentage(fast, mid, slow):
+
+    # Keep each quotient's exponent until the final percentage. A quotient may be
+    # below float64's minimum while its percentage is representable. Aligning the
+    # mantissas also bounds the weighted arithmetic independently of platform
+    # longdouble's exponent range; its extra precision, where available, guards
+    # rounding at the largest finite float64 output.
+    exponent = np.maximum.reduce((fast[1], mid[1], slow[1]))
+    with np.errstate(over='ignore', under='ignore', invalid='ignore'):
+        fast_value = np.ldexp(fast[0], fast[1] - exponent)
+        mid_value = np.ldexp(mid[0], mid[1] - exponent)
+        slow_value = np.ldexp(slow[0], slow[1] - exponent)
+        percentage = (4.0 * fast_value + 2.0 * mid_value + slow_value) * 100.0 / 7.0
+        return np.ldexp(percentage, exponent).astype(np.float64)
+
+
+def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end,
+                      period_fast=7, period_mid=14, period_slow=28):
+
+    period_fast = _period('period_fast', period_fast)
+    period_mid = _period('period_mid', period_mid)
+    period_slow = _period('period_slow', period_slow)
+
+    return indicators.get_indicator_out_cached(
+        'UO', _cached_calculation, symbol, timeframe,
+        {'period_fast': period_fast, 'period_mid': period_mid, 'period_slow': period_slow},
+        time_begin, time_end)
+
+
+def _calculate(indicators, symbol, timeframe, out_for_grow,
+               period_fast=7, period_mid=14, period_slow=28):
+
+    ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
+
+    high = ohlcv.high
+    low = ohlcv.low
+    close = ohlcv.close
+
+    # The previous close is unknown on the very first bar of the whole history, so its
+    # borders, and with them BP and TR, stay NaN there. NumPy minimum and maximum carry
+    # a missing bar or a missing close into both borders of that bar.
+    prev_close = np.full(close.shape, np.nan, dtype=np.float64)
+    prev_close[1:] = close[:-1]
+    lower = np.minimum(low, prev_close)
+    upper = np.maximum(high, prev_close)
+    with np.errstate(over='ignore', invalid='ignore'):
+        bp = np.ascontiguousarray(close - lower)
+        tr = np.ascontiguousarray(upper - lower)
+
+    n_bars = len(ohlcv.time)
+    a_fast = _window_fraction(bp, tr, period_fast, n_bars)
+    a_mid = _window_fraction(bp, tr, period_mid, n_bars)
+    a_slow = _window_fraction(bp, tr, period_slow, n_bars)
+
+    # Weights 4, 2 and 1 belong to the argument names, not to the period magnitudes.
+    # Keep the computed row without clipping, including independently aligned gaps.
+    uo = _weighted_percentage(a_fast, a_mid, a_slow)
+    assert uo.dtype == np.float64
+
+    return IndicatorData({
+        'indicators': indicators,
+        'parameters': {'period_fast': period_fast, 'period_mid': period_mid,
+                       'period_slow': period_slow},
+        'name': 'UO',
+        'output_series': OUTPUT_SERIES,
+        'symbol': symbol,
+        'timeframe': timeframe,
+        'time': ohlcv.time,
+        'uo': uo,
+        'allowed_nan': True
+    }, drawing=DRAWING)
+
+
+_cached_calculation = SimpleNamespace(get_indicator_out=_calculate)

@@ -336,6 +336,7 @@ print(lti.help())
 - Supertrend(period=10, multipler=3, ma_type='mma') - Supertrend indicator.
 - TEMA(period=, value='close') - Triple exponential moving average.
 - TRIX(period=, value='close') - TRIX oscillator.
+- UO(period_fast=7, period_mid=14, period_slow=28) - Ultimate Oscillator: the fixed weights 4, 2 and 1 of the argument names combine the buyer pressure over true range ratios of three independent windows into one row on a separate 0-100 scale.
 - VWAP() - Volume-weighted average price.
 - VWMA(period=, value='close') - Volume Weighted Moving Average.
 - VolumeClusters(timeframe_low='1m', bars_on_bins=6) - OHLCVM and volume clusters is determined by the lower timeframe.

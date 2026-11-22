@@ -19,7 +19,7 @@ BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
 # Bollinger BandWidth, Standard Deviation, Donchian Channels, Chaikin Money Flow, WMA,
 # Accelerator Oscillator, Percentage Price Oscillator, Choppiness Index, Historical Volatility and BBTrend.
 APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev", "DonchianChannels", "CMF", "WMA", "AC", "PPO",
-                      "CHOP", "HV", "BBTrend")
+                      "CHOP", "HV", "BBTrend", "UO")
 
 
 
