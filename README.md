@@ -310,6 +310,7 @@ print(lti.help())
 - BBW(period=20, deviation=2, ma_type='sma', value='close', highest_expansion_length=125, lowest_contraction_length=125) - Bollinger BandWidth: band width as a percent of the middle line and optional rolling extremes.
 - BollingerBands(period=20, deviation=2, ma_type='sma', value='close') - Bollinger bands.
 - CCI(period=) - Commodity channel index.
+- CHOP(period=14, offset=0) - Choppiness Index: the windowed sum of true ranges against the high-low range of the window.
 - CMF(period=20) - Chaikin Money Flow: volume weighted position of the close within the bar range.
 - Chandelier(period=22, multiplier=3, use_close=False) - Chandelier Exit.
 - DonchianChannels(period=20, offset=1) - Donchian channel: rolling maximum of high and minimum of low with their half-sum and a signed bar shift.
