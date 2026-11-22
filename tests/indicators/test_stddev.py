@@ -1183,3 +1183,32 @@ def test_legacy_bands_complex_nan_component_poisons_only_containing_windows(dtyp
     expected = [math.nan, math.nan, math.nan, 0.0, math.sqrt(2.5)]
     np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
     np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize('shape', [(4, 2), (4, 2, 2)])
+@pytest.mark.parametrize('layout', ['contiguous', 'fortran', 'strided'])
+@pytest.mark.parametrize('dtype', [np.float64, np.complex128])
+def test_legacy_bands_multidimensional_windows_preserve_flattened_std(shape, layout, dtype):
+    values = np.arange(math.prod(shape), dtype=np.float64).reshape(shape)
+    if dtype == np.complex128:
+        values = values + 1j * values[::-1]
+    if layout == 'fortran':
+        values = np.asfortranarray(values)
+    elif layout == 'strided':
+        storage = np.empty((shape[0] * 2, *shape[1:]), dtype=dtype)
+        storage[::2] = values
+        values = storage[::2]
+    values.flags.writeable = False
+    before = values.tobytes()
+    expected = [math.nan]
+    for end in range(2, shape[0] + 1):
+        window = [complex(value) for value in values[end - 2:end].flat]
+        expected.append(math.hypot(statistics.pstdev([v.real for v in window]),
+                                   statistics.pstdev([v.imag for v in window])))
+    for result in (calc_std_deviations(values, 2),
+                   calc_std_deviations(values=values, period=2)):
+        assert result.shape == (shape[0],)
+        assert result.dtype == np.float64
+        np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0, equal_nan=True)
+    assert values.tobytes() == before
+    assert not values.flags.writeable

@@ -8,7 +8,8 @@ import numba as nb
 @nb.njit(cache=True)
 def _window_standard_deviation(window, ddof):
     """Shared variance arithmetic; callers choose which observations form a window."""
-    count = len(window)
+    # Legacy Bands accepts multidimensional and strided windows; std() flattens them.
+    count = window.size
     divisor = count - ddof
     if divisor <= 0:
         return np.nan
@@ -16,13 +17,13 @@ def _window_standard_deviation(window, ddof):
     # A common float64-component accumulator also accepts legacy boolean and
     # complex arrays. Convert before subtraction to avoid unsigned wraparound.
     # Keep the mean relative to a shift, so half an ulp of the price is retained.
-    shift = np.complex128(window[0])
+    shift = np.complex128(window.flat[0])
     if not math.isfinite(shift.real) or not math.isfinite(shift.imag):
         return np.nan
     largest_offset = 0.0
     largest_value = max(abs(shift.real), abs(shift.imag))
     for j in range(count):
-        value = np.complex128(window[j])
+        value = np.complex128(window.flat[j])
         if not math.isfinite(value.real) or not math.isfinite(value.imag):
             return np.nan
         offset = value - shift
@@ -42,7 +43,7 @@ def _window_standard_deviation(window, ddof):
     total = 0.0j
     correction = 0.0j
     for j in range(count):
-        difference = np.complex128(window[j]) - shift
+        difference = np.complex128(window.flat[j]) - shift
         offset = complex(math.ldexp(difference.real, -exponent),
                          math.ldexp(difference.imag, -exponent))
         delta = offset - correction
@@ -54,7 +55,7 @@ def _window_standard_deviation(window, ddof):
     squared_sum = 0.0
     correction = 0.0
     for j in range(count):
-        difference = np.complex128(window[j]) - shift
+        difference = np.complex128(window.flat[j]) - shift
         offset = complex(math.ldexp(difference.real, -exponent),
                          math.ldexp(difference.imag, -exponent))
         deviation = offset - mean_offset
