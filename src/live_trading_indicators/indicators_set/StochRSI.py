@@ -11,6 +11,8 @@ from numba import njit
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
+from ..move_average import MA_Type
+from . import RSI
 
 # Validate every public request before the shared cache can match equal values of
 # different types (True, 1.0 and 1 would otherwise collide on one cache key).
@@ -135,8 +137,10 @@ def _calculate(indicators, symbol, timeframe, out_for_grow, period_rsi=14, perio
     if n < period_rsi + 1 or n < period_stoch or n < smooth_k:
         value_k = np.full(n, np.nan, dtype=np.float64)
     else:
-        rsi = indicators.RSI.full_data(symbol, timeframe, period=period_rsi, ma_type='mma', value=value)
-        raw = raw_stoch_rsi(rsi.rsi, period_stoch)
+        # Reuse the stock Wilder calculation on this snapshot. Calling RSI.full_data
+        # would read live OHLCV again and could see a changed candle or a new bar.
+        rsi_values = RSI.rsi_calculate(ohlcv.data[value], period_rsi, MA_Type.mma)
+        raw = raw_stoch_rsi(rsi_values, period_stoch)
         value_k = strict_sma(raw, smooth_k)
 
     result_data = {

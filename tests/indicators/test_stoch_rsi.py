@@ -1579,3 +1579,42 @@ def test_online_reader_after_the_producer_closed_the_cache(online_pool):
     finally:
         restarted.source_data.sql_bars_cache.sl3base.close()
     assert len(source.requests) == requests_before, 'the reader asked the adapter for bars again'
+
+
+@pytest.mark.parametrize('change', ['append', 'update'])
+@pytest.mark.parametrize('smooth_d', [0, 2])
+def test_live_stoch_rsi_uses_one_snapshot(monkeypatch, lti_environment, change, smooth_d):
+    """A second source read would either extend history or change the last close."""
+    from support.clock import Clock
+
+    start = np.datetime64('2025-01-01', 'ms')
+    close = [10., 12., 10., 12., 14., 12., 14.]
+    first_rows = [(start + i * MINUTE, v, v, v, v, 5.) for i, v in enumerate(close)]
+    changed_close = close + [11.] if change == 'append' else close[:-1] + [18.]
+    changed_rows = [(start + i * MINUTE, v, v, v, v, 5.)
+                    for i, v in enumerate(changed_close)]
+    key = (SYMBOL, '1m')
+
+    class TickSource(LocalSource):
+        def bars_online_request(self, *args):
+            self.select(int(bool(self.requests)))
+            return super().bars_online_request(*args)
+
+    Clock('2025-01-01T00:07:30').install(monkeypatch)
+    source = TickSource([{key: first_rows}, {key: changed_rows}], history_start=start)
+    pool = lti.Indicators(source.install(monkeypatch), start, with_incomplete_bar=True,
+                          quotation_database=str(lti_environment.work / 'stochrsi-live.sqlite'),
+                          print_log=False)
+    try:
+        result = pool.StochRSI(*key, period_rsi=2, period_stoch=3, smooth_k=2, smooth_d=smooth_d)
+        expected_k, expected_d = oracle_columns(close, 2, 3, 2, smooth_d)
+        assert len(source.requests) == 1
+        assert source.requests[0].state == 0
+        np.testing.assert_array_equal(result.time, row_axis(first_rows))
+        np.testing.assert_allclose(result.value_k, expected_k, rtol=1e-12, atol=ATOL, equal_nan=True)
+        if smooth_d:
+            np.testing.assert_allclose(result.value_d, expected_d, rtol=1e-12, atol=ATOL, equal_nan=True)
+        else:
+            assert D_ROW not in result.data
+    finally:
+        pool.source_data.sql_bars_cache.sl3base.close()
