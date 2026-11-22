@@ -1108,3 +1108,44 @@ def test_bands_helper_and_stddev_share_precise_adjacent_price_math(level):
     np.testing.assert_array_equal(np.isnan(legacy), [True, False])
     assert legacy[1] == pytest.approx(expected, rel=1e-14, abs=0)
     np.testing.assert_array_equal(public, legacy)
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint32, np.uint64, np.int8, np.int64])
+def test_legacy_bands_integer_windows_subtract_without_wraparound(dtype):
+    values = np.array([14, 10, 14, 12], dtype=dtype)
+    before = values.copy()
+    values.flags.writeable = False
+    expected = np.array([math.nan, 2.0, 2.0, 1.0])
+    np.testing.assert_array_equal(calc_std_deviations(values, 2), expected)
+    np.testing.assert_array_equal(calc_std_deviations(values=values, period=2), expected)
+    np.testing.assert_array_equal(values, before)
+
+
+@pytest.mark.parametrize('level', [1e-150, 1e180])
+@pytest.mark.parametrize('ddof', [0, 1])
+def test_public_stddev_retains_representable_extreme_scale_result(level, ddof):
+    closes = [level, math.nextafter(level, math.inf)]
+    pool = offline_pool(make_frame(closes=closes))
+    source = offline_ohlcv(pool)
+    np.testing.assert_array_equal(source.close, closes)
+    result = pool.StdDev(period=2, ddof=ddof)
+    expected = (statistics.pstdev if ddof == 0 else statistics.stdev)(closes)
+    assert math.isfinite(expected) and expected > 0
+    np.testing.assert_array_equal(result.time, source.time)
+    np.testing.assert_array_equal(np.isnan(result.stddev), [True, False])
+    assert result.stddev.dtype == np.float64
+    assert result.stddev[1] == pytest.approx(expected, rel=1e-14, abs=0)
+
+
+@pytest.mark.parametrize('values', [
+    [-1e308, 1e308],
+    [1e-300, 2e-300, 3e-300],
+    [1e300, 2e300, 3e300],
+])
+def test_legacy_bands_scaled_norm_keeps_finite_extreme_results(values):
+    source = np.array(values, dtype=np.float64)
+    source.flags.writeable = False
+    result = calc_std_deviations(source, len(source))
+    expected = statistics.pstdev(values)
+    np.testing.assert_array_equal(np.isnan(result), [True] * (len(values) - 1) + [False])
+    assert result[-1] == pytest.approx(expected, rel=1e-14, abs=0)

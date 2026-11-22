@@ -13,13 +13,35 @@ def _window_standard_deviation(window, ddof):
     if divisor <= 0:
         return np.nan
 
-    # Keep the mean in shifted coordinates: adding the price level back can
-    # round away half an ulp when two adjacent float64 values form the window.
-    shift = window[0]
+    # Convert before subtraction: legacy callers may supply unsigned arrays.
+    # Keep the mean relative to a shift, so half an ulp of the price is retained.
+    shift = float(window[0])
+    if not math.isfinite(shift):
+        return np.nan
+    largest_offset = 0.0
+    largest_value = abs(shift)
+    for j in range(count):
+        value = float(window[j])
+        if not math.isfinite(value):
+            return np.nan
+        largest_offset = max(largest_offset, abs(value - shift))
+        largest_value = max(largest_value, abs(value))
+    if largest_offset == 0.0:
+        return 0.0
+    if not math.isfinite(largest_offset):
+        # Opposite finite extremes can overflow the initial subtraction.
+        shift = 0.0
+        largest_offset = largest_value
+
+    # Power-of-two scaling is exact, including when the scale itself would
+    # overflow/underflow. Squaring the normalized offsets keeps the norm finite;
+    # restore its exponent only after taking the square root.
+    _, exponent = math.frexp(largest_offset)
     total = 0.0
     correction = 0.0
     for j in range(count):
-        delta = (window[j] - shift) - correction
+        offset = math.ldexp(float(window[j]) - shift, -exponent)
+        delta = offset - correction
         updated = total + delta
         correction = (updated - total) - delta
         total = updated
@@ -28,12 +50,12 @@ def _window_standard_deviation(window, ddof):
     squared_sum = 0.0
     correction = 0.0
     for j in range(count):
-        deviation = (window[j] - shift) - mean_offset
+        deviation = math.ldexp(float(window[j]) - shift, -exponent) - mean_offset
         delta = deviation * deviation - correction
         updated = squared_sum + delta
         correction = (updated - squared_sum) - delta
         squared_sum = updated
-    return math.sqrt(squared_sum / divisor)
+    return math.ldexp(math.sqrt(squared_sum / divisor), exponent)
 
 
 @nb.njit(cache=True)
