@@ -1,5 +1,7 @@
 """BBTrend(period_short=20, period_long=50, deviation=2.0, value='close')
 Bollinger Band Trend: 100 * (abs(short_low - long_low) - abs(short_up - long_up)) / short_middle, in percent."""
+from copy import copy
+from numbers import Rational, Real
 from types import SimpleNamespace
 
 import numpy as np
@@ -53,22 +55,40 @@ def _deviation(name, value):
         raise LTIExceptionBadParameterValue(f'{name} must be hashable') from None
     if isinstance(value, bool) or isinstance(value, np.bool_):
         raise LTIExceptionBadParameterValue(f'{name} must be a finite real number')
-    if isinstance(value, (int, float)):
-        number = value
-    elif isinstance(value, np.integer) and value.dtype.kind in ('i', 'u'):
-        number = int(value)
-    elif isinstance(value, np.floating) and value.dtype.kind == 'f':
-        number = float(value)
-    else:
+    if isinstance(value, np.timedelta64) or not isinstance(value, (Real, np.floating)):
         raise LTIExceptionBadParameterValue(f'{name} must be a finite real number')
+    if isinstance(value, Rational):
+        numerator, denominator = int(value.numerator), int(value.denominator)
+    else:
+        if not np.isfinite(value):
+            raise LTIExceptionBadParameterValue(f'{name} must be a finite real number')
+        numerator, denominator = value.as_integer_ratio()
+    if numerator * 1000 < denominator:
+        raise LTIExceptionBadParameterValue(f'{name} must be at least 0.001')
     try:
-        number = float(number)
+        number = float(value)
     except OverflowError:
         raise LTIExceptionBadParameterValue(f'{name} must be a finite real number') from None
     if not np.isfinite(number) or number < 0.001:
         raise LTIExceptionBadParameterValue(f'{name} must be a finite real number of at least 0.001')
 
     return number
+
+
+class _BandSnapshot:
+    """Run the existing Bands proxy against one captured history, without touching the shared pool."""
+
+    def __init__(self, owner, ohlcv):
+        self.owner = owner
+        self.OHLCV = SimpleNamespace(full_data=lambda *args, **kwargs: ohlcv)
+        self.BollingerBands = copy(owner.BollingerBands)
+        self.BollingerBands.indicators = self
+
+    def __getattr__(self, name):
+        return getattr(self.owner, name)
+
+    def get_indicator_out(self, name, module, symbol, timeframe, kwargs, time_begin, time_end):
+        return module.get_indicator_out(self, symbol, timeframe, None, **kwargs)
 
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end,
@@ -103,6 +123,7 @@ def _calculate(indicators, symbol, timeframe, out_for_grow,
         time = ohlcv.time
         bbtrend = np.full(len(ohlcv), np.nan, dtype=np.float64)
     else:
+        snapshot = _BandSnapshot(indicators, ohlcv)
         # BollingerBands sets np.seterr and does not restore it. np.errstate captures
         # the caller's complete np.geterr() on entry and returns it even when the
         # dependency overwrites the global state or raises; it also quiets the band
@@ -111,14 +132,13 @@ def _calculate(indicators, symbol, timeframe, out_for_grow,
             # The two published BollingerBands are the only band source: each runs
             # its own SMA and population standard deviation over the full history
             # for one shared value and deviation.
-            short_bands = indicators.BollingerBands.full_data(symbol, timeframe, period=period_short,
-                                                              deviation=deviation, ma_type='sma', value=value)
-            long_bands = indicators.BollingerBands.full_data(symbol, timeframe, period=period_long,
-                                                             deviation=deviation, ma_type='sma', value=value)
+            short_bands = snapshot.BollingerBands.full_data(
+                symbol, timeframe, period=period_short, deviation=deviation, ma_type='sma', value=value)
+            long_bands = snapshot.BollingerBands.full_data(
+                symbol, timeframe, period=period_long, deviation=deviation, ma_type='sma', value=value)
 
-            # A live bar can form between the two reads of the pool history.
-            bars_count = min(len(short_bands), len(long_bands))
-            time = short_bands.time[:bars_count]
+            bars_count = len(ohlcv)
+            time = ohlcv.time
             lower_short = short_bands.down_line[:bars_count]
             upper_short = short_bands.up_line[:bars_count]
             middle_short = short_bands.mid_line[:bars_count]
@@ -135,6 +155,17 @@ def _calculate(indicators, symbol, timeframe, out_for_grow,
             np.divide(np.abs(lower_short - lower_long) - np.abs(upper_short - upper_long),
                       middle_short, out=bbtrend, where=defined)
             bbtrend *= 100.0
+
+            # Finite opposite-sign edges can overflow their subtraction. Halving
+            # first bounds both distances; frexp keeps percent scaling until the
+            # final rounding, even for a very small or very large denominator.
+            exceptional = defined & ~np.isfinite(bbtrend)
+            if exceptional.any():
+                gap = (np.abs(lower_short[exceptional] * 0.5 - lower_long[exceptional] * 0.5)
+                       - np.abs(upper_short[exceptional] * 0.5 - upper_long[exceptional] * 0.5))
+                nm, ne = np.frexp(gap)
+                dm, de = np.frexp(middle_short[exceptional])
+                bbtrend[exceptional] = np.ldexp((nm / dm) * 200.0, ne - de)
 
         # Gaps that overflow the finite band inputs are not a defined percent
         # either: only finite rows are published, everything else stays NaN.

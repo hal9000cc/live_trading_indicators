@@ -16,7 +16,7 @@ Every number comes from one of two heterogeneous backings, never from LTI code:
   divided by the short mid 20, times 100;
 * an independent pure-Python scalar oracle: for every consecutive window of a field the
   middle line is math.fsum(window)/period and the deviation is the POPULATION standard
-  deviation (statistics-style sqrt of fsum of squared errors over N), matching the SMA
+  deviation (statistics.pstdev), matching the SMA
   BollingerBands the contract names as the only ingredient; a window with any missing
   bar is NaN; both band sets use the one shared deviation and value; then
   bbtrend = 100*(abs(Ls-Ll) - abs(Us-Ul))/Ms with NaN for an undefined band or a zero
@@ -48,7 +48,9 @@ may GC its pool while its figure is open).
 import importlib
 import itertools
 import math
+import statistics
 import warnings
+from fractions import Fraction
 
 import matplotlib
 matplotlib.use('Agg', force=True)
@@ -107,8 +109,7 @@ def bands_oracle(source, period, deviation):
             downs.append(math.nan)
             continue
         mid = math.fsum(window) / period
-        variance = math.fsum((x - mid) ** 2 for x in window) / period
-        std = math.sqrt(variance)
+        std = statistics.pstdev(window)
         mids.append(mid)
         ups.append(mid + deviation * std)
         downs.append(mid - deviation * std)
@@ -1300,3 +1301,73 @@ def test_online_subrange_keeps_history_and_rejects_invalid_without_rereading(onl
     huge = bbtrend(pool, SYMBOL, '1m', START, START, period_short=2 ** 64, period_long=50,
                    deviation=2.0)
     assert len(huge) == BARS_PER_DAY and np.isnan(huge.bbtrend).all()
+
+
+@pytest.mark.parametrize('periods', [(2, 2), (1, 2)])
+@pytest.mark.parametrize('new_bar', [False, True])
+def test_fix1_live_bands_use_one_snapshot(monkeypatch, lti_environment, periods, new_bar):
+    from support.clock import Clock
+    Clock('2025-01-01T00:02:30' if new_bar else '2025-01-01T00:01:30').install(monkeypatch)
+    start = np.datetime64('2025-01-01', 'ms')
+    key = (SYMBOL, '1m')
+    first = [(start, 10., 10., 10., 10., 5.),
+             (start + MINUTE, 20., 20., 20., 20., 5.)]
+    second = (first + [(start + 2 * MINUTE, 30., 30., 30., 30., 5.)]) if new_bar else [
+        first[0], (start + MINUTE, 20., 30., 20., 30., 5.)]
+
+    class TickSource(LocalSource):
+        def bars_online_request(self, *args):
+            self.select(int(bool(self.requests)))
+            return super().bars_online_request(*args)
+
+    source = TickSource([{key: first}, {key: second}], history_start=start)
+    pool = lti.Indicators(source.install(monkeypatch), start,
+                          with_incomplete_bar=True, print_log=False)
+    try:
+        actual = pool.BBTrend(*key, period_short=periods[0], period_long=periods[1])
+        assert len(source.requests) == 1
+        np.testing.assert_array_equal(actual.time, np.array([row[0] for row in first]))
+        np.testing.assert_allclose(actual.bbtrend, bbtrend_oracle([10., 20.], *periods, 2.),
+                                   atol=ATOL, rtol=RTOL, equal_nan=True)
+    finally:
+        pool.source_data.sql_bars_cache.sl3base.close()
+
+
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+def test_fix1_finite_percent_survives_edge_subtraction(policy):
+    pool = offline_pool(valid_ohlc([1., 1., 1e308]))
+    with np.errstate(all=policy), warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        before = np.geterr()
+        out = pool.BBTrend(period_short=1, period_long=3, deviation=2.8)
+        assert np.geterr() == before
+    assert np.isnan(out.bbtrend[:2]).all()
+    assert out.bbtrend[-1] == pytest.approx(133.33333333333334, rel=RTOL, abs=ATOL)
+
+
+@pytest.mark.parametrize('warmed', [False, True])
+def test_fix1_deviation_preserves_original_boundary_and_accepts_fraction(monkeypatch, warmed):
+    pool = offline_pool(manual_frame(2))
+    if warmed:
+        pool.BBTrend(period_short=1, period_long=2, deviation=0.001)
+    boundary = np.nextafter(np.longdouble('0.001'), np.longdouble(0))
+    with monkeypatch.context() as patch:
+        def no_cache(*args, **kwargs):
+            pytest.fail('invalid original deviation reached the cache')
+        patch.setattr(pool, 'get_indicator_out_cached', no_cache)
+        with pytest.raises(LTIExceptionBadParameterValue):
+            pool.BBTrend(period_short=1, period_long=2, deviation=boundary)
+    actual = pool.BBTrend(period_short=1, period_long=2, deviation=Fraction(1, 2))
+    expected = pool.BBTrend(period_short=1, period_long=2, deviation=0.5)
+    np.testing.assert_array_equal(actual.bbtrend, arr(MANUAL_DEV_HALF))
+    np.testing.assert_array_equal(actual.bbtrend, expected.bbtrend)
+
+
+@pytest.mark.parametrize('window', [[1e-200, 2e-200], [1., 1., 1e308]])
+def test_fix1_oracle_uses_scaled_population_standard_deviation(window):
+    mid, upper, lower = bands_oracle(window, len(window), 1.)
+    expected_mid = math.fsum(window) / len(window)
+    expected_std = statistics.pstdev(window)
+    assert expected_std > 0 and math.isfinite(expected_std)
+    assert upper[-1] == pytest.approx(expected_mid + expected_std, rel=RTOL, abs=0)
+    assert lower[-1] == pytest.approx(expected_mid - expected_std, rel=RTOL, abs=0)
