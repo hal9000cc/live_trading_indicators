@@ -16,8 +16,8 @@ BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
 
 # Approved additions to the strict catalog since the b4d1b38 capture. Every historical
 # name stays required; nothing else may appear. Approved additions: Momentum,
-# Bollinger BandWidth and Standard Deviation.
-APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev")
+# Bollinger BandWidth, Standard Deviation and Donchian Channels.
+APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev", "DonchianChannels")
 
 
 def expected_modules():
