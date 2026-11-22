@@ -1412,3 +1412,25 @@ def test_online_huge_period_is_all_nan_and_the_warm_answer_stays(online_pool):
     assert np.isnan(result.cmf).all(), 'a period beyond the history has no full window'
     assert type(result.parameters['period']) is int and result.parameters['period'] == 2**80
     assert not vector_problems(pool.CMF(SYMBOL, '1m', START, START, period=3).cmf, warm)
+
+
+@pytest.mark.parametrize('positions,volumes,period,expected', [
+    pytest.param([1., 1., 1., 1., 1.], [.1, .2, 0., 0., .1], 2,
+                 [math.nan, 1., 1., math.nan, 1.], id='decimal-zero-window'),
+    pytest.param([1., 1., 0.], [.1, .2, .2], 2,
+                 [math.nan, 1., 0.], id='decimal-exact-cancellation'),
+    pytest.param([1., 0., 1.], [1e12, 1e-5, 1e-5], 1,
+                 [1., -1., 1.], id='small-positive-after-large'),
+])
+def test_window_sums_discard_departed_bar_rounding(positions, volumes, period, expected):
+    frame = frame_of(bar_columns(positions, volumes))
+    pool = offline_pool(frame)
+    result = pool.CMF(period=period)
+    np.testing.assert_array_equal(offline_ohlcv(pool).volume, volumes)
+    np.testing.assert_array_equal(result.time, time_of(frame))
+    assert result.cmf.dtype == np.dtype('float64')
+    oracle = oracle_of(columns_of(frame), period)
+    np.testing.assert_array_equal(oracle, expected)
+    np.testing.assert_array_equal(np.isnan(result.cmf), np.isnan(expected))
+    np.testing.assert_array_equal(result.cmf, expected)
+    np.testing.assert_array_equal(pool.CMF(period=period).cmf, expected)

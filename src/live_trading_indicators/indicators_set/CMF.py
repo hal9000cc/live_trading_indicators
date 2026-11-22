@@ -25,6 +25,57 @@ OUTPUT_SERIES = DRAWING.output_series()
 
 
 @njit(cache=True)
+def _add_partial(partials, value):
+    # Keep the rounding error of each addition as a separate, non-overlapping
+    # component. Adding -outgoing then removes the original float exactly,
+    # including bits too small to survive addition to the largest component.
+    # The number of components is bounded by the float64 exponent range,
+    # rather than by the number of bars or the requested window length.
+    used = 0
+    for index in range(len(partials)):
+        other = partials[index]
+        if abs(value) < abs(other):
+            value, other = other, value
+        total = value + other
+        error = other - (total - value)
+        if error != 0.0:
+            partials[used] = error
+            used += 1
+        value = total
+    if used == len(partials):
+        partials.append(value)
+    else:
+        partials[used] = value
+    while len(partials) > used + 1:
+        partials.pop()
+
+
+@njit(cache=True)
+def _sum_partials(partials):
+    # Round only for publication; keep the expansion intact for the next bar.
+    total = 0.0
+    index = len(partials)
+    error = 0.0
+    while index:
+        index -= 1
+        value = total
+        other = partials[index]
+        total = value + other
+        error = other - (total - value)
+        if error != 0.0:
+            break
+    # If the remaining tail continues in the rounding direction, resolve the
+    # halfway case before the final float64 rounding.
+    if index and ((error < 0.0 and partials[index - 1] < 0.0) or
+                  (error > 0.0 and partials[index - 1] > 0.0)):
+        twice_error = error * 2.0
+        rounded = total + twice_error
+        if rounded - total == twice_error:
+            total = rounded
+    return total
+
+
+@njit(cache=True)
 def cmf_calculate(flows, volumes, period):
 
     n = len(flows)
@@ -32,45 +83,45 @@ def cmf_calculate(flows, volumes, period):
     if period > n:
         return result
 
-    # A running window over consecutive bars: plain O(N) work without O(N * period)
-    # temporaries, and no NaN-poisoned cumsum. Skipped entries are counted, not
-    # summed, so one unknown volume poisons only the windows that contain it and
-    # the first later full window with known volumes resumes.
-    flow_sum = 0.0
-    volume_sum = 0.0
+    # Each expansion represents only the current consecutive-bar window.
+    # Missing values are counted separately and cannot poison later windows.
+    flow_partials = [0.0]
+    volume_partials = [0.0]
     flow_unknown = 0
     volume_unknown = 0
 
     for t in range(n):
-        incoming_flow = flows[t]
-        if np.isnan(incoming_flow):
-            flow_unknown += 1
-        else:
-            flow_sum += incoming_flow
-
-        incoming_volume = volumes[t]
-        if np.isnan(incoming_volume):
-            volume_unknown += 1
-        else:
-            volume_sum += incoming_volume
-
+        # Remove first: for period=1 even very differently scaled successive
+        # bars never need to share an intermediate sum.
         if t >= period:
             outgoing_flow = flows[t - period]
             if np.isnan(outgoing_flow):
                 flow_unknown -= 1
             else:
-                flow_sum -= outgoing_flow
+                _add_partial(flow_partials, -outgoing_flow)
 
             outgoing_volume = volumes[t - period]
             if np.isnan(outgoing_volume):
                 volume_unknown -= 1
             else:
-                volume_sum -= outgoing_volume
+                _add_partial(volume_partials, -outgoing_volume)
 
-        # A full window of known bars with a zero volume base has no flow share
-        # to report; a positive base and a zero flow sum is the exact value 0.
-        if t >= period - 1 and flow_unknown == 0 and volume_unknown == 0 and volume_sum > 0.0:
-            result[t] = flow_sum / volume_sum
+        incoming_flow = flows[t]
+        if np.isnan(incoming_flow):
+            flow_unknown += 1
+        else:
+            _add_partial(flow_partials, incoming_flow)
+
+        incoming_volume = volumes[t]
+        if np.isnan(incoming_volume):
+            volume_unknown += 1
+        else:
+            _add_partial(volume_partials, incoming_volume)
+
+        if t >= period - 1 and flow_unknown == 0 and volume_unknown == 0:
+            volume_sum = _sum_partials(volume_partials)
+            if volume_sum > 0.0:
+                result[t] = _sum_partials(flow_partials) / volume_sum
 
     return result
 
