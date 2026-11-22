@@ -307,6 +307,7 @@ print(lti.help())
 - ATR(smooth=14, ma_type='mma') - Average true range.
 - Aroon(period=14) - Aroon oscillator.
 - Awesome(period_fast=5, period_slow=34, ma_type_fast='smw', ma_type_slow='sma', normalized=False) - Awesome oscillator.
+- BBTrend(period_short=20, period_long=50, deviation=2.0, value='close') - Bollinger Band Trend: 100 * (abs(short_low - long_low) - abs(short_up - long_up)) / short_middle, in percent.
 - BBW(period=20, deviation=2, ma_type='sma', value='close', highest_expansion_length=125, lowest_contraction_length=125) - Bollinger BandWidth: band width as a percent of the middle line and optional rolling extremes.
 - BollingerBands(period=20, deviation=2, ma_type='sma', value='close') - Bollinger bands.
 - CCI(period=) - Commodity channel index.
