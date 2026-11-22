@@ -1325,3 +1325,32 @@ def test_missing_bar_does_not_extend_extreme_expiry_beyond_bar_window():
     np.testing.assert_array_equal(result.up_line, array([math.nan, math.nan, 20., 20., 15.]))
     np.testing.assert_array_equal(result.down_line, array([math.nan, math.nan, 1., 1., 6.]))
     np.testing.assert_array_equal(result.mid_line, array([math.nan, math.nan, 10.5, 10.5, 10.5]))
+
+
+@pytest.mark.parametrize('warm', (False, True), ids=('cold', 'warm'))
+@pytest.mark.parametrize('parameter', ('period', 'offset'))
+@pytest.mark.parametrize('unit', ('ns', 'D'))
+def test_numpy_durations_are_rejected_before_cache(monkeypatch, warm, parameter, unit):
+    pool = offline_pool(manual_frame())
+    if warm:
+        pool.DonchianChannels(period=3, offset=1)
+    lookups = []
+    original = pool.get_indicator_out_cached
+
+    def observed(*args, **kwargs):
+        lookups.append(args[0])
+        return original(*args, **kwargs)
+
+    arguments = {'period': 3, 'offset': 1}
+    arguments[parameter] = np.timedelta64(arguments[parameter], unit)
+    with monkeypatch.context() as patch:
+        patch.setattr(pool, 'get_indicator_out_cached', observed)
+        with pytest.raises(LTIExceptionBadParameterValue):
+            pool.DonchianChannels(**arguments)
+    assert lookups == [], 'duration reached the indicator result cache'
+    for period, offset in ((3, 1), (np.int64(3), np.int64(1)),
+                           (np.uint64(3), np.uint64(1))):
+        after = pool.DonchianChannels(period=period, offset=offset)
+        for name in NAMES:
+            assert not vector_problems(getattr(after, name),
+                                       expected_channel(HIGH_MANUAL, LOW_MANUAL, 3, 1)[name])

@@ -78,7 +78,7 @@ def _check_int(value, name, positive):
         hash(value)
     except TypeError:
         raise LTIExceptionBadParameterValue(f'{name} must be hashable') from None
-    if isinstance(value, np.integer):
+    if isinstance(value, np.integer) and value.dtype.kind in ('i', 'u'):
         value = int(value)
     if isinstance(value, bool) or not isinstance(value, int) or positive and value < 1:
         raise LTIExceptionBadParameterValue(f'{name} must be {"a positive " if positive else "an "}integer')
