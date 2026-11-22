@@ -43,11 +43,9 @@ def _check_length(name, length):
 @njit(cache=True)
 def rolling_extreme(values, window, warmup, find_max):
 
-    # Pine ta.highest/ta.lowest over a source that can hold NaN. The window keeps
-    # the last `window` non-NaN observations, so a bar whose value is NaN holds
-    # the previous result instead of dropping out of or collapsing the window.
-    # The first `warmup` bars stay NaN; observations shorter than the window are
-    # used as they are, like Pine on the first bars.
+    # Windows are measured in bars. A NaN source bar holds the previous result;
+    # the next finite source evaluates only observations still inside its window.
+    # The first `warmup` bars stay NaN.
     n = values.shape[0]
     out = np.full(n, np.nan)
 
@@ -72,9 +70,9 @@ def rolling_extreme(values, window, warmup, find_max):
             tail += 1
             count += 1
 
-            # Keep only the last `window` observation numbers.
-            expired = count - window
-            while head < tail and deque[head] < expired:
+            # Expire observations by their original bar, not their sequence number.
+            expired = t - window + 1
+            while head < tail and obs_bar[deque[head]] < expired:
                 head += 1
             last = values[obs_bar[deque[head]]]
 
@@ -86,11 +84,10 @@ def rolling_extreme(values, window, warmup, find_max):
 
 def _rolling_extreme(values, length, find_max):
 
-    # Pine reports the window over the bars available when its length exceeds
-    # the bars in history, so such a window never waits for warmup. Clamping to
-    # the bar count also keeps both integer arguments far from Numba overflow.
+    # An incomplete window stays NaN. Guard huge Python integers before Numba
+    # conversion, without changing the warmup of an already loaded prefix.
     if length > values.size:
-        return rolling_extreme(values, values.size, 0, find_max)
+        return np.full(values.size, np.nan, dtype=np.float64)
     return rolling_extreme(values, length, length - 1, find_max)
 
 
