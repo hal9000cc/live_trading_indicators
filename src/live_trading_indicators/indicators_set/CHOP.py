@@ -18,6 +18,7 @@ from numba import njit
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
+from . import ATR
 from .CMF import _add_partial, _add_window_value, _window_sum, _sum_partials
 from .DonchianChannels import _shifted
 
@@ -130,28 +131,16 @@ def chop_windows(tr, tr_exponent, high, low, period):
 
 
 def _true_range(high, low, close):
-    # Same vector rule as ATR.tr, without constructing its unrelated ATR% output.
+    # Use ATR's shared rule on this one snapshot, without constructing ATR%.
     # Only overflowing differences use half units; ordinary TR rounding is unchanged.
     if len(high) == 0:
         return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
     with np.errstate(over='ignore', invalid='ignore', under='ignore'):
-        current = high - low
-        previous_high = np.hstack((np.zeros(1), np.abs(close[:-1] - high[1:])))
-        previous_low = np.hstack((np.zeros(1), np.abs(close[:-1] - low[1:])))
-        tr = np.vstack((current, previous_low, previous_high)).max(0)
+        tr = ATR.calc_true_range(high, low, close)
         exponent = np.zeros(len(tr), dtype=np.int64)
         overflow = np.isinf(tr)
         if overflow.any():
-            indices = np.flatnonzero(overflow)
-            half_high = high[indices] * 0.5
-            half_low = low[indices] * 0.5
-            half_tr = half_high - half_low
-            later = indices > 0
-            prev = close[indices[later] - 1] * 0.5
-            half_tr[later] = np.maximum(half_tr[later],
-                                        np.maximum(np.abs(prev - half_high[later]),
-                                                   np.abs(prev - half_low[later])))
-            tr[overflow] = half_tr
+            tr[overflow] = ATR.calc_true_range(high * 0.5, low * 0.5, close * 0.5)[overflow]
             exponent[overflow] = 1
     return tr, exponent
 

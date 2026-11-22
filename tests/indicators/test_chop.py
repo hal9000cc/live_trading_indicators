@@ -1497,3 +1497,60 @@ def test_review_only_true_range_and_scaled_window_range_are_needed(policy, case)
     np.testing.assert_array_equal(result.time, raw.time)
     np.testing.assert_array_equal(np.isnan(result.chop), np.isnan(expected))
     np.testing.assert_allclose(result.chop, expected, rtol=1e-12, atol=ATOL)
+
+
+# TASK-045 FIX3: approved shared-TR scope and public ATR compatibility.
+@pytest.mark.parametrize('case', ['ordinary', 'gap', 'missing'])
+def test_atr_and_chop_use_one_true_range_function(monkeypatch, case):
+    atr_module = importlib.import_module('live_trading_indicators.indicators_set.ATR')
+    frame = distinct_frame(40)
+    if case == 'gap':
+        frame.loc[20:, ['open', 'high', 'low', 'close']] += 1000.0
+    elif case == 'missing':
+        frame.loc[20, ['open', 'high', 'low', 'close']] = np.nan
+        frame.loc[20, 'volume'] = 0.0
+    pool = offline_pool(frame, restore_empty_bars=False)
+    raw = pool.OHLCV()
+    expected_tr = np.asarray(tr_scalar(raw.high, raw.low, raw.close))
+    original = atr_module.calc_true_range
+    calls = []
+
+    def observed(high, low, close):
+        calls.append(tuple(np.array(a, copy=True) for a in (high, low, close)))
+        return original(high, low, close)
+
+    monkeypatch.setattr(atr_module, 'calc_true_range', observed)
+    atr = pool.ATR(smooth=1, ma_type='sma')
+    assert len(calls) == 1
+    np.testing.assert_array_equal(atr.tr, expected_tr)
+    # The accepted MA path supplies ATR and ATR% from the unchanged shared TR.
+    from live_trading_indicators.move_average import ma_calculate, MA_Type
+    expected_atr = ma_calculate(expected_tr, 1, MA_Type.sma)
+    np.testing.assert_array_equal(atr.atr, expected_atr)
+    np.testing.assert_array_equal(atr.atrp, expected_atr / raw.close * 100)
+    chop = pool.CHOP(period=3)
+    assert len(calls) == 2, 'CHOP must call the same ATR function once for this snapshot'
+    for captured in calls:
+        for actual, expected in zip(captured, (raw.high, raw.low, raw.close)):
+            np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_allclose(chop.chop, chop_oracle(raw.high, raw.low, raw.close, 3),
+                               rtol=1e-12, atol=ATOL, equal_nan=True)
+
+
+@pytest.mark.parametrize('layout', ['contiguous', 'readonly', 'strided'])
+def test_shared_atr_true_range_preserves_input_and_legacy_values(layout):
+    atr_module = importlib.import_module('live_trading_indicators.indicators_set.ATR')
+    high = np.array([11., 11., 31., 14., 15., 19.])
+    low = high - np.array([1., 0., 2., 1., 3., 4.])
+    close = high - np.array([0., 0., 1., 0., 2., 1.])
+    arrays = [high, low, close]
+    if layout == 'strided':
+        arrays = [np.repeat(a, 2)[::2] for a in arrays]
+    if layout == 'readonly':
+        for a in arrays:
+            a.flags.writeable = False
+    before = [a.copy() for a in arrays]
+    result = atr_module.calc_true_range(*arrays)
+    np.testing.assert_array_equal(result, tr_scalar(*before))
+    for actual, expected in zip(arrays, before):
+        np.testing.assert_array_equal(actual, expected)
