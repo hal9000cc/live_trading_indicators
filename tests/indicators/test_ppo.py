@@ -1361,3 +1361,57 @@ def test_online_repeated_invalid_and_switched_calls(online_pool):
                          period_long=np.uint64(7), period_signal=np.int64(3),
                          ma_type='sma', ma_type_signal='sma')
     assert same_values(numpy_int.ppo, warm.ppo)
+
+
+@pytest.mark.parametrize('factor', [1.0, 1e307], ids=['ordinary', 'large-finite'])
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+def test_representable_percent_survives_large_positive_price_scaling(factor, policy):
+    frame = price_frame(np.array([1.0, 1.0, 3.0, 1.0]) * factor)
+    pool = offline_pool(frame)
+    expected = {
+        'ppo': np.array([np.nan, 0.0, 50.0, -50.0]),
+        'signal': np.array([np.nan, np.nan, 25.0, 0.0]),
+        'hist': np.array([np.nan, np.nan, 25.0, -50.0]),
+    }
+    with np.errstate(all=policy):
+        before = np.geterr().copy()
+        try:
+            result = pool.PPO(period_short=1, period_long=2, period_signal=2,
+                              ma_type='sma', ma_type_signal='sma')
+        finally:
+            assert np.geterr() == before
+    np.testing.assert_array_equal(time_of(result), frame.time.to_numpy())
+    for field, wanted in expected.items():
+        actual = getattr(result, field)
+        assert actual.dtype == np.float64
+        np.testing.assert_array_equal(np.isnan(actual), np.isnan(wanted))
+        np.testing.assert_allclose(actual, wanted, rtol=1e-12, atol=1e-9, equal_nan=True)
+
+
+@pytest.mark.parametrize('name', ['ma_type', 'ma_type_signal'])
+@pytest.mark.parametrize('warmed', [False, True], ids=['cold', 'warm'])
+@pytest.mark.parametrize('kind', ['array', 'unhashable-str'])
+def test_invalid_ma_type_is_rejected_before_result_cache(monkeypatch, name, warmed, kind):
+    class UnhashableName(str):
+        __hash__ = None
+
+    pool = offline_pool(price_frame([1.0, 1.0, 3.0, 1.0]))
+    kwargs = dict(period_short=1, period_long=2, period_signal=2,
+                  ma_type='sma', ma_type_signal='sma')
+    if warmed:
+        pool.PPO(**kwargs)
+
+    def unexpected_cache_lookup(*args, **kwargs):
+        raise AssertionError('an invalid MA type reached the result cache')
+
+    invalid = np.array(['ema']) if kind == 'array' else UnhashableName('ema')
+    with monkeypatch.context() as guard:
+        guard.setattr(pool, 'get_indicator_out_cached', unexpected_cache_lookup)
+        with pytest.raises(LTIExceptionBadParameterValue):
+            pool.PPO(**{**kwargs, name: invalid})
+
+    np.testing.assert_allclose(pool.PPO(**kwargs).ppo,
+                               [np.nan, 0.0, 50.0, -50.0], equal_nan=True)
+    for valid in MA_TYPES:
+        result = pool.PPO(**{**kwargs, name: valid})
+        assert result.parameters[name] == valid

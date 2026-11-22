@@ -113,8 +113,14 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end,
 
     # Unknown average kinds are rejected at the public boundary, before the
     # numeric cache is consulted; MA_Type.cast keeps its standard message.
-    MA_Type.cast(ma_type)
-    MA_Type.cast(ma_type_signal)
+    for name, kind in (('ma_type', ma_type), ('ma_type_signal', ma_type_signal)):
+        if not isinstance(kind, str):
+            raise LTIExceptionBadParameterValue(f'{name} must be an MA type name')
+        try:
+            hash(kind)
+        except TypeError:
+            raise LTIExceptionBadParameterValue(f'{name} must be hashable') from None
+        MA_Type.cast(kind)
 
     return indicators.get_indicator_out_cached(
         'PPO', _cached_calculation, symbol, timeframe,
@@ -141,7 +147,10 @@ def _calculate(indicators, symbol, timeframe, out_for_grow,
     defined = np.isfinite(fast) & np.isfinite(slow) & (slow != 0)
     ppo = np.full(slow.shape, np.nan, dtype=np.float64)
     with np.errstate(divide='ignore', invalid='ignore'):
-        np.divide(100.0 * (fast - slow), slow, out=ppo, where=defined)
+        # Divide before scaling so a representable percentage does not overflow
+        # merely because the price difference times 100 exceeds float64.
+        np.divide(fast - slow, slow, out=ppo, where=defined)
+        ppo *= 100.0
     assert ppo.dtype == np.float64
 
     data = {
