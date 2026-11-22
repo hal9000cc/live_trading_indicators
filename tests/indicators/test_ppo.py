@@ -789,7 +789,9 @@ def test_constant_price_is_zero_within_rounding():
     assert np.array_equal(np.isnan(result.signal), np.arange(60) < 33)
     warm = np.isfinite(result.ppo)
     assert np.abs(result.ppo[warm]).max() <= 1e-9, 'a constant price must not move the percent row'
-    assert np.abs(result.signal[warm]).max() <= 1e-9 and np.abs(result.hist[warm]).max() <= 1e-9
+    signal_warm = np.isfinite(result.signal)
+    assert np.abs(result.signal[signal_warm]).max() <= 1e-9
+    assert np.abs(result.hist[signal_warm]).max() <= 1e-9
 
 
 def test_positive_scale_invariance():
@@ -1350,7 +1352,10 @@ def test_online_repeated_invalid_and_switched_calls(online_pool):
         pool.PPO(SYMBOL, '1m', START, START, period_short=7, period_long=7, period_signal=3)
     assert len(source.requests) == requests_after_warm, 'a rejected call re-read the source'
 
-    off = pool.PPO(SYMBOL, '1m', START, START, period_short=3, period_long=7, period_signal=0)
+    # the same percent row must answer with the signal switched off: every calculation
+    # parameter is kept identical, only period_signal moves to the legal zero
+    off = pool.PPO(SYMBOL, '1m', START, START, period_short=3, period_long=7, period_signal=0,
+                   ma_type='sma')
     assert numeric_rows(off) == {'ppo'} and same_values(off.ppo, warm.ppo)
     numpy_int = pool.PPO(SYMBOL, '1m', START, START, period_short=np.int64(3),
                          period_long=np.uint64(7), period_signal=np.int64(3),
