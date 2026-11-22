@@ -816,8 +816,10 @@ def test_plot_draws_ac_histogram_on_its_own_panel():
         assert heights.size > 0, 'the fixture needs drawable increments'
 
         def bar_heights(axis):
-            return np.sort(np.array([patch.get_height() for patch in axis.patches],
-                                    dtype=np.float64))
+            # The accepted painter also creates an invisible NaN patch at time[0]
+            # (its initial increment is zero). Judge only visible numeric bars.
+            return np.sort(np.array([patch.get_height() for patch in axis.patches
+                                     if np.isfinite(patch.get_height())], dtype=np.float64))
 
         holders = [axis for axis in fig.axes[2:]
                    if bar_heights(axis).shape == heights.shape
@@ -826,7 +828,9 @@ def test_plot_draws_ac_histogram_on_its_own_panel():
         from matplotlib.dates import date2num
         expected_x = np.sort(date2num(result.time[painted]))
         for axis in holders:
-            centers = np.sort([bar.get_x() + bar.get_width() / 2 for bar in axis.patches])
+            centers = np.sort([bar.get_x() + bar.get_width() / 2 for bar in axis.patches
+                               if np.isfinite(bar.get_height())])
+            assert sum(not np.isfinite(bar.get_height()) for bar in axis.patches) == int(not finite[0])
             np.testing.assert_allclose(centers, expected_x, rtol=0, atol=1e-9)
         for axis in fig.axes[:2]:
             assert not (bar_heights(axis).shape == heights.shape
