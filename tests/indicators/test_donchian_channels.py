@@ -1314,3 +1314,14 @@ def test_online_reader_after_the_producer_closed_the_cache(online_pool):
     finally:
         restarted.source_data.sql_bars_cache.sl3base.close()
     assert len(source.requests) == requests_before, 'the reader asked the adapter for bars again'
+
+
+def test_missing_bar_does_not_extend_extreme_expiry_beyond_bar_window():
+    highs = [20., 16., 14., math.nan, 15.]
+    lows = [1., 5., 7., math.nan, 6.]
+    pool = offline_pool(gapped_frame(highs, lows), restore_empty_bars=False)
+    assert_columns_delivered(pool, highs, lows)
+    result = pool.DonchianChannels(period=3, offset=0)
+    np.testing.assert_array_equal(result.up_line, array([math.nan, math.nan, 20., 20., 15.]))
+    np.testing.assert_array_equal(result.down_line, array([math.nan, math.nan, 1., 1., 6.]))
+    np.testing.assert_array_equal(result.mid_line, array([math.nan, math.nan, 10.5, 10.5, 10.5]))

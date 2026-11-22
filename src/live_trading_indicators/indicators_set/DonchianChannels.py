@@ -11,11 +11,11 @@ value; mid_line is defined only where both borders are."""
 from types import SimpleNamespace
 
 import numpy as np
-from numba import njit
 
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 from ..exceptions import *
+from .BBW import rolling_extreme
 
 # Validate every public request before the shared cache can build a key from it:
 # bool, float, unhashable and unsupported types must never reach the key, and equal
@@ -36,46 +36,23 @@ DRAWING = DrawingDeclaration({
 OUTPUT_SERIES = DRAWING.output_series()
 
 
-@njit(cache=True)
 def _pine_extreme(values, length, find_max):
-    # Pine ta.highest/ta.lowest over the last `length` finite observations: the
-    # first length-1 bars are NaN, a NaN bar holds the previous result, and a
-    # finite bar sees the extreme of the window even when other rows are NaN.
-    n = len(values)
-    out = np.empty(n, dtype=np.float64)
-    deque_val = np.empty(n, dtype=np.float64)
-    deque_pos = np.empty(n, dtype=np.int64)
-
-    head = 0
-    tail = 0
-    seen = 0
-    last = np.nan
-    for t in range(n):
-        value = values[t]
-        if value == value:
-            oldest = seen - length + 1
-            while tail > head and deque_pos[head] < oldest:
-                head += 1
-            while tail > head and (deque_val[tail - 1] <= value if find_max else deque_val[tail - 1] >= value):
-                tail -= 1
-            deque_val[tail] = value
-            deque_pos[tail] = seen
-            tail += 1
-            seen += 1
-            last = deque_val[head]
-        out[t] = np.nan if t < length - 1 else last
-
-    return out
+    # Reuse the accepted bar-window kernel, including its rule that only a
+    # published value may be carried across a NaN bar. Keep huge integers out
+    # of Numba and leave incomplete histories inside their warmup.
+    if length > values.size:
+        return np.full(values.size, np.nan, dtype=np.float64)
+    return rolling_extreme(values, length, length - 1, find_max)
 
 
 def pine_highest(values, length):
-    """Pine ta.highest of finite observations; see DonchianChannels for the rule."""
+    """Pine ta.highest over bars; see DonchianChannels for the gap rule."""
     length = _check_int(length, 'length', True)
     return _pine_extreme(np.asarray(values, dtype=np.float64), length, True)
 
 
 def pine_lowest(values, length):
-    """Pine ta.lowest of finite observations; see DonchianChannels for the rule."""
+    """Pine ta.lowest over bars; see DonchianChannels for the gap rule."""
     length = _check_int(length, 'length', True)
     return _pine_extreme(np.asarray(values, dtype=np.float64), length, False)
 
