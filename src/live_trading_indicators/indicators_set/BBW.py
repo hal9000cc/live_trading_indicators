@@ -74,7 +74,9 @@ def rolling_extreme(values, window, warmup, find_max):
             expired = t - window + 1
             while head < tail and obs_bar[deque[head]] < expired:
                 head += 1
-            last = values[obs_bar[deque[head]]]
+            # Only published values may be carried over a later NaN bar.
+            if t >= warmup:
+                last = values[obs_bar[deque[head]]]
 
         if t >= warmup:
             out[t] = last

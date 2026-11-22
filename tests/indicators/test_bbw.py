@@ -1345,3 +1345,23 @@ def test_online_subrange_keeps_history_and_rejects_invalid_lengths(online_pool):
     assert all(same_values(np.asarray(getattr(again, row)),
                            np.asarray(getattr(full, row))) for row in NAMES), \
         'rejected calls damaged the warmed online result'
+
+
+@pytest.mark.parametrize('high_length,low_length', [(3, 3), (3, 0), (0, 3)])
+def test_nan_at_warmup_boundary_holds_the_previous_published_value(high_length, low_length):
+    frame = volume_frame([10., 0., 0., 0., 20.])
+    result = bbw(offline_pool(frame), period=2, deviation=2, value='volume',
+                 highest_expansion_length=high_length, lowest_contraction_length=low_length)
+    # The finite width at bar 1 is still in warmup. NaN at the first elapsed
+    # window must hold the published NaN, until the next finite width at bar 4.
+    np.testing.assert_array_equal(result.bbw, [np.nan, 400., np.nan, np.nan, 400.])
+    np.testing.assert_array_equal(result.time, frame.time.to_numpy(dtype='datetime64[ms]'))
+    expected = np.array([np.nan, np.nan, np.nan, np.nan, 400.], dtype=np.float64)
+    for name, length in [('highest_expansion', high_length), ('lowest_contraction', low_length)]:
+        if length:
+            actual = getattr(result, name)
+            assert actual.dtype == np.float64
+            np.testing.assert_array_equal(actual, expected)
+            np.testing.assert_array_equal(getattr(result[2:], name), expected[2:])
+        else:
+            assert name not in result.data
