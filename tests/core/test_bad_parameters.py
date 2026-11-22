@@ -76,7 +76,7 @@ def test_bad_timeframe(binance_http, timeframe):
     assert not binance_http.calls
 
 
-@pytest.mark.parametrize('column', ['open', 'high', 'low', 'close', 'volume'])
+@pytest.mark.parametrize('column', ['time', 'open', 'high', 'low', 'close', 'volume'])
 def test_missing_pandas_column(local_frame, column):
     with pytest.raises(LTIExceptionBadOfflineDataSource, match=column):
         lti.Indicators(local_frame.drop(columns=column))
