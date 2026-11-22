@@ -1329,7 +1329,7 @@ def test_subnormal_close_ratios_preserve_distinct_returns(scale, policy):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             result = pool.HV(period=2, bars_per_year=1)
-            subrange = pool.HV(period=2, bars_per_year=1, time_begin=frame.time.iloc[-1])
+            subrange = pool.HV(period=2, bars_per_year=1, time_begin=frame.time.iloc[-1].to_datetime64())
         assert np.geterr() == before
     assert np.isnan(result.hv[:-1]).all()
     assert result.hv[-1] == pytest.approx(expected, rel=1e-9, abs=0)
