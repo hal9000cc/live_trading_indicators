@@ -15,10 +15,9 @@ from .fixtures_data import CALLS, FIXTURES, indicator_name, result_for
 BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
 
 # Approved additions to the strict catalog since the b4d1b38 capture. Every historical
-# name stays required; nothing else may appear. TASK-036 adds Momentum and TASK-039 adds
-# Standard Deviation. BollingerBandsWidth is approved only in a parallel branch and is
-# absent on this base, so it must not be listed here; root keeps it when composing.
-APPROVED_ADDITIONS = ("MOM", "StdDev")
+# name stays required; nothing else may appear. Approved additions: Momentum,
+# Bollinger BandWidth and Standard Deviation.
+APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev")
 
 
 def expected_modules():

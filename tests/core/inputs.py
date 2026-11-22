@@ -5,6 +5,7 @@ import pandas as pd
 FIELDS = ('open', 'high', 'low', 'close', 'volume')
 TIMEFRAMES = ('1m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d')
 INDICATOR_PARAMS = {
+    'BBW': {'highest_expansion_length': 3, 'lowest_contraction_length': 2},
     'CCI': {'period': 14}, 'EMA': {'period': 14}, 'MA': {'period': 21},
     'SMA': {'period': 14},
     'MACD': {'period_short': 12, 'period_long': 26, 'period_signal': 9},
