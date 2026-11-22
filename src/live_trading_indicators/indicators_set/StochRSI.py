@@ -1,5 +1,8 @@
 """StochRSI(period_rsi=14, period_stoch=14, smooth_k=3, smooth_d=3, value='close')
-Stochastic RSI: the position of Wilder RSI inside the range of its own consecutive window."""
+Stochastic RSI: the position of Wilder RSI inside the range of its own consecutive
+window, raw = 100 * (RSI - min) / (max - min); value_k = SMA(raw, smooth_k) and the
+conditional value_d = SMA(value_k, smooth_d) over strict full windows. The result is
+NaN before the first full window and on a flat window where the RSI range has no width."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -53,6 +56,12 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, perio
 
     if not isinstance(value, str) or value not in _VALUE_FIELDS:
         raise LTIExceptionBadParameterValue(f"value must be one of {', '.join(_VALUE_FIELDS)}")
+    # `value` becomes part of the cached parameter dict like the periods: an unhashable
+    # str subclass must be rejected before the cache key can be built.
+    try:
+        hash(value)
+    except TypeError:
+        raise LTIExceptionBadParameterValue('value must be hashable') from None
 
     return indicators.get_indicator_out_cached(
         'StochRSI', _cached_calculation, symbol, timeframe,
