@@ -105,7 +105,12 @@ def _weighted_percentage(fast, mid, slow):
     # mantissas also bounds the weighted arithmetic independently of platform
     # longdouble's exponent range; its extra precision, where available, guards
     # rounding at the largest finite float64 output.
-    exponent = np.maximum.reduce((fast[1], mid[1], slow[1]))
+    # A zero numerator has no scale: its denominator must not shift other
+    # contributions below the platform's exponent range. NaNs still propagate.
+    no_scale = np.iinfo(np.int32).min
+    exponent = np.maximum.reduce(tuple(
+        np.where(part[0] != 0.0, part[1], no_scale) for part in (fast, mid, slow)))
+    exponent = np.where(exponent == no_scale, 0, exponent)
     with np.errstate(over='ignore', under='ignore', invalid='ignore'):
         fast_value = np.ldexp(fast[0], fast[1] - exponent)
         mid_value = np.ldexp(mid[0], mid[1] - exponent)

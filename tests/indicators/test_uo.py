@@ -1920,3 +1920,38 @@ def test_unrepresentable_ratio_keeps_its_representable_public_percentage(policy)
     np.testing.assert_array_equal(np.isnan(result.uo), np.isnan(expected))
     np.testing.assert_allclose(result.uo, expected, rtol=1e-12, atol=0., equal_nan=True)
     assert result.uo[-1] == tiny_percentage > 0.
+
+
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+@pytest.mark.parametrize('binary64', [False, True], ids=['native', 'longdouble-is-double'])
+def test_zero_pressure_window_does_not_suppress_other_weighted_windows(monkeypatch, policy, binary64):
+    import importlib
+
+    module = importlib.import_module('live_trading_indicators.indicators_set.UO')
+    if binary64:
+        class Binary64Numpy:
+            longdouble = np.float64
+
+            def __getattr__(self, name):
+                return getattr(np, name)
+
+        # Change only this module's extended dtype; the public API and windows stay real.
+        monkeypatch.setattr(module, 'np', Binary64Numpy())
+
+    frame = frame_of([1., 32., 32., 2.0 ** -1074], [0., 0., 0., 0.],
+                     [0., 7., 0., 0.], opens=[0., 0., 0., 0.])
+    pool = offline_pool(frame, restore_empty_bars=False)
+    table = offline_ohlcv(pool)
+    for field in INPUTS:
+        np.testing.assert_array_equal(column_of(table, field), frame[field])
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        with np.errstate(all=policy):
+            caller_policy = np.geterr().copy()
+            result = call(pool, (1, 3, 3))
+            assert np.geterr() == caller_policy
+    # At the last bar A_fast=0, A_mid=A_slow=7/64, so 100*(3*7/64)/7=75/16.
+    expected = [math.nan, math.nan, math.nan, 75. / 16.]
+    np.testing.assert_array_equal(time_of(result), time_of(table))
+    np.testing.assert_array_equal(np.isnan(result.uo), np.isnan(expected))
+    np.testing.assert_allclose(result.uo, expected, rtol=1e-12, atol=0., equal_nan=True)
