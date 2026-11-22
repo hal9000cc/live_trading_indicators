@@ -1313,3 +1313,54 @@ def test_calendar_explicit_factor_has_priority(calendar_pool):
     index = int(usable[0])
     ratio = manual.hv[index] / auto.hv[index]
     assert ratio == pytest.approx(math.sqrt(1 / 12.0), rel=1e-9)
+
+
+# TASK-047 FIX2: independent review boundary regressions; original tests above unchanged.
+@pytest.mark.parametrize('scale', [1.0, 2.0**-50, 2.0**16])
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+def test_subnormal_close_ratios_preserve_distinct_returns(scale, policy):
+    a = 2.0**1000
+    closes = np.array([a, 2.0**-74, 0.0, a, 3 * 2.0**-76]) * scale
+    frame = make_frame(closes=closes, flat=True)
+    pool = offline_pool(frame)
+    expected = 50 * math.log(4 / 3)
+    with np.errstate(all=policy):
+        before = dict(np.geterr())
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            result = pool.HV(period=2, bars_per_year=1)
+            subrange = pool.HV(period=2, bars_per_year=1, time_begin=frame.time.iloc[-1])
+        assert np.geterr() == before
+    assert np.isnan(result.hv[:-1]).all()
+    assert result.hv[-1] == pytest.approx(expected, rel=1e-9, abs=0)
+    assert subrange.hv[-1] == result.hv[-1]
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+@pytest.mark.parametrize('warm', [False, True])
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+@pytest.mark.parametrize('kind', ['fraction', 'large-int', 'tiny-fraction'])
+def test_real_annual_factors_beyond_plain_float_conversion(kind, policy, warm):
+    from fractions import Fraction
+    factor, root = {
+        'fraction': (Fraction(365, 7), math.sqrt(365 / 7)),
+        'large-int': (2**1024, 2.0**512),
+        'tiny-fraction': (Fraction(1, 2**1076), 2.0**-538),
+    }[kind]
+    frame = make_frame(closes=[100.0, 110.0, 100.0], flat=True)
+    pool = offline_pool(frame)
+    if warm:
+        pool.HV(period=2, bars_per_year=1)
+    expected = 100 * math.log(1.1) * root
+    with np.errstate(all=policy):
+        before = dict(np.geterr())
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            first = pool.HV(period=2, bars_per_year=factor)
+            second = pool.HV(period=2, bars_per_year=factor)
+        assert np.geterr() == before
+    assert np.isnan(first.hv[:2]).all()
+    assert first.hv[-1] == pytest.approx(expected, rel=1e-12, abs=0)
+    np.testing.assert_array_equal(first.hv, second.hv)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert np.isfinite(pool.HV(period=2, bars_per_year=1).hv[-1])

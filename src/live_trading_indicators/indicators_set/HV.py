@@ -7,6 +7,8 @@ drawn as a single line on its own percent panel. bars_per_year=None divides a 36
 by the bar duration in internal units (8760 for 1h, 365 for 1d, 365/7 for 1w) and maps the calendar 1M, 3M
 and 1Y to 12, 4 and 1, independently of the loaded history length; an explicit number overrides it."""
 import math
+from fractions import Fraction
+from numbers import Rational, Real
 from types import SimpleNamespace
 
 import numpy as np
@@ -62,17 +64,27 @@ def _normalize_bars_per_year(value):
     except TypeError:
         raise LTIExceptionBadParameterValue('bars_per_year must be hashable') from None
 
-    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+    if isinstance(value, bool) or not isinstance(value, Real):
         raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
     if isinstance(value, np.generic) and value.dtype.kind not in ('i', 'u', 'f'):
         raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
 
-    try:
+    if isinstance(value, Rational):
+        if value <= 0:
+            raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
+        try:
+            number = float(value)
+        except OverflowError:
+            return Fraction(value)
+        if number == 0:
+            return Fraction(value)
+    else:
         number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number') from None
+        if isinstance(value, np.floating) and np.isfinite(value) and value > 0:
+            if not math.isfinite(number) or number == 0:
+                return Fraction(*value.as_integer_ratio())
     if not math.isfinite(number) or number <= 0:
-        raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number')
+        raise LTIExceptionBadParameterValue('bars_per_year must be a finite positive number') from None
     return number
 
 
@@ -91,7 +103,7 @@ def _auto_bars_per_year(timeframe):
 def calc_hv(close, period, bars_per_year):
 
     # Numerical core over raw closes: `period` is a positive int and
-    # `bars_per_year` a finite positive float, both validated by the public
+    # `bars_per_year` a finite positive real, both validated by the public
     # entry. The adjacent ratios are taken before any gap filtering, and only
     # pairs of known positive closes produce a return.
     close = np.asarray(close, dtype=np.float64)
@@ -100,10 +112,11 @@ def calc_hv(close, period, bars_per_year):
     if close.size > 1:
         pair = np.isfinite(close[:-1]) & np.isfinite(close[1:]) & (close[:-1] > 0) & (close[1:] > 0)
         # Keep ratio rounding on ordinary prices, especially nearly equal closes.
-        # A finite logarithm can exist even when the ratio exceeds float64 range.
+        # A finite logarithm can exist even when the ratio exceeds float64 range;
+        # subnormal ratios also lose relative precision before taking the log.
         with np.errstate(over='ignore', under='ignore'):
             np.divide(close[1:], close[:-1], out=returns[1:], where=pair)
-        regular = pair & np.isfinite(returns[1:]) & (returns[1:] > 0)
+        regular = pair & np.isfinite(returns[1:]) & (returns[1:] >= np.finfo(np.float64).tiny)
         np.log(returns[1:], out=returns[1:], where=regular)
         exceptional = pair & ~regular
         returns[1:][exceptional] = np.log(close[1:][exceptional]) - np.log(close[:-1][exceptional])
@@ -116,6 +129,18 @@ def calc_hv(close, period, bars_per_year):
     else:
         std = calc_std_deviations_skip_nan(returns, period, 0)
 
+    if isinstance(bars_per_year, Rational):
+        # A finite rational may exceed float64 even when its square root and
+        # final HV fit. Divide only after scaling the exact ratio near one.
+        numerator = int(bars_per_year.numerator)
+        denominator = int(bars_per_year.denominator)
+        exponent = numerator.bit_length() - denominator.bit_length()
+        exponent -= exponent % 2
+        if exponent >= 0:
+            mantissa = numerator / (denominator << exponent)
+        else:
+            mantissa = (numerator << -exponent) / denominator
+        return np.ldexp(100.0 * std * math.sqrt(mantissa), exponent // 2)
     return 100.0 * std * math.sqrt(bars_per_year)
 
 
