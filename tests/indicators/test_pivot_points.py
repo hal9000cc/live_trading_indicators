@@ -1539,3 +1539,58 @@ def test_plot_on_agg_draws_eleven_price_lines(tmp_path):
     finally:
         plt.close(fig)
     assert not plt.get_fignums()
+
+
+@pytest.mark.parametrize('first,last,pivot_tf,finite_rows', [
+    ('2024-03-01', '2024-03-05', '1M', 0),
+    ('2024-03-04', '2024-03-08', '1w', 0),
+    ('2024-03-01', '2024-04-05', '1M', 5),
+    ('2024-02-13', '2024-04-05', '1M', 5),
+])
+def test_online_available_daily_axis_without_completed_pivot(
+        first, last, pivot_tf, finite_rows, monkeypatch, lti_environment):
+    """Missing pivot candles preserve the axis; a closed March still supplies April."""
+    start, end = dt.datetime.fromisoformat(first), dt.datetime.fromisoformat(last)
+    rows = [(start + dt.timedelta(days=i), 100., 120., 90., 108., 1.)
+            for i in range((end - start).days + 1)]
+    source = LocalSource([{(SYMBOL, '1d'): [(np.datetime64(t, 'ms'), *fields)
+                                          for t, *fields in rows]}], history_start=first)
+    database = lti_environment.work / 'pivot-missing-candle.sqlite'
+    pool = lti.Indicators(source.install(monkeypatch), first, last,
+                          quotation_database=str(database), print_log=False)
+    try:
+        axis = pool.OHLCV(SYMBOL, '1d').time
+        assert np.array_equal(axis, tape_axis(rows))
+        result = pool.PivotPoints(SYMBOL, '1d', pivot_timeframe=pivot_tf)
+        expected = oracle_on_axis(axis, rows, pivot_tf)
+        assert np.isfinite(expected['p']).sum() == finite_rows
+        assert_levels(result, expected, time_axis=axis, pivot_tf=pivot_tf,
+                      label='available daily axis', exact=True)
+        for name in NAMES:
+            assert getattr(result, name).dtype == np.dtype('float64')
+    finally:
+        pool.source_data.sql_bars_cache.sl3base.close()
+
+
+@pytest.mark.parametrize('failed_tf,error_type', [
+    ('1d', lti.exceptions.LTIExceptionTooLittleData),
+    ('1d', RuntimeError),
+    ('1M', RuntimeError),
+])
+def test_missing_pivot_handling_preserves_other_read_errors(
+        failed_tf, error_type, daily_online, monkeypatch):
+    """Only an unavailable pivot is optional; output-axis and source errors propagate."""
+    from live_trading_indicators.indicators_set import IndicatorProxy
+    pool, _, _ = daily_online
+    original = IndicatorProxy.full_data
+    error = error_type('read failure sentinel')
+
+    def read(proxy, symbols, timeframe, **kwargs):
+        if proxy.indicator_name == 'OHLCV' and Timeframe.cast(timeframe) == Timeframe.cast(failed_tf):
+            raise error
+        return original(proxy, symbols, timeframe, **kwargs)
+
+    monkeypatch.setattr(IndicatorProxy, 'full_data', read)
+    with pytest.raises(error_type) as caught:
+        pool.PivotPoints(SYMBOL, '1d', pivot_timeframe='1M')
+    assert caught.value is error

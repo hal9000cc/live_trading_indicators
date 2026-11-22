@@ -97,7 +97,13 @@ def _pivot_candles(indicators, symbol, ohlcv, pivot_timeframe):
     # An offline pool holds a single original series, so its pivot candles are aggregated
     # from the nested bars; any other source reads the regular OHLCV of the pivot period.
     if indicators.indicators_mode != IndicatorsMode.offline:
-        candles = indicators.OHLCV.full_data(symbol, pivot_timeframe)
+        try:
+            candles = indicators.OHLCV.full_data(symbol, pivot_timeframe)
+        except LTIExceptionTooLittleData:
+            # The output axis is already available. Without a completed pivot candle,
+            # no row has a known previous period; preserve that axis with NaN levels.
+            return (np.empty(0, dtype=TIME_TYPE), *(np.empty(0, dtype=np.float64)
+                                                  for _ in range(3)))
         return _period_starts(pivot_timeframe, candles.time), candles.high, candles.low, candles.close
 
     starts = _period_starts(pivot_timeframe, ohlcv.time)
