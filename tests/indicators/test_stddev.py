@@ -515,8 +515,9 @@ def test_ohlcv_restore_happens_before_stddev():
     assert np.all(np.isfinite(close)), 'the empty bars must be restored before StdDev'
     result = pool.StdDev(period=2, value='close')
     assert_stddev(result, close, 2, 0, time_axis=time_of(frame), value='close', label='after restore')
+    # StdDev's warmup is only period-1 bars (MOM's is period): bar 0 has one observation.
     warmup = np.zeros(len(frame), dtype=bool)
-    warmup[:2] = True
+    warmup[:1] = True
     assert np.array_equal(np.isnan(result.stddev), warmup), 'only the warmup may stay NaN'
 
 
@@ -530,7 +531,8 @@ def test_zeros_are_observations_and_constant_history_is_zero():
     assert_stddev(on_volume, np.asarray(volumes), 2, 0, time_axis=time_of(frame),
                   value='volume', label='zero volume observations')
     np.testing.assert_array_equal(on_volume.stddev,
-                                  [np.nan, 0., 0., 4., 4., 0., 0.])  # |(0,0)|=0, (0,8)|=4, (8,8)=0
+                                  [np.nan, 0., 0., 4., 4., 4., 0.])
+    # windows: (0,0)=0, (0,0)=0, (0,8)=4, (8,0)=4, (0,8)=4, (8,8)=0
     on_close = pool.StdDev(period=3, value='close')
     for ddof in (0, 1):
         constant = pool.StdDev(period=3, value='close', ddof=ddof)
@@ -753,9 +755,11 @@ def _assert_cache_survives(pool, frame, warm):
 def test_invalid_alias_never_returns_a_cached_answer():
     pool, frame, warm = _warmed_pool()
     close = frame.close.to_numpy(dtype=np.float64)
+    # ddof=0 and ddof=1 are the only valid values, so the ddof alias list excludes them.
     for alias in (True, 1.0, np.bool_(True), 0, -1, '1'):
         with pytest.raises(LTIExceptionBadParameterValue):
             pool.StdDev(period=alias, value='close', ddof=0)
+    for alias in (True, False, 1.0, 0.0, np.bool_(True), 2, -1, '0'):
         with pytest.raises(LTIExceptionBadParameterValue):
             pool.StdDev(period=1, value='close', ddof=alias)
     two = pool.StdDev(period=2, value='close', ddof=0)
@@ -1058,6 +1062,7 @@ def test_online_repeated_and_invalid_calls(online_pool):
     for alias in (True, 1.0, np.bool_(True), 0, -2, '1'):
         with pytest.raises(LTIExceptionBadParameterValue):
             pool.StdDev(SYMBOL, '1m', START, START, period=alias, value='close', ddof=0)
+    for alias in (True, False, 1.0, 0.0, np.bool_(True), 2, '0'):
         with pytest.raises(LTIExceptionBadParameterValue):
             pool.StdDev(SYMBOL, '1m', START, START, period=1, value='close', ddof=alias)
     for alias in ('Price', '', ['close'], None):
