@@ -24,9 +24,13 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, ma_pe
 
     ohlcv = indicators.OHLCV.data(symbol, timeframe, time_begin, time_end)
 
-    np.seterr(invalid='ignore')
-    hl_range = ohlcv.high - ohlcv.low
-    clv = ((ohlcv.close - ohlcv.low) - (ohlcv.high - ohlcv.close)) / hl_range
+    # Zero-height candles (high == low) make the CLV numerator and denominator both
+    # zero: 0/0 is an expected condition masked on the next line, so only these two
+    # operations run under a local policy. np.errstate captures the caller's complete
+    # np.geterr() and returns it on success and on an escaping exception.
+    with np.errstate(invalid='ignore'):
+        hl_range = ohlcv.high - ohlcv.low
+        clv = ((ohlcv.close - ohlcv.low) - (ohlcv.high - ohlcv.close)) / hl_range
     clv[hl_range == 0] = 0
 
     adl = np.cumsum(clv * ohlcv.volume)

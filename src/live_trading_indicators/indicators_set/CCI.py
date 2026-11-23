@@ -37,8 +37,11 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period):
     sma_typical_price = ma_calculate(typical_price, period, MA_Type.sma)
     mad = calc_mad(typical_price, sma_typical_price, period)
 
-    np.seterr(invalid='ignore')
-    cci = (typical_price - sma_typical_price) / mad / 0.015
+    # A flat window has zero mean absolute deviation: the 0/0 there is expected and
+    # is masked on the next line, so only this division runs under a local policy;
+    # np.errstate returns the caller's complete np.geterr() on any exit.
+    with np.errstate(invalid='ignore'):
+        cci = (typical_price - sma_typical_price) / mad / 0.015
     cci[mad == 0] = 0
 
     return IndicatorData({

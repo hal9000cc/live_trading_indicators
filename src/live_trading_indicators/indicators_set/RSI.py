@@ -29,8 +29,15 @@ def rsi_calculate(source_values, period, ma_type):
     D_smooth = ma_calculate(D, period, ma_type)
 
     divider = U_smooth + D_smooth
-    res = U_smooth / divider * 100
-    res[divider == 0] = 100
+
+    # A flat series has both smoothed legs at zero, so the vector division is issued
+    # only for non-zero denominators and the expected 0/0 never happens: no errstate
+    # suppression is needed and foreign floating point conditions still surface.
+    # A NaN divider (warmup) is non-zero, divides into NaN as before, and every
+    # divided position scales after dividing, exactly as the previous formula did.
+    nonzero = divider != 0
+    res = np.full(divider.shape, 100.0, dtype=np.float64)
+    res[nonzero] = U_smooth[nonzero] / divider[nonzero] * 100
 
     return np.hstack((np.nan, res))
 

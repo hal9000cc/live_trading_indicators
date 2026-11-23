@@ -36,8 +36,11 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=20, de
     up_line = mid_line + deviations
     down_line = mid_line - deviations
 
-    np.seterr(divide='ignore', invalid='ignore')
-    z_score = (source_values - mid_line) / std_deviations
+    # A zero standard deviation over the window is an expected 0/0 or x/0 fixed by
+    # the mask on the next line; np.errstate keeps the same suppression local to
+    # this division and restores the caller's complete np.geterr() on any exit.
+    with np.errstate(divide='ignore', invalid='ignore'):
+        z_score = (source_values - mid_line) / std_deviations
     z_score[std_deviations == 0] = 0
 
     return IndicatorData({
