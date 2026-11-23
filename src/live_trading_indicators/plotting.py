@@ -32,7 +32,7 @@ def volume_major_formatter(x, pos):
     elif x % 1000 == 0:
         return f'{int(x // 1000):d}K'
     elif x % 1 == 0:
-        return f'{int(x):d}K'
+        return f'{int(x):d}'
 
     return f'{x}'
 
