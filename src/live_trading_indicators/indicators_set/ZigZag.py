@@ -21,6 +21,7 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
 from ..exceptions import *
 from ..constants import PRICE_TYPE
+from ..zigzag import pivot_legs_corner, pivot_legs_take
 
 no_cached = True
 
@@ -198,54 +199,6 @@ def check_pivot_legs(pivot_legs):
 
 
 @njit(cache=True)
-def _pivot_legs_corner(series, j, k, want_high):
-
-    # NaN in the candidate or in either window rejects the corner.
-    price = series[j]
-    for i in range(j - k, j):
-        if want_high:
-            if not (price > series[i]):
-                return False
-        elif not (price < series[i]):
-            return False
-
-    for i in range(j + 1, j + k + 1):
-        if want_high:
-            if not (price >= series[i]):
-                return False
-        elif not (price <= series[i]):
-            return False
-
-    return True
-
-
-@njit(cache=True)
-def _pivot_legs_enough_move(price, base, want_type, delta):
-
-    # Reference move of TradingView/ZigZag for a nonzero base: (price - base) / abs(base).
-    if base != 0.0:
-        change = (price - base) / abs(base)
-    elif price != base:
-        change = np.inf if price > base else -np.inf
-    else:
-        change = 0.0
-
-    return change >= delta if want_type > 0 else change <= -delta
-
-
-@njit(cache=True)
-def _pivot_legs_take(price, has_point, last_type, last_price, want_type, delta):
-
-    if not has_point:
-        return True
-
-    if last_type == want_type:
-        return price > last_price if want_type > 0 else price < last_price
-
-    return _pivot_legs_enough_move(price, last_price, want_type, delta)
-
-
-@njit(cache=True)
 def calc_pivot_legs(high, low, k, delta, pivot_highs, pivot_lows):
 
     # A corner at bar j is confirmed only when bar j + k has closed, while the point belongs to
@@ -260,9 +213,9 @@ def calc_pivot_legs(high, low, k, delta, pivot_highs, pivot_lows):
     for t in range(2 * k, n_bars):
         j = t - k
 
-        if _pivot_legs_corner(high, j, k, True):
+        if pivot_legs_corner(high, j, k, True):
             price = high[j]
-            if _pivot_legs_take(price, has_point, last_type, last_price, 1, delta):
+            if pivot_legs_take(price, has_point, last_type, last_price, 1, delta):
                 if has_point and last_type == 1:
                     pivot_highs[last_i] = np.nan
                 pivot_highs[j] = price
@@ -271,9 +224,9 @@ def calc_pivot_legs(high, low, k, delta, pivot_highs, pivot_lows):
                 last_type = 1
                 last_price = price
 
-        if _pivot_legs_corner(low, j, k, False):
+        if pivot_legs_corner(low, j, k, False):
             price = low[j]
-            if _pivot_legs_take(price, has_point, last_type, last_price, -1, delta):
+            if pivot_legs_take(price, has_point, last_type, last_price, -1, delta):
                 if has_point and last_type == -1:
                     pivot_lows[last_i] = np.nan
                 pivot_lows[j] = price

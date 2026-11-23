@@ -322,6 +322,7 @@ print(lti.help())
 - Chandelier(period=22, multiplier=3, use_close=False) - Chandelier Exit.
 - DonchianChannels(period=20, offset=1) - Donchian channel: rolling maximum of high and minimum of low with their half-sum and a signed bar shift.
 - EMA(period=, value='close') - Exponential moving average.
+- FibonacciRetracement(deviation=3.0, pivot_legs=10, reverse=False) - Auto Fib Retracement: eleven TradingView default price levels drawn from the last two ZigZag pivots confirmed on each bar's close, with a per-bar ATR threshold.
 - HV(period=10, bars_per_year=None) - Historical volatility: annualized percent standard deviation of log close returns.
 - Ichimoku(period_short=9, period_mid=26, period_long=52, offset_senkou=26, offset_chikou=26) - Ichimoku indicator.
 - Keltner(period=10, multiplier=1, period_atr=10, ma_type='ema', ma_type_atr='mma') - Keltner channel.
@@ -391,6 +392,36 @@ and type -1. `depth` and `end_points` do not take part in this calculation; for 
 ```python
 out = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, pivot_legs=10)
 highs, lows = out.pivot_highs, out.pivot_lows
+```
+### Fibonacci Retracement
+`FibonacciRetracement(symbol, timeframe, deviation=3.0, pivot_legs=10, reverse=False)` draws the Auto
+Fib levels from the last two pivots accepted by the same confirmed-pivot core as `ZigZag`. The
+confirmation window is `k = max(2, pivot_legs // 2)`. Pivots `A` (earlier) and `B` (more recent) are
+the last two accepted points known on the **close of each bar**, so a corner is used only once its
+bar `j + k` has closed; the calculation runs once over the available history and prior history before
+the requested sub-range is trimmed. On a single wide candle the high is accepted before the low, and a
+stronger corner of the same kind moves `B`.
+
+Where `ZigZag` keeps a constant `delta`, Fibonacci uses a variable threshold as a fraction of price:
+`deviation * ATR(10)[t] / close[t]` on the confirmation bar `t`. `ATR(10)` follows Pine `ta.atr(10)`
+(true range against the previous close, `high - low` for the first bar, Wilder smoothing seeded by the
+mean). While `ATR` is still warming up the threshold is undefined and an opposite pivot does not pass
+the minimum move. Until two pivots exist every level is `NaN`; between events the current levels are
+kept, and rows already issued are never recomputed from future data.
+
+`deviation` is a finite non-negative ATR multiplier (0 allowed) and `reverse` is a logical parameter.
+With `reverse=False` a level `r` is `B + r * (A - B)`; with `reverse=True` it is `A + r * (B - A)`. The
+first delivery uses the TradingView default levels `0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618,
+2.618, 3.618, 4.236`, exposed as the eleven float64 price rows `level_0`, `level_0_236`, `level_0_382`,
+`level_0_5`, `level_0_618`, `level_0_786`, `level_1`, `level_1_618`, `level_2_618`, `level_3_618`,
+`level_4_236` on the OHLCV time axis. For example, with `A = 100` and `B = 110` the levels `0, 0.5,
+0.618, 1, 1.618` are `110, 105, 103.82, 100, 93.82`, and `reverse=True` gives `100, 105, 106.18, 110,
+116.18`.
+
+##### Example
+```python
+out = indicators.FibonacciRetracement('um/btcusdt', '1h', deviation=3.0, pivot_legs=10)
+mid, retr618 = out.level_0_5, out.level_0_618
 ```
 ### Specifying the period
 There are three strategies for specifying a time period:
