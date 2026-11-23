@@ -20,6 +20,13 @@ class _LiveRetry(NamedTuple):
     start: Optional[np.datetime64]
 
 
+_UTC = dt.timezone.utc
+
+
+def _utc_now():
+    return np.datetime64(dt.datetime.now(_UTC).replace(tzinfo=None), TIME_TYPE_UNIT)
+
+
 class SourceData:
 
     def __init__(self, online_source, datasource_id, config):
@@ -59,7 +66,7 @@ class SourceData:
             return False
 
         if now is None:
-            now = np.datetime64(dt.datetime.now(), TIME_TYPE_UNIT)
+            now = _utc_now()
 
         # if bar_data.is_empty():
         #     return
@@ -120,7 +127,7 @@ class SourceData:
         request = _ohlcv_request(self, symbol)
         grid_start = None
         if live_now is None:
-            now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
+            now = _utc_now()
             last_bar_time_of_timeframe = timeframe.begin_of_tf(now - MAX_CLIENT_TIME_ERROR)
             query_time_end = min(query_time_end, now + MAX_CLIENT_TIME_ERROR)
             if request is not None:

@@ -21,8 +21,13 @@ _OFFLINE_DATASOURCE_ID = 'pandas'
 _OFFLINE_REQUIRED_COLUMNS = ('time', 'open', 'high', 'low', 'close', 'volume')
 
 
+_UTC = dt.timezone.utc
+
+
 def _history_bounds_now():
-    return np.datetime64(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None), TIME_TYPE_UNIT)
+    # The timezone is bound at import so a frozen clock can replace the module `dt` alias
+    # while every read stays explicitly UTC.
+    return np.datetime64(dt.datetime.now(_UTC).replace(tzinfo=None), TIME_TYPE_UNIT)
 
 
 class IndicatorsMode(Enum):
@@ -378,7 +383,7 @@ class Indicators:
         if time_end is not None:
             raise LTIExceptionBadTimeParameter('Time end cannot be set in live mode')
 
-        now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
+        now = _history_bounds_now()
         if time_begin > now:
             error = LTIExceptionBadTimeParameter('Time begin later of the now time')
             request = _active_ohlcv_request.get()
@@ -513,7 +518,7 @@ class Indicators:
         if side == 'right':
             now = request.clock_time
             if now is None:
-                now = np.datetime64(dt.datetime.utcnow(), TIME_TYPE_UNIT)
+                now = _history_bounds_now()
             if timeframe.begin_of_tf(request.end) > now + datasources.MAX_CLIENT_TIME_ERROR:
                 return request.annotate(error, 'after_current_time', 'right', 'current_time', known_end=now)
 
