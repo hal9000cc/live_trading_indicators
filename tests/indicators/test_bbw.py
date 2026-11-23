@@ -369,10 +369,8 @@ def test_public_bollinger_bands_anchor_holds():
     assert bands.mid_line[1] == 12.0 and bands.up_line[1] == 16.0 and bands.down_line[1] == 8.0
 
 
-def test_bollinger_bands_leaks_np_seterr_hazard_is_real():
-    """BollingerBands itself sets np.seterr(divide='ignore', invalid='ignore') globally and does
-    not restore it. BBW promises to preserve the user's np.geterr across that dependency call;
-    this control shows the hazard the promise guards against."""
+def test_bollinger_bands_preserves_numpy_error_policy():
+    """TASK-033 fixes the historical dependency leak; all caller policies are preserved."""
     pool = offline_pool(volume_frame(MANUAL_CLOSE))
     strict = {'divide': 'raise', 'invalid': 'raise', 'over': 'raise', 'under': 'raise'}
     baseline = np.geterr()
@@ -382,8 +380,7 @@ def test_bollinger_bands_leaks_np_seterr_hazard_is_real():
         polluted = np.geterr()
     finally:
         np.seterr(**baseline)
-    assert polluted['divide'] == 'ignore' and polluted['invalid'] == 'ignore', \
-        'BollingerBands no longer leaks np.seterr; the BBW guard test is still valid, keep it'
+    assert polluted == strict
 
 
 def test_cache_key_collision_hazard_is_real():
