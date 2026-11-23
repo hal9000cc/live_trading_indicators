@@ -1,4 +1,12 @@
-"""Compatibility oracle captured on b4d1b38 via module and public result reads."""
+"""Compatibility oracle captured on b4d1b38 via module and public result reads.
+
+TASK-035 keeps this historical capture byte-verbatim. The only approved deviation is the
+user-ratified incompatible rename of the Supertrend mid series (sumpertrend_mid ->
+supertrend_mid); it is applied as an exact name mapping inside this test module for the
+Supertrend case alone. Every other name, type, order, value and comparator stays strict.
+"""
+import hashlib
+import inspect
 import math
 from importlib import import_module
 import json
@@ -21,6 +29,31 @@ BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
 # Volatility, BBTrend, Ultimate Oscillator, Stochastic RSI and Pivot Points (Traditional).
 APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev", "DonchianChannels", "CMF", "WMA", "AC", "PPO",
                       "CHOP", "HV", "BBTrend", "UO", "StochRSI", "PivotPoints")
+
+# ----------------------------------------------------------------- TASK-035 approved rename
+#
+# The user approved (2026-11-22) replacing the Supertrend mid series name; there is no
+# alias and no old key. The historical JSON stays byte-verbatim, so the single approved
+# mapping is applied here to the expectations of the Supertrend case only. The mapping
+# touches that exact series name token and nothing else: types, order, structure and
+# every other indicator keep the frozen strict comparison.
+APPROVED_RENAMES = {'Supertrend': {'sumpertrend_mid': 'supertrend_mid'}}
+
+
+def renamed_token(value, table):
+    if isinstance(value, list):
+        return [renamed_token(item, table) for item in value]
+    if isinstance(value, str):
+        return table.get(value, value)
+    return value
+
+
+def expected_case(case):
+    expected = BASELINE['cases'][case]
+    table = APPROVED_RENAMES.get(case)
+    if table is None:
+        return expected
+    return {kind: renamed_token(value, table) for kind, value in expected.items()}
 
 
 
@@ -59,7 +92,7 @@ def test_legacy_output_series_module_runtime_and_slices(case, regular_pool, requ
     module = import_module(f"live_trading_indicators.indicators_set.{name}")
     online = request.getfixturevalue("minute_pool")[0] if name in ("VolumeClusters", "OHLCVM") else None
     out = result_for(case, regular_pool, online)
-    expected = BASELINE["cases"][case]
+    expected = expected_case(case)
     record_property("requested_parameters", json.dumps(CALLS.get(case, {})))
     for kind, data, key in [
         ("module", vars(module), "OUTPUT_SERIES"),
@@ -186,3 +219,174 @@ def test_legacy_bands_recover_after_two_consecutive_known_values():
     # Recovery: the window [14, 16] gives mid 15, sigma 1, so 2*sigma deviation lands on 17/13.
     assert up[5] == 17.0 and down[5] == 13.0 and mid[5] == 15.0
     assert up[6] == 19.0 and down[6] == 15.0 and mid[6] == 17.0
+
+
+# ----------------------------------------------------------------- TASK-035 Supertrend contract
+#
+# Approved incompatible rename (user decision 2026-11-22): the public keyword `multipler`
+# becomes `multiplier` (default 3) and the mid series `sumpertrend_mid` becomes
+# `supertrend_mid`. The old keyword must be unknown and there must be no alias or old key,
+# while both numeric series keep the base revision's content bar for bar. The numeric
+# expectations below are literal pins captured from the PUBLIC Supertrend of the base
+# revision ff630c626f330e8536120db015b42bc2f2e7aabb on deterministic candles (capture
+# script and receipt: evidence TASK-035-independent-tests-20261123/oracle/). No candidate
+# helper is imported to produce an expectation.
+
+SUPER_TREND_BASE = 'ff630c626f330e8536120db015b42bc2f2e7aabb'
+SUPER_TREND_BARS = 260
+TIME_SHA256 = '40958b321ff201433bd75056f17f301d0b7ebe27b0e95858a692c763f42202b1'
+MID_MASK_9 = '75e73bbe515993def382d03e87661fd53a027bfd393d6c956d93fce71b534f8e'
+MID_MASK_11 = 'c0513102fca2677c5eebff8c03c33d20054f811be7bd44131c42b50f0ba530e3'
+
+SUPER_TREND_ORACLE = {
+    'default': {
+        'supertrend': {
+            'sha256': '78b7201d6fca3c69f0067096e137874dffbe2a436e0a238ac2459c7bc1055910',
+            'nan_count': 9, 'nan_mask_sha256': MID_MASK_9, 'first_finite_index': 9,
+            'checkpoints': {'10': '103.33459099734188', '64': '88.50947298230977',
+                            '128': '102.67930780235186', '199': '107.07529107266316',
+                            '259': '94.27153164184699'},
+        },
+        'supertrend_mid': {
+            'sha256': '3f4986aa44f508b93329185a4bc5883814b527a6dcd7a9e5cfa5db6606d9f8d4',
+            'nan_count': 9, 'nan_mask_sha256': MID_MASK_9, 'first_finite_index': 9,
+            'checkpoints': {'10': '117.00775385370764', '64': '102.5902743830616',
+                            '128': '116.74481774006506', '199': '93.37514704966189',
+                            '259': '95.54693339780684'},
+        },
+    },
+    'multiplier_2.0': {
+        'supertrend': {
+            'sha256': 'c1cf2759421bd7f9efc6c697fd46dce817b1e269e0d2c4fdc49c41edbe3c2565',
+            'nan_count': 9, 'nan_mask_sha256': MID_MASK_9, 'first_finite_index': 9,
+            'checkpoints': {'10': '107.8923119494638', '64': '93.20307344922705',
+                            '128': '107.36781111492293', '199': '102.5085763983294',
+                            '259': '104.86509581518854'},
+        },
+        'supertrend_mid': {
+            'sha256': '3f4986aa44f508b93329185a4bc5883814b527a6dcd7a9e5cfa5db6606d9f8d4',
+            'nan_count': 9, 'nan_mask_sha256': MID_MASK_9, 'first_finite_index': 9,
+            'checkpoints': {'10': '117.00775385370764', '64': '102.5902743830616',
+                            '128': '116.74481774006506', '199': '93.37514704966189',
+                            '259': '95.54693339780684'},
+        },
+    },
+    'positional_12_4.0': {
+        'supertrend': {
+            'sha256': '0ac680bc92064f1d83bd7663b66eadfcae9d0ac2a337377159f8f8b3c57a1148',
+            'nan_count': 11, 'nan_mask_sha256': MID_MASK_11, 'first_finite_index': 11,
+            'checkpoints': {'10': 'nan', '64': '104.79076450833817', '128': '98.02917974063092',
+                            '199': '111.69188988737139', '259': '89.64188527146462'},
+        },
+        'supertrend_mid': {
+            'sha256': '4ef8a9d812ff2bb29182e6afeee9921a4e90ab815e7db8e39632887a001c50bd',
+            'nan_count': 11, 'nan_mask_sha256': MID_MASK_11, 'first_finite_index': 11,
+            'checkpoints': {'10': 'nan', '64': '102.5902743830616', '128': '116.74481774006506',
+                            '199': '93.37514704966189', '259': '95.54693339780684'},
+        },
+    },
+}
+
+EXPECTED_SUPER_TREND_DATA_KEYS = {'time', 'supertrend', 'supertrend_mid', 'parameters',
+                                  'output_series', 'indicators', 'name', 'symbol',
+                                  'timeframe', 'source', 'allowed_nan'}
+
+
+def supertrend_frame():
+    hours = np.arange(SUPER_TREND_BARS)
+    base = 100 + 12 * np.sin(hours / 9) + 7 * np.cos(hours / 23)
+    close = base + np.sin(hours / 3)
+    return pd.DataFrame({
+        'time': np.datetime64('2024-01-01', 'ms') + hours * np.timedelta64(1, 'h'),
+        'open': base, 'high': np.maximum(base, close) + 2,
+        'low': np.minimum(base, close) - 2, 'close': close,
+        'volume': (hours % 17 + 1).astype(float),
+    })
+
+
+def supertrend_pool():
+    return lti.Indicators(supertrend_frame(), print_log=False)
+
+
+def series_digest(values):
+    return hashlib.sha256(np.ascontiguousarray(values).tobytes()).hexdigest()
+
+
+def assert_series_pin(values, pin, label):
+    values = np.asarray(values)
+    assert values.dtype == np.dtype('float64') and values.shape == (SUPER_TREND_BARS,), label
+    assert series_digest(values) == pin['sha256'], f'{label}: bytes differ from {SUPER_TREND_BASE}'
+    mask = np.isnan(values)
+    assert int(mask.sum()) == pin['nan_count'], f'{label}: NaN count changed'
+    assert series_digest(mask.astype(np.uint8)) == pin['nan_mask_sha256'], f'{label}: NaN mask'
+    assert int(mask.argmin()) == pin['first_finite_index'], f'{label}: first finite bar moved'
+    for index, expected in pin['checkpoints'].items():
+        assert repr(float(values[int(index)])) == expected, f'{label} @ bar {index}'
+
+
+def assert_time_pin(times):
+    times = np.asarray(times)
+    assert str(times.dtype) == 'datetime64[ms]' and times.shape == (SUPER_TREND_BARS,)
+    assert series_digest(times.astype('datetime64[ms]').astype(np.int64)) == TIME_SHA256
+    assert str(times[0]) == '2024-01-01T00:00:00.000' and str(times[-1]) == '2024-01-11T19:00:00.000'
+
+
+def test_supertrend_default_result_exposes_exactly_the_new_names():
+    out = supertrend_pool().Supertrend()
+    assert set(out.data) == EXPECTED_SUPER_TREND_DATA_KEYS
+    assert out.parameters == {'period': 10, 'multiplier': 3, 'ma_type': 'mma'}
+    assert out.supertrend is out.data['supertrend']
+    assert out.supertrend_mid is out.data['supertrend_mid']
+    with pytest.raises(KeyError):
+        out.sumpertrend_mid
+
+
+def test_supertrend_retired_keyword_is_rejected_as_unknown():
+    with pytest.raises(TypeError, match='multipler'):
+        supertrend_pool().Supertrend(multipler=2.0)
+
+
+def test_supertrend_module_keeps_positional_period_multiplier_order():
+    module = import_module('live_trading_indicators.indicators_set.Supertrend')
+    names = list(inspect.signature(module.get_indicator_out).parameters)
+    assert names == ['indicators', 'symbol', 'timeframe', 'out_for_grow',
+                     'period', 'multiplier', 'ma_type']
+    pool = supertrend_pool()
+    out = module.get_indicator_out(pool, None, pool.offline_timeframe, None, 12, 4.0, 'mma')
+    assert out.parameters == {'period': 12, 'multiplier': 4.0, 'ma_type': 'mma'}
+
+
+def test_supertrend_output_series_exact_names_order_and_types():
+    module = import_module('live_trading_indicators.indicators_set.Supertrend')
+    expected = (
+        {'name': 'supertrend', 'type': 'price', 'range': None},
+        {'name': 'supertrend_mid', 'type': 'price', 'range': None},
+    )
+    assert typed(module.OUTPUT_SERIES) == typed(expected)
+    out = supertrend_pool().Supertrend(multiplier=2.0)
+    assert out.parameters == {'period': 10, 'multiplier': 2.0, 'ma_type': 'mma'}
+    for result in (out, out[:5], out.copy()):
+        assert typed(result.data['output_series']) == typed(expected)
+
+
+def test_supertrend_retired_series_name_absent_from_result_slice_copy_and_parameters():
+    out = supertrend_pool().Supertrend()
+    assert 'sumpertrend_mid' not in json.dumps(out.parameters)
+    for result in (out, out[:5], out.copy()):
+        assert 'sumpertrend_mid' not in result.data
+        assert 'sumpertrend_mid' not in json.dumps(typed(result.data['output_series']))
+
+
+@pytest.mark.parametrize('variant', ['default', 'multiplier_2.0', 'positional_12_4.0'])
+def test_supertrend_numeric_series_match_the_base_revision_oracle(variant):
+    pool = supertrend_pool()
+    if variant == 'default':
+        out = pool.Supertrend()
+    elif variant == 'multiplier_2.0':
+        out = pool.Supertrend(multiplier=2.0)
+    else:
+        module = import_module('live_trading_indicators.indicators_set.Supertrend')
+        out = module.get_indicator_out(pool, None, pool.offline_timeframe, None, 12, 4.0, 'mma')
+    for name, pin in SUPER_TREND_ORACLE[variant].items():
+        assert_series_pin(out.data[name], pin, f'{variant}/{name}')
+    assert_time_pin(out.time)

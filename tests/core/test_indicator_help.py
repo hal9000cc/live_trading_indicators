@@ -1,0 +1,155 @@
+"""TASK-035: `lti.help()` and the README catalog must agree with the real signatures.
+
+Expectations come from the approved TASK-035 contract and the user decision of
+2026-11-22, never from any implementation. The formulas and the factual defaults stay
+as they are: Awesome `ma_type_fast='sma'`, OHLCVM and VolumeClusters `bars_on_bins=5`,
+VolumeOsc `period_short=5` before `period_long=10`, Supertrend default 3. The approved
+incompatible rename replaces the Supertrend keyword `multipler` with `multiplier` and
+the series `sumpertrend_mid` with `supertrend_mid`; the old keyword is unknown and no
+old name may remain in the help catalog, in the README or in the real signature.
+"""
+import ast
+import importlib
+import inspect
+from pathlib import Path
+
+import live_trading_indicators as lti
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+AFFECTED = ('Awesome', 'OHLCVM', 'VolumeClusters', 'VolumeOsc', 'Supertrend')
+LEGACY_SUPER_TREND_NAMES = ('multipler', 'sumpertrend_mid')
+
+# The factual parameter catalog the contract keeps (names, order and exact default
+# literals), with the one approved rename applied to Supertrend.
+ACTUAL_PARAMETERS = {
+    'Awesome': (('period_fast', 5), ('period_slow', 34), ('ma_type_fast', 'sma'),
+                ('ma_type_slow', 'sma'), ('normalized', False)),
+    'OHLCVM': (('timeframe_low', '1m'), ('bars_on_bins', 5)),
+    'VolumeClusters': (('timeframe_low', '1m'), ('bars_on_bins', 5)),
+    'VolumeOsc': (('period_short', 5), ('period_long', 10), ('ma_type', 'ema')),
+    'Supertrend': (('period', 10), ('multiplier', 3), ('ma_type', 'mma')),
+}
+
+
+def typed(items):
+    # A default of 3 and a default of 3.0 are different facts; keep the exact type.
+    return [(name, type(value).__name__, value) for name, value in items]
+
+
+def public_signature(name):
+    module = importlib.import_module(f'live_trading_indicators.indicators_set.{name}')
+    parameters = list(inspect.signature(module.get_indicator_out).parameters.values())[4:]
+    assert all(parameter.default is not inspect.Parameter.empty for parameter in parameters)
+    return [(parameter.name, parameter.default) for parameter in parameters]
+
+
+def parse_signature(text):
+    # "Name(a=1, b='x')" -> [('a', 1), ('b', 'x')] with the exact literal types.
+    head, _, tail = text.strip().partition('(')
+    assert tail.endswith(')'), text
+    tree = ast.parse(f'def _probe({tail[:-1]}): pass')
+    arguments = tree.body[0].args
+    defaults = [ast.literal_eval(node) for node in arguments.defaults]
+    names = [argument.arg for argument in arguments.args]
+    assert len(names) == len(defaults), text
+    return head, list(zip(names, defaults))
+
+
+def signature_from_line(line, name):
+    start = line.index(f'{name}(')
+    end = line.index(')', start) + 1
+    head, parameters = parse_signature(line[start:end])
+    assert head == name
+    return parameters
+
+
+def help_line_catalog(mode):
+    # Every '- Name(...)' signature line of one public help mode, keyed by indicator.
+    catalog = {}
+    for line in str(lti.help(mode)).splitlines():
+        if not line.startswith('- ') or '(' not in line:
+            continue
+        name = line[2:].split('(', 1)[0]
+        if name in AFFECTED:
+            assert name not in catalog, f'duplicate catalog entry for {name} in mode {mode}'
+            catalog[name] = signature_from_line(line, name)
+    return catalog
+
+
+def readme_catalog():
+    catalog = {}
+    for line in (ROOT / 'README.md').read_text(encoding='utf-8').splitlines():
+        if not line.startswith('- ') or '(' not in line:
+            continue
+        name = line[2:].split('(', 1)[0]
+        if name in AFFECTED:
+            assert name not in catalog, f'duplicate README catalog entry for {name}'
+            catalog[name] = signature_from_line(line, name)
+    return catalog
+
+
+@pytest.mark.parametrize('name', AFFECTED)
+def test_actual_signature_keeps_the_approved_parameters_and_defaults(name):
+    assert typed(public_signature(name)) == typed(ACTUAL_PARAMETERS[name]), \
+        f'{name}: the real signature diverged from the approved factual catalog'
+
+
+def test_supertrend_signature_has_only_the_new_keyword():
+    names = [name for name, _ in public_signature('Supertrend')]
+    assert names == ['period', 'multiplier', 'ma_type']
+    assert all(old not in names for old in LEGACY_SUPER_TREND_NAMES)
+    default = dict(public_signature('Supertrend'))['multiplier']
+    assert type(default) is int and default == 3, 'the approved default 3 must stay literal 3'
+
+
+@pytest.mark.parametrize('mode', (0, 1, 2))
+@pytest.mark.parametrize('name', AFFECTED)
+def test_help_catalog_signature_matches_the_real_signature(mode, name):
+    documented = help_line_catalog(mode)
+    assert documented.keys() >= set(AFFECTED), f'{name} missing from lti.help(mode={mode})'
+    assert typed(documented[name]) == typed(public_signature(name)), \
+        f'{name}: lti.help(mode={mode}) diverges from the real signature'
+
+
+@pytest.mark.parametrize('name', AFFECTED)
+def test_readme_catalog_signature_matches_the_real_signature(name):
+    documented = readme_catalog()
+    assert documented.keys() >= set(AFFECTED), f'{name} missing from the README catalog'
+    assert typed(documented[name]) == typed(public_signature(name)), \
+        f'{name}: README diverges from the real signature'
+
+
+@pytest.mark.parametrize('mode', (0, 1, 2))
+def test_help_text_carries_no_retired_supertrend_names(mode):
+    text = str(lti.help(mode))
+    for retired in LEGACY_SUPER_TREND_NAMES:
+        assert retired not in text, f'lti.help(mode={mode}) still mentions {retired!r}'
+
+
+def test_readme_catalog_entries_have_no_retired_supertrend_names():
+    # The catalog is the synchronized surface: its five entry lines must be free of the
+    # retired names. A migration example elsewhere in the README may name what changed.
+    for line in (ROOT / 'README.md').read_text(encoding='utf-8').splitlines():
+        if not line.startswith('- ') or '(' not in line:
+            continue
+        if line[2:].split('(', 1)[0] not in AFFECTED:
+            continue
+        for retired in LEGACY_SUPER_TREND_NAMES:
+            assert retired not in line, f'README catalog entry still mentions {retired!r}: {line}'
+
+
+def test_readme_documents_the_migration_for_callers_and_metadata_consumers():
+    text = (ROOT / 'README.md').read_text(encoding='utf-8')
+    assert 'multiplier=' in text, \
+        'the README must show calling code updated to the new multiplier keyword'
+    assert 'supertrend_mid' in text, \
+        'the README must show the renamed series to metadata consumers'
+
+
+def test_volume_osc_catalog_orders_short_before_long_everywhere():
+    expected = [('period_short', 'int', 5), ('period_long', 'int', 10), ('ma_type', 'str', 'ema')]
+    assert typed(public_signature('VolumeOsc')) == expected
+    for mode in (0, 1, 2):
+        assert typed(help_line_catalog(mode)['VolumeOsc']) == expected, f'help mode {mode}'
+    assert typed(readme_catalog()['VolumeOsc']) == expected

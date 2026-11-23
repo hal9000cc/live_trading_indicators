@@ -1,4 +1,10 @@
-"""Headless public plots compared with a structural capture of accepted LTI."""
+"""Headless public plots compared with a structural capture of accepted LTI.
+
+TASK-035 keeps the captured JSON byte-verbatim. The only approved deviation is the
+user-ratified rename of the Supertrend mid series (sumpertrend_mid -> supertrend_mid),
+applied below as an exact label mapping for the Supertrend case alone; every other
+label, panel, limit and numeric comparator stays frozen.
+"""
 import json
 from types import SimpleNamespace
 
@@ -21,6 +27,20 @@ STYLE_EXAMPLES = json.loads((FIXTURES / "structured-styles.json").read_text())["
 LEGACY_PLOTS = json.loads((FIXTURES / "legacy-plot-artists.json").read_text())["plots"]
 LIMITED = {"MFI", "RSI", "Stochastic", "WilliamsR"}
 DATE_ATOL = 1e-10
+
+# The one approved TASK-035 rename, applied as expectations only for the Supertrend case.
+APPROVED_PANEL_RENAMES = {'Supertrend': {'sumpertrend_mid': 'supertrend_mid'}}
+
+
+def expected_panels(case):
+    panels = LEGACY_PLOTS[case]
+    renames = APPROVED_PANEL_RENAMES.get(case)
+    if renames is None:
+        return panels
+    # Captured label lists are sorted, and the panel comparator asserts sorted(actual)
+    # == expected, so the renamed copy must restore that exact sort order.
+    return [{**panel, 'labels': sorted(renames.get(label, label) for label in panel['labels'])}
+            for panel in panels]
 
 
 @pytest.fixture(autouse=True)
@@ -111,7 +131,7 @@ def test_legacy_artist_panels_and_values(case, regular_pool, request, monkeypatc
     fig = out.plot()
     assert isinstance(fig, Figure)
     fig.canvas.draw()
-    expected = LEGACY_PLOTS[case]
+    expected = expected_panels(case)
     assert len(fig.axes) == len(expected)
     assert_source_background(fig, quotes, out)
     for axis, panel in zip(fig.axes, expected):
@@ -275,3 +295,35 @@ def test_vc_and_adl_plot_declared_additions(regular_pool, minute_pool, monkeypat
     (peak,) = fig.axes[0].lines
     assert peak.get_label() == "mv_price"
     np.testing.assert_array_equal(peak.get_ydata(), vc.mv_price[-5:])
+
+
+# ----------------------------------------------------------------- TASK-035 Supertrend contract
+#
+# The approved rename must land on the drawing surface too: the projected metadata of the
+# result, its slice and its copy reference the mid line as `supertrend_mid`, and the Agg
+# canvas carries exactly one renamed pair of lines with the real numeric values. These
+# expectations come from the approved contract text, not from any implementation.
+
+def test_supertrend_drawing_metadata_names_the_new_mid_series_everywhere(regular_pool):
+    out = regular_pool.Supertrend()
+    for label, result in (('result', out), ('slice', out[:5]), ('copy', out.copy())):
+        spec = metadata(result)
+        lines = [layer for layer in spec['layers'] if layer['kind'] == 'line']
+        assert [layer['field'] for layer in lines] == ['supertrend', 'supertrend_mid'], label
+        assert {layer['group'] for layer in lines} == {'supertrend'}, label
+        assert {'supertrend', 'supertrend_mid'} <= set(spec['series']), label
+        assert 'sumpertrend_mid' not in json.dumps(spec), label
+
+
+def test_supertrend_agg_plot_draws_both_renamed_lines_without_duplicates(regular_pool):
+    out = regular_pool.Supertrend()
+    fig = out.plot()
+    fig.canvas.draw()
+    price = fig.axes[0]
+    lines = [line for line in price.lines if not line.get_label().startswith('_')]
+    labels = [line.get_label() for line in lines]
+    assert sorted(labels) == ['supertrend', 'supertrend_mid']
+    assert len(labels) == len(set(labels)), 'a renamed series must not leave a duplicate line'
+    for line in lines:
+        np.testing.assert_array_equal(line.get_ydata(), out.data[line.get_label()])
+        np.testing.assert_array_equal(date2num(line.get_xdata()), date2num(out.time))
