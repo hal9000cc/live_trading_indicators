@@ -37,6 +37,16 @@ def volume_major_formatter(x, pos):
     return f'{x}'
 
 
+def _parameter_repr(value):
+
+    try:
+        return repr(value)
+    except ValueError:
+        if not isinstance(value, int):
+            raise
+        return f'<integer with {value.bit_length()} bits>'
+
+
 def indicator_data_plot(indicator_data):
 
     metadata = indicator_data.drawing_metadata()
@@ -103,7 +113,7 @@ def indicator_data_plot(indicator_data):
 
     parameters = indicator_data.data.get('parameters')
     if parameters is not None:
-        ax_price.set_title(', '.join([f'{key}={value!r}' for key, value in parameters.items()]), fontsize='small')
+        ax_price.set_title(', '.join([f'{key}={_parameter_repr(value)}' for key, value in parameters.items()]), fontsize='small')
 
     if isinstance(indicator_data, OHLCV_data):
         title = f'{symbol} {timeframe!s} [{source}]'

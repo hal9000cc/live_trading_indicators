@@ -1160,3 +1160,55 @@ def test_unbounded_negative_pivot_legs_rejected_before_ohlcv_and_cache(warm, mon
     assert calls == []
     assert before.keys() == pool.cache.keys()
     assert all(before[key] is pool.cache[key] for key in before)
+
+
+@pytest.mark.parametrize('warm', [False, True], ids=['cold', 'warm'])
+def test_unbounded_fraction_pivot_legs_rejected_before_ohlcv_and_cache(warm, monkeypatch):
+    from fractions import Fraction
+    import sys
+    from live_trading_indicators.indicators_set import IndicatorProxy
+    pool = Indicators(manual_frame(EX5_HIGH, EX5_LOW), print_log=False)
+    if warm:
+        pool.ZigZag(pivot_legs=np.int64(2))
+    before = dict(pool.cache)
+    limit = sys.get_int_max_str_digits()
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError('invalid pivot_legs reached OHLCV/cache')
+
+    monkeypatch.setattr(IndicatorProxy, 'data', forbidden)
+    monkeypatch.setattr(pool, 'get_indicator_out_cached', forbidden)
+    with pytest.raises(LTIExceptionBadParameterValue, match='pivot_legs'):
+        pool.ZigZag(pivot_legs=Fraction(1, 10**5000))
+    assert calls == []
+    assert before.keys() == pool.cache.keys()
+    assert all(before[key] is pool.cache[key] for key in before)
+    assert sys.get_int_max_str_digits() == limit
+
+
+@pytest.mark.parametrize('legs', [pytest.param(10**5000, id='unbounded-python-int'),
+                                pytest.param(np.uint64(np.iinfo(np.uint64).max), id='uint64-max')])
+def test_beyond_history_plot_preserves_exact_pivot_legs_and_decimal_policy(legs):
+    import sys
+    frame = manual_frame(EX5_HIGH[:5], EX5_LOW[:5])
+    result = Indicators(frame, print_log=False).ZigZag(pivot_legs=legs)
+    limit = sys.get_int_max_str_digits()
+    try:
+        figure = result.plot()
+        figure.canvas.draw()
+        title = figure.axes[0].get_title()
+        assert 'pivot_legs=' in title and len(title) < 1000
+        if int(legs).bit_length() <= 64:
+            assert 'pivot_legs=' + repr(int(legs)) in title
+        np.testing.assert_array_equal(result.time, frame['time'].to_numpy())
+        assert result.parameters['pivot_legs'] == int(legs)
+        for name in ('pivots', 'pivot_highs', 'pivot_lows'):
+            values = np.asarray(getattr(result, name))
+            assert values.shape == (5,) and values.dtype == np.dtype('float64')
+            assert np.isnan(values).all()
+        np.testing.assert_array_equal(result.pivot_types, np.zeros(5, dtype=np.int8))
+        assert sys.get_int_max_str_digits() == limit
+    finally:
+        plt.close('all')

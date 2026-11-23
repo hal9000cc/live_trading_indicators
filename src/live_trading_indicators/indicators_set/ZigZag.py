@@ -188,7 +188,7 @@ def check_pivot_legs(pivot_legs):
     forbidden = (bool, np.bool_, np.timedelta64, dt.timedelta, dt.date, dt.time)
 
     if isinstance(pivot_legs, forbidden) or not isinstance(pivot_legs, (int, np.integer)):
-        raise LTIExceptionBadParameterValue(f'pivot_legs = {pivot_legs!r}')
+        raise LTIExceptionBadParameterValue('pivot_legs must be an integer')
     value = int(pivot_legs)
 
     if value < 2:
