@@ -45,6 +45,8 @@ pandas может выбрать свою единицу datetime, провер�
 пишут в tmp_path и закрывают figures в finally. GUI show()/паузы исключены.
 Файлы BlockCache тоже только в tmp_path; 50 блоков и пять файлов сохранены,
 порядок фиксирован seed, запись и два чтения используют разные экземпляры.
+Отметка TASK-031: узлы формата `.ltc` позже сняты вместе с reader'ом формата
+(см. карту и `test_cache_error_paths.py`); историческое описание выше не переписано.
 Изоляция конфигурации, БД, логов, cwd, matplotlib/numba-кэшей и ранняя
 блокировка сети наследуются от TASK-002 и здесь не модифицируются.
 
@@ -96,8 +98,8 @@ pandas может выбрать свою единицу datetime, провер�
 | test_restore_bar_data.py::test_restore_zero | test_restore_bar_data.py::test_restore_zero | replaced: raw zero через настоящий online fix/check/restore, отсутствие нулевого close, точные OHLCV, повтор SQLite. Часовые бары вместо 86400 секунд |
 | test_plot.py::test_plot | test_plot.py::test_plot | replaced: настоящий OHLCV plot, проверены свечи/объёмы, PNG в tmp, закрытие figure вместо GUI show |
 | test_plot.py::test_plot_all, все имена кроме VolumeClusters, параметры CCI/EMA/MA/SMA/MACD/RSI/TEMA/TRIX/VWMA | test_plot.py::test_plot_all | replaced: тот же набор имён и параметров, включая OHLCVM с lower TF; временной срез, настоящий plot и PNG |
-| test_blocks_cach.py::test_blocks_cache_1 | test_blocks_cache.py::test_blocks_cache[one-file] | replaced: все 50 payload (1000 MD5 каждый), один файл, полное равенство после открытия; фиксированный порядок |
-| test_blocks_cach.py::test_blocks_cache_2 | test_blocks_cache.py::test_blocks_cache[five-files] | replaced: те же 50 блоков в пяти файлах, два чтения и отсутствие tmp-хвостов |
+| test_blocks_cach.py::test_blocks_cache_1 | test_blocks_cache.py::test_blocks_cache[one-file] | replaced: все 50 payload (1000 MD5 каждый), один файл, полное равенство после открытия; фиксированный порядок; **снят TASK-031** — формат `.ltc` выведен из runtime, замена методик — `test_cache_error_paths.py` (SQLite-only и повторная запись дня) |
+| test_blocks_cach.py::test_blocks_cache_2 | test_blocks_cache.py::test_blocks_cache[five-files] | replaced: те же 50 блоков в пяти файлах, два чтения и отсутствие tmp-хвостов; **снят TASK-031** — вместе с узлом `[one-file]`, весь файл `test_blocks_cache.py` удалён |
 | test_benchmark.py::test_benchmark, отключённое return тело | test_benchmark.py::test_benchmark; test_calculations.py::test_indicator_functional и test_short_manual_ma | replaced: OHLCV, все имена кроме VolumeClusters/OHLCVM и исходные параметры; локальный timing после JIT warmup с benchmark marker; функциональные assertions отдельно в default-run |
 
 Дополнительные негативные случаи: отсутствующие колонки pandas, неверные TF,
@@ -139,3 +141,58 @@ public success path; xfail, подмена результата и отключ�
 финальная упаковка должна быть разрешена оркестратором. Проверка собственного
 scope выполняется отдельно относительно 1c67b93; это не обход task-check
 и не основание объявлять READY.
+
+## TASK-031: SQLite-only кэш котировок, повторная запись дня и снятие формата `.ltc`
+
+Нормативная основа: утверждённый контракт TASK-031 (APPROVED, SHA-256
+`acc03ac8767cfd88ad5021936d09f8decf37e72165f7fa0a7667ed10c13c789e`) и раздел
+«TASK-031» из `docs/tasks/external-review-nov21.md`. Реализация — за coder'ом;
+этот раздел описывает независимые проверки и снимаемый формат.
+
+Снятые узлы формата `.ltc` (две строки карты выше) удалены вместе с
+`tests/core/test_blocks_cache.py`: после вывода reader'а старого формата из
+runtime эти проверки теряют объект. Обычная коллекция pytest остаётся рабочей
+(контроль collection-only). Архивные входы корпуса и историческая инвентаризация
+`8b0287e` не затронуты.
+
+Новый файл `tests/core/test_cache_error_paths.py` кодирует контракт
+независимыми ожиданиями; оракулы не импортируют production-хелперы:
+
+- Повторная запись ключа `(source, symbol, timeframe, day)`: оба вызова
+  `save_day` успешны, после повторного открытия БД ровно одна строка, все шесть
+  полей первого payload сохранены побайтово (независимое декодирование raw
+  sqlite3 + zlib/bz2/lz4 + документированные dtype). Целевое средство — точный
+  `ON CONFLICT(source, symbol, timeframe, day) DO NOTHING`; `INSERT OR IGNORE`
+  и общее подавление `IntegrityError` отделяются негативными контролями:
+  тестовый триггер `RAISE(ABORT)` на новом ключе и отдельный UNIQUE-индекс
+  обязаны передавать `sqlite3.IntegrityError` вызывающему коду.
+- Поведение при промахе SQLite: единственный постоянный кэш — SQLite; при
+  отсутствии записи обычный запрос идёт по существующим правилам обращения к
+  источнику. Валидный `.ltc` с отличимыми котировками и повреждённый `.ltc` в
+  ожидаемом старом пути не влияют на запрос; файл не ищется, не читается и не
+  изменяется. «Не ищется» доказывает обёртка границ Python (`os.stat`, т.к. у
+  него нет audit event; `open`, remove/rename/mkdir...), плюс SHA байтов файла
+  до/после; одного mtime недостаточно. Пользовательские файлы остаются на диске.
+- Перезапуск: новый публичный `Indicators` читает сохранённый день из той же
+  БД при источнике, отказывающем в любом запросе (RefusingSource, 0 обращений),
+  `count_file_load` инкрементируется штатно.
+- Fixture «валидный `.ltc`» пишет baseline-формат файла самостоятельно
+  (`struct`/`zlib`, историческая раскладка header/allocation/zlib-blocks), без
+  production-кода и без `construct`: после удаления reader'а тесты не деградируют
+  в `ImportError`.
+- Сканы относятся только к текущему устанавливаемому пакету (`src/**.py` этого
+  checkout) и `pyproject.toml`: нет `BarsCache`/`BlockCache`/`load_from_blocks_cache`/
+  `blocks_cache`/`bars_cache`/`BLOCK_FILE_EXT`/`CACHE_BLOCK_VERSION`/мёртвого
+  writer'а, нет прямой зависимости `construct`. Исторические тексты в `tests/`
+  и `docs/` под запрет не входят.
+- Сохраняемые механизмы зафиксированы зелёными замками на любой базе: явные
+  типы сжатия (no/gzip/bz2/lz4 с побайтовым round-trip), конвертация версий БД
+  v1/v2 → текущая с lower(symbol), память-кэш пула и тёплый повтор без новых
+  запросов, `count_file_load`, разные ключи пишутся независимо.
+
+Канонический сфокусированный прогон — ровно argv контракта
+(`python -m pytest -q tests/core/test_cache_error_paths.py
+tests/scenarios/test_independent_cache.py tests/adapters/test_download_history.py`).
+На неизменённой базе часть узлов ожидаемо честна-RED (продукт TASK-031 ещё не
+реализован); это не объявляется GREEN. Приёмка — после интеграции coder'ом и
+отдельного поручения root.

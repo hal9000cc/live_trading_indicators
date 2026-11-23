@@ -76,8 +76,8 @@ TASK-003 и зависимые этапы не считаются покрыты
 | test_restore_bar_data.py::test_restore_zero | test_restore_bar_data.py::test_restore_zero | replaced: raw zero через настоящий online fix/check/restore, отсутствие нулевого close, точные OHLCV, повтор SQLite. Часовые бары вместо 86400 секунд |
 | test_plot.py::test_plot | test_plot.py::test_plot | replaced: настоящий OHLCV plot, проверены свечи/объёмы, PNG в tmp, закрытие figure вместо GUI show |
 | test_plot.py::test_plot_all, все имена кроме VolumeClusters, параметры CCI/EMA/MA/SMA/MACD/RSI/TEMA/TRIX/VWMA | test_plot.py::test_plot_all | replaced: тот же набор имён и параметров, включая OHLCVM с lower TF; временной срез, настоящий plot и PNG |
-| test_blocks_cach.py::test_blocks_cache_1 | test_blocks_cache.py::test_blocks_cache[one-file] | replaced: все 50 payload (1000 MD5 каждый), один файл, полное равенство после открытия; фиксированный порядок |
-| test_blocks_cach.py::test_blocks_cache_2 | test_blocks_cache.py::test_blocks_cache[five-files] | replaced: те же 50 блоков в пяти файлах, два чтения и отсутствие tmp-хвостов |
+| test_blocks_cach.py::test_blocks_cache_1 | test_blocks_cache.py::test_blocks_cache[one-file] | replaced: все 50 payload (1000 MD5 каждый), один файл, полное равенство после открытия; фиксированный порядок; **снят TASK-031** — формат `.ltc` выведен из runtime |
+| test_blocks_cach.py::test_blocks_cache_2 | test_blocks_cache.py::test_blocks_cache[five-files] | replaced: те же 50 блоков в пяти файлах, два чтения и отсутствие tmp-хвостов; **снят TASK-031** — вместе с `[one-file]` удалён весь `test_blocks_cache.py` |
 | test_benchmark.py::test_benchmark, отключённое return тело | test_benchmark.py::test_benchmark; test_calculations.py::test_indicator_functional и test_short_manual_ma | replaced: OHLCV, все имена кроме VolumeClusters/OHLCVM и исходные параметры; локальный timing после JIT warmup с benchmark marker; функциональные assertions отдельно в default-run |
 
 Дополнительные негативные случаи: отсутствующие колонки pandas, неверные TF,
@@ -87,6 +87,28 @@ OHLC/volume, ведущий NaN, границы доли/длины пропус
 новый тест явно сохраняет текущее отсутствие backfill, без его включения.
 Legacy-тела удаляются после составления этой карты; импорты common_test,
 сетевые/GUI-дубли и прежний отключённый benchmark не собираются.
+
+### Снятие формата `.ltc` (TASK-031)
+
+Контракт TASK-031 выводит старый файловый формат кэша котировок из runtime:
+полностью удаляется reader (поиск/открытие/разбор/перенос в БД,
+`load_from_blocks_cache`, `BarsCache`, `BlockCache`, их создание/освобождение,
+legacy-only константы и импорты, мёртвый путь записи), а `construct` уходит из
+прямых зависимостей. Единственный постоянный кэш котировок — SQLite; при промахе
+обычный запрос следует существующим правилам обращения к источнику.
+
+Точка карты: два узла `test_blocks_cache.py::test_blocks_cache[one-file]` и
+`[five-files]` из снимка 1c67b93 **сняты** вместе с файлом
+`tests/core/test_blocks_cache.py` — их объект (класс формата) больше не
+устанавливается. Обычная коллекция pytest от снятия не страдает (проверено
+collection-only). Независимая замена методикой —
+`tests/core/test_cache_error_paths.py` (SQLite-only путь, повторная запись дня с
+`ON CONFLICT(source, symbol, timeframe, day) DO NOTHING`, сохранение первой
+строки целиком, передача других ошибок целостности, отсутствие даже поиска
+старых файлов, перезапуск на RefusingSource). Историческая инвентаризация
+`8b0287e` ниже и архивные входы корпуса сохранены без переписывания: строки
+`tests/test_blocks_cach.py::test_blocks_cache_1@12/_2@32` остаются свидетельством
+исходного покрытия и не перевыпускаются.
 
 ## Актуальные замены TASK-006 и явная передача TASK-005
 
