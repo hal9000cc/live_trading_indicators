@@ -71,9 +71,19 @@ def live_pool(monkeypatch, clear_data):
         monkeypatch.setitem(sys.modules, module.__name__, module)
 
         class FrozenUtc(dt.datetime):
+            # TASK-034 fixture-semantic adaptation: the frozen clock also answers the
+            # aware explicit-UTC read now(tz) with the same physical instant; the naive
+            # now() keeps this fixture's legacy utcnow semantics. No assertion, parameter
+            # or bar-cutoff expectation of this file changes.
             @classmethod
             def utcnow(cls):
                 return dt.datetime.fromisoformat(clock)
+
+            @classmethod
+            def now(cls, tz=None):
+                instant = dt.datetime.fromisoformat(clock)
+                return instant if tz is None else instant.replace(
+                    tzinfo=dt.timezone.utc).astimezone(tz)
 
         for name in ('indicators_set', 'datasources'):
             monkeypatch.setattr(import_module(f'live_trading_indicators.{name}'),
