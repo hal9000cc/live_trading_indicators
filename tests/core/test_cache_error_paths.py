@@ -556,6 +556,7 @@ _REMOVED_TOKENS = (
     r'\bblocks_cache\b', r'\bbars_cache\b', r'\bBLOCK_FILE_EXT\b',
     r'\bCACHE_BLOCK_VERSION\b', r'\bsave_to_cache\b', r'\bblock_header_struct\b',
     r'\bfilename_day_data\b', r'\bbuild_signature_and_version\b',
+    r'\bget_store_names\b',
     r'import\s+construct\b', r'construct\s+as\s+cs\b',
 )
 

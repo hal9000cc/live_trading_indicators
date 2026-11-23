@@ -80,10 +80,6 @@ class CCXTSource(OnlineSource):
         return f'ccxt.{self.exchange_name}'
 
     @staticmethod
-    def get_store_names(symbol):
-        return '', symbol.replace('/', '_')
-
-    @staticmethod
     def get_timeframe_ccxt(timeframe):
         return str(timeframe)
 

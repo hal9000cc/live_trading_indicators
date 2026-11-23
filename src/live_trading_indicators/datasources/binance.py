@@ -51,17 +51,6 @@ class BinanceSource(OnlineSource):
         return 'binance'
 
     @staticmethod
-    def get_store_names(symbol):
-
-        symbol_parts = symbol.split('/')
-
-        if len(symbol_parts) < 2:
-            return 'spot', symbol
-
-        assert len(symbol_parts) == 2
-        return symbol_parts[0], symbol_parts[1]
-
-    @staticmethod
     def symbol_decode(symbol):
 
         symbol_parts = symbol.lower().split('/')

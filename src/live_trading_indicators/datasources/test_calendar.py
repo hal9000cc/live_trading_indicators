@@ -18,10 +18,6 @@ class TestCalendarSource(OnlineSource):
     def datasource_name():
         return 'test_calendar'
 
-    @staticmethod
-    def get_store_names(symbol):
-        return '', symbol
-
     def bars_online_request(self, symbol, timeframe, time_start, time_end):
         assert timeframe == Timeframe.t1d
 
