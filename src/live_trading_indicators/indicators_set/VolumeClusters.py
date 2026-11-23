@@ -1,4 +1,4 @@
-"""VolumeClusters(timeframe_low='1m', bars_on_bins=6)
+"""VolumeClusters(timeframe_low='1m', bars_on_bins=5)
 OHLCVM and volume clusters is determined by the lower timeframe."""
 import numpy as np
 from ..indicator_data import IndicatorData

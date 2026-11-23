@@ -1,4 +1,4 @@
-"""OHLCVM(timeframe_low='1m', bars_on_bins=6)
+"""OHLCVM(timeframe_low='1m', bars_on_bins=5)
 Quotes and the price of the maximum volume: open, high, low, close, volume, mv_price.
 The price of the maximum volume is determined by the lower timeframe (default 1m)."""
 import numpy as np

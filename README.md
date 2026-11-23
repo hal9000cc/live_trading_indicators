@@ -312,7 +312,7 @@ print(lti.help())
 - ADX(period=14, smooth=14, ma_type='mma') - Average directional movement index.
 - ATR(smooth=14, ma_type='mma') - Average true range.
 - Aroon(period=14) - Aroon oscillator.
-- Awesome(period_fast=5, period_slow=34, ma_type_fast='smw', ma_type_slow='sma', normalized=False) - Awesome oscillator.
+- Awesome(period_fast=5, period_slow=34, ma_type_fast='sma', ma_type_slow='sma', normalized=False) - Awesome oscillator.
 - BBTrend(period_short=20, period_long=50, deviation=2.0, value='close') - Bollinger Band Trend: 100 * (abs(short_low - long_low) - abs(short_up - long_up)) / short_middle, in percent.
 - BBW(period=20, deviation=2, ma_type='sma', value='close', highest_expansion_length=125, lowest_contraction_length=125) - Bollinger BandWidth: band width as a percent of the middle line and optional rolling extremes.
 - BollingerBands(period=20, deviation=2, ma_type='sma', value='close') - Bollinger bands.
@@ -331,7 +331,7 @@ print(lti.help())
 - MOM(period=10, value='close') - Momentum: the change of the selected field over the given number of bars.
 - OBV() - On Balance Volume.
 - OHLCV() - Quotes: open, high, low, close, volume.
-- OHLCVM(timeframe_low='1m', bars_on_bins=6) - Quotes and the price of the maximum volume: open, high, low, close, volume, mv_price.
+- OHLCVM(timeframe_low='1m', bars_on_bins=5) - Quotes and the price of the maximum volume: open, high, low, close, volume, mv_price.
 - PPO(period_short=12, period_long=26, period_signal=9, ma_type='ema', ma_type_signal='ema', value='close') - Percentage Price Oscillator: the fast-slow difference of the selected field as a percent of the slow average, its signal average and histogram.
 - ParabolicSAR(start=0.02, maximum=0.2, increment=0.02) - Parabolic SAR.
 - PivotPoints(pivot_timeframe='1d') - Traditional pivot points: the pivot and five resistance and five support levels from the previous closed pivot candle, repeated on every bar of the price panel.
@@ -341,17 +341,41 @@ print(lti.help())
 - StdDev(period=20, value='close', ddof=0) - Standard deviation of the selected field over the last observations, NaN values skipped: ddof 0 is the population value, 1 the sample value.
 - StochRSI(period_rsi=14, period_stoch=14, smooth_k=3, smooth_d=3, value='close') - Stochastic RSI: the position of Wilder RSI inside the range of its own consecutive window.
 - Stochastic(period=, period_d=, smooth=3, ma_type='sma') - Stochastic oscillator.
-- Supertrend(period=10, multipler=3, ma_type='mma') - Supertrend indicator.
+- Supertrend(period=10, multiplier=3, ma_type='mma') - Supertrend indicator.
 - TEMA(period=, value='close') - Triple exponential moving average.
 - TRIX(period=, value='close') - TRIX oscillator.
 - UO(period_fast=7, period_mid=14, period_slow=28) - Ultimate Oscillator: the fixed weights 4, 2 and 1 of the argument names combine the buyer pressure over true range ratios of three independent windows into one row on a separate 0-100 scale.
 - VWAP() - Volume-weighted average price.
 - VWMA(period=, value='close') - Volume Weighted Moving Average.
-- VolumeClusters(timeframe_low='1m', bars_on_bins=6) - OHLCVM and volume clusters is determined by the lower timeframe.
-- VolumeOsc(period_long=5, period_short=10, ma_type='ema') - Volume oscillator.
+- VolumeClusters(timeframe_low='1m', bars_on_bins=5) - OHLCVM and volume clusters is determined by the lower timeframe.
+- VolumeOsc(period_short=5, period_long=10, ma_type='ema') - Volume oscillator.
 - WilliamsR(period=14) - Williams %R oscillator.
 - WMA(period=9, value='close') - Weighted moving average (Linear Weighted Moving Average, LWMA): last N observations weighted 1..N, oldest to newest.
 - ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None) - Zig-zag indicator (pivots).
+#### Supertrend renamed parameter and output series
+The Supertrend keyword argument `multipler` is spelled `multiplier` now, and the second output series
+`sumpertrend_mid` is named `supertrend_mid`. The numeric content of both series is unchanged. The old
+keyword and the old key are gone without aliases: passing `multipler` is rejected as an unknown
+parameter, and the result carries exactly the series keys `supertrend` and `supertrend_mid`.
+##### Example (calling code)
+```python
+# before
+supertrend = indicators.Supertrend('ethusdt', '1h', period=10, multipler=2)
+# after
+supertrend = indicators.Supertrend('ethusdt', '1h', period=10, multiplier=2)
+```
+##### Example (metadata consumer)
+Metadata consumers resolve series by the names reported in the result
+(see [Reading drawing metadata](#reading-drawing-metadata)), so only the literal series name changes:
+```python
+# before
+mid = supertrend.data['sumpertrend_mid']  # also spec['series']['sumpertrend_mid']
+# after
+mid = supertrend.data['supertrend_mid']  # also spec['series']['supertrend_mid']
+```
+Line layers of the `supertrend` group now reference the `supertrend_mid` field. Hardcoded lookups of
+the old name must be updated; code that iterates `spec['layers']` and reads `out.data[layer['field']]`
+keeps working unchanged.
 #### ZigZag confirmed pivots (pivot_legs)
 `ZigZag` accepts an optional `pivot_legs` (an integer >= 2, NumPy integer scalars included). When set,
 only confirmed pivots are returned, in the event order of TradingView/ZigZag: a corner at bar j needs

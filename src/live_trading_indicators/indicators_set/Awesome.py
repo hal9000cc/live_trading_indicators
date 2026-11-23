@@ -1,4 +1,4 @@
-"""Awesome(period_fast=5, period_slow=34, ma_type_fast='smw', ma_type_slow='sma', normalized=False)
+"""Awesome(period_fast=5, period_slow=34, ma_type_fast='sma', ma_type_slow='sma', normalized=False)
 Awesome oscillator."""
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output

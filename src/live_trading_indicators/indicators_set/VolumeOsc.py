@@ -1,4 +1,4 @@
-"""VolumeOsc(period_long=5, period_short=10, ma_type='ema')
+"""VolumeOsc(period_short=5, period_long=10, ma_type='ema')
 Volume oscillator."""
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData

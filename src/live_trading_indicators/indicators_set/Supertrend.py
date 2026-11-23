@@ -1,4 +1,4 @@
-"""Supertrend(period=10, multipler=3, ma_type='mma')
+"""Supertrend(period=10, multiplier=3, ma_type='mma')
 Supertrend indicator."""
 import numpy as np
 from numba import njit
@@ -7,10 +7,10 @@ from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 
 DRAWING = DrawingDeclaration({
     'supertrend': PRICE_OUTPUT,
-    'sumpertrend_mid': PRICE_OUTPUT,
+    'supertrend_mid': PRICE_OUTPUT,
 }, (
     {'kind': 'line', 'field': 'supertrend', 'group': 'supertrend'},
-    {'kind': 'line', 'field': 'sumpertrend_mid', 'group': 'supertrend'},
+    {'kind': 'line', 'field': 'supertrend_mid', 'group': 'supertrend'},
 ))
 OUTPUT_SERIES = DRAWING.output_series()
 
@@ -54,7 +54,7 @@ def calc_supertrend(close, high, low, atr, multiplier, period):
     return super_trend, super_trand_mid
 
 
-def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=10, multipler=3, ma_type='mma'):
+def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=10, multiplier=3, ma_type='mma'):
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
     atr = indicators.ATR.full_data(symbol, timeframe, smooth=period, ma_type=ma_type)
@@ -63,18 +63,18 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=10, mu
     ohlcv = ohlcv[:bars_count]
     atr = atr[:bars_count]
 
-    supertrend, supertrend_mid = calc_supertrend(ohlcv.close, ohlcv.high, ohlcv.low, atr.atr, multipler, period)
+    supertrend, supertrend_mid = calc_supertrend(ohlcv.close, ohlcv.high, ohlcv.low, atr.atr, multiplier, period)
 
     return IndicatorData({
         'indicators': indicators,
-        'parameters': {'period': period, 'multipler': multipler, 'ma_type': ma_type},
+        'parameters': {'period': period, 'multiplier': multiplier, 'ma_type': ma_type},
         'name': 'Supertrend',
         'output_series': OUTPUT_SERIES,
         'symbol': symbol,
         'timeframe': timeframe,
         'time': ohlcv.time,
         'supertrend': supertrend,
-        'sumpertrend_mid': supertrend_mid,
+        'supertrend_mid': supertrend_mid,
         'allowed_nan': True
     }, drawing=DRAWING)
 
