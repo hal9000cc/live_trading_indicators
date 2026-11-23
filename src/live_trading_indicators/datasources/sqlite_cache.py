@@ -1,5 +1,4 @@
 import logging
-import sqlite3
 import sqlite3 as sql
 import numpy as np
 from enum import IntEnum
@@ -258,13 +257,11 @@ class Sqlite3Cache:
 
         cursor = self.sl3base.cursor()
 
-        try:
-            cursor.execute("""
-                INSERT INTO quotes(source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume)
-                VALUES (:source, :symbol, :timeframe, :day, :compression_type, :time, :open, :high, :low, :close, :volume)
-                """, params)
-        except sqlite3.IntegrityError:
-            logging.warning(f're-updating quotes: {source} {symbol} {timeframe:s} {day_date}')
+        cursor.execute("""
+            INSERT INTO quotes(source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume)
+            VALUES (:source, :symbol, :timeframe, :day, :compression_type, :time, :open, :high, :low, :close, :volume)
+            ON CONFLICT(source, symbol, timeframe, day) DO NOTHING
+            """, params)
 
     def load_day(self, source, symbol, timeframe, day_date):
 

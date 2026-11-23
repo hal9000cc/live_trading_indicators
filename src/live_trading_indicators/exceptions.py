@@ -221,8 +221,3 @@ class LTIExceptionTooLittleData(LTIException):
 
     def __str__(self):
         return f'Too little data: {self.reason}'
-
-
-class LTIExceptionBadDataCachFile:
-    def __init__(self):
-        super().__init__('Bad data cach file')

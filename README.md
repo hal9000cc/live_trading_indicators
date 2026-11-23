@@ -17,7 +17,13 @@ The current version allows you to receive exchange data from:
 
 The data can be obtained in *numpy ndarray* and *Dataframe Pandas*..
 
-Package data from online sources is stored by default in the *.lti* folder of the user's home directory. A significant amount of data can be created in this folder, depending on the number of instruments and their timeframes. Only data received from online sources is saved.
+Quotes obtained from online sources are stored in the SQLite database set by the
+[quotation_database](#quotation_database) setting; that database is the only persistent quotation cache.
+Other library data (logs, custom sources) is kept by default in the *.lti* folder of the user's home
+directory. When a requested day is not in the database, the library follows its normal source rules:
+it requests the missing days from the online source and saves complete closed days back to the database.
+Old per-day block files (`*.ltc`) are neither searched for, read, nor written any more; files already
+present on disk are left untouched and may be removed by the user.
 ## What's new
 ### 1.0.1
 - New timeframes: 1w, 1M, 3M, 1Y
@@ -512,7 +518,7 @@ When creating Indicators, you can specify the settings that will be used instead
 ```
 ### Settings
 #### cache_folder
-Directory for storing quotation data.
+Directory for additional quotation data. Legacy per-day block files that used to be stored here are no longer read or written; quotes are stored only in the database set by `quotation_database`.
 #### log_folder
 Directory of log files.
 #### endpoints_required
@@ -534,7 +540,7 @@ The number of attempts to download quotes. Default: 3.
 #### request_retry_delay
 Delay between repeated attempts to download quotes, seconds. Default: 1.
 #### quotation_database
-Path to the sqlite3 database for storing quotes.
+Path to the sqlite3 database for storing quotes. Saving a day whose key (source, symbol, timeframe, day) is already stored keeps the previously saved row unchanged and the save completes successfully; other database errors are reported to the caller.
 #### compression_type
 The algorithm for compressing quotes when saving to the database. Can be gzip, bz2, lz4 and auto:
 - bz2 - good compression, slow

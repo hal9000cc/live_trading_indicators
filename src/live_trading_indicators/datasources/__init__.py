@@ -1,22 +1,13 @@
-import os
-import os.path as path
-import construct as cs
-import zlib
 import logging
 from typing import NamedTuple, Optional
 from ..exceptions import *
 from ..exceptions import _ohlcv_request
 from .online_source import _SourceRead, _valid_times
 from .sqlite_cache import Sqlite3Cache
-from .bars_cache import BarsCache
 from .history_bounds import UNKNOWN, HistoryBounds
 from ..indicator_data import *
 from ..constants import PRICE_TYPE, VOLUME_TYPE
 
-
-BLOCK_FILE_EXT = 'lti'
-
-CACHE_BLOCK_VERSION = 2
 
 DAYS_WAIT_FOR_ENTIRE = 7
 MAX_CLIENT_TIME_ERROR = TIME_UNITS_IN_ONE_SECOND * 60 * 15
@@ -34,7 +25,6 @@ class SourceData:
     def __init__(self, online_source, datasource_id, config):
 
         self.config = config
-        self.cach_folder = path.join(self.config['cache_folder'], online_source.datasource_name())
         #self.request_trys = int(self.config['request_trys'])
 
         self.online_source = online_source
@@ -45,10 +35,6 @@ class SourceData:
         self.count_file_load = 0
 
         self.sql_bars_cache = Sqlite3Cache(self.config)
-        self.bars_cache = BarsCache()
-
-    def __del__(self):
-        del self.bars_cache
 
     def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
         operation = getattr(self.online_source, 'history_bounds', None)
@@ -66,43 +52,6 @@ class SourceData:
                 or (time_begin is not None and first < time_begin) or last > time_end):
             return UNKNOWN
         return result
-
-    def filename_day_data(self, symbol, timeframe, day_date):
-        assert type(day_date) == np.datetime64 and day_date.dtype.name == 'datetime64[D]'
-
-        store_folder, symbol_store_name = self.online_source.get_store_names(symbol)
-        if store_folder:
-            folder = path.join(self.cach_folder, store_folder)
-        else:
-            folder = self.cach_folder
-
-        filename = f'{symbol_store_name}-{timeframe!s}-{day_date}.{BLOCK_FILE_EXT}'
-        return folder, filename, symbol_store_name
-
-    def save_to_cache(self, file_name, bar_data):
-
-        n_bars = len(bar_data.time)
-
-        data_struct = self.get_file_data_struct(n_bars)
-        buf_data = [self.build_header(bar_data),
-                    data_struct.build({
-                    'time': bar_data.time.astype(np.int64),
-                    'open': bar_data.open,
-                    'high': bar_data.high,
-                    'low': bar_data.low,
-                    'close': bar_data.close,
-                    'volume': bar_data.volume
-                })]
-
-        file_folder = path.split(file_name)[0]
-        if not path.isdir(file_folder):
-            os.makedirs(file_folder)
-
-        temp_file_name = f'{file_name}.tmp'
-        with open(temp_file_name, 'wb') as file:
-            file.write(self.build_signature_and_version())
-            file.write(zlib.compress(b''.join(buf_data)))
-        self.rename_file_force(temp_file_name, file_name)
 
     def save_to_cache_verified(self, symbol, timeframe, bar_data, day_date, now=None):
 
@@ -128,73 +77,9 @@ class SourceData:
             live_days[date] = day
             retry_days.pop(date)
 
-    @staticmethod
-    def block_header_struct():
-        return cs.Struct(
-            'block_version' / cs.Int8ub,
-            'n_bars' / cs.Int32ub
-        )
-
-    def load_from_blocks_cache(self, symbol, timeframe, day_date):
-
-        folder, file_name, symbol_store_name = self.filename_day_data(symbol, timeframe, day_date)
-
-        bar_saved_data = self.bars_cache.day_load(folder, symbol_store_name, timeframe, day_date)
-        if bar_saved_data is None:
-            return None
-
-        block_header_struct = self.block_header_struct()
-        block_header = block_header_struct.parse(bar_saved_data[: block_header_struct.sizeof()])
-
-        if block_header.block_version != CACHE_BLOCK_VERSION:
-            raise NotImplemented(f'Unsupported block version: {block_header.block_version}')
-
-        n_bars = block_header.n_bars
-
-        time_type = np.dtype('>u8')
-        float_type = np.dtype('>f8')
-        series_data_size = n_bars * float_type.itemsize
-
-        point = block_header_struct.sizeof()
-        time = np.frombuffer(bar_saved_data, time_type, n_bars, offset=point)
-
-        point += n_bars * time_type.itemsize
-        open = np.frombuffer(bar_saved_data, float_type, n_bars, offset=point)
-
-        point += series_data_size
-        high = np.frombuffer(bar_saved_data, float_type, n_bars, offset=point)
-
-        point += series_data_size
-        low = np.frombuffer(bar_saved_data, float_type, n_bars, offset=point)
-
-        point += series_data_size
-        close = np.frombuffer(bar_saved_data, float_type, n_bars, offset=point)
-
-        point += series_data_size
-        volume = np.frombuffer(bar_saved_data, float_type, n_bars, offset=point)
-
-        return OHLCV_day({
-            'symbol': symbol,
-            'timeframe': timeframe,
-            'source': self.datasource_id,
-            'is_incomplete_day': False,
-            'time': np.array(time, dtype=np.int64).astype(TIME_TYPE),
-            'open': np.array(open, dtype=PRICE_TYPE),
-            'high': np.array(high, dtype=PRICE_TYPE),
-            'low': np.array(low, dtype=PRICE_TYPE),
-            'close': np.array(close, dtype=PRICE_TYPE),
-            'volume': np.array(volume, dtype=VOLUME_TYPE)
-        })
-
     def bars_of_day_from_cache(self, symbol, timeframe, day_date):
 
         bar_data = self.sql_bars_cache.load_day(self.datasource_id, symbol, timeframe, day_date)
-
-        if bar_data is None:
-            #search old files
-            bar_data = self.load_from_blocks_cache(symbol, timeframe, day_date)
-            if bar_data is not None:
-                self.sql_bars_cache.save_day(self.datasource_id, symbol, timeframe, day_date, bar_data)
 
         if bar_data is not None:
             self.count_file_load += 1

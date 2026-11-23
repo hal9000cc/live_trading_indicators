@@ -26,7 +26,6 @@ classifiers = [
 ]
 keywords = ["trading", "indicators", "technical-analysis", "crypto", "binance", "ccxt"]
 dependencies = [
-    "construct>=2.10.70",
     "numba>=0.60.0",
     "lz4>=4.4.3",
 ]
