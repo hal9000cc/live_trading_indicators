@@ -1026,6 +1026,35 @@ def test_distinct_accepted_deviations_keep_exact_values_in_cached_metadata(kind,
         np.testing.assert_array_equal(results[0][0].data[name], results[1][0].data[name])
 
 
+@pytest.mark.parametrize('descending', [False, True], ids=['forward-order', 'reverse-order'])
+def test_mixed_numpy_float_and_integer_keep_exact_cached_metadata(descending):
+    pair = (np.float64(2 ** 115), 2 ** 115 + 2 ** 61 - 1)
+    assert int(pair[0]) != int(pair[1])
+    assert hash(pair[0]) == hash(pair[1]), 'this pair reproduces the scalar dictionary collision'
+    ordered = tuple(reversed(pair)) if descending else pair
+    pool = offline_pool(csv_frame())
+    outputs = []
+    for requested in (*ordered, *ordered):
+        out = pool.FibonacciRetracement(deviation=requested)
+        saved = out.data['parameters']['deviation']
+        assert int(saved) == int(requested)
+        assert '_deviation_identity' not in out.data['parameters']
+        outputs.append((out, requested))
+    assert len([key for key in pool.cache if key[0] == 'FibonacciRetracement']) == 2
+    assert all(int(out.data['parameters']['deviation']) == int(requested)
+               for out, requested in outputs)
+    for name in LEVEL_NAMES:
+        np.testing.assert_array_equal(outputs[0][0].data[name], outputs[1][0].data[name])
+
+
+def test_equal_deviations_of_different_numeric_types_share_one_cache_entry():
+    pool = offline_pool(csv_frame())
+    for requested in (3, 3.0, np.int64(3), np.float32(3), np.float64(3), np.longdouble(3)):
+        out = pool.FibonacciRetracement(deviation=requested)
+        assert int(out.data['parameters']['deviation']) == 3
+    assert len([key for key in pool.cache if key[0] == 'FibonacciRetracement']) == 1
+
+
 # ================================================================ product: frozen anchor tables
 
 def _fib_manual(high, low, deviation, pivot_legs, reverse):

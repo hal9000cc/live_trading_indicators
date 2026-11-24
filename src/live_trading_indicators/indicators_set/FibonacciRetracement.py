@@ -155,12 +155,21 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, devia
     reverse = _check_reverse(reverse)
     pivot_legs, _ = check_pivot_legs(pivot_legs)
 
+    # NumPy's mixed scalar equality may round a large Python int. Compare exact numeric
+    # identities first, while preserving the accepted object in the public parameters.
+    if isinstance(deviation, (int, np.integer)):
+        deviation_identity = (int(deviation), 1)
+    else:
+        deviation_identity = tuple(int(part) for part in deviation.as_integer_ratio())
+
     return indicators.get_indicator_out_cached(
         'FibonacciRetracement', _cached_calculation, symbol, timeframe,
-        {'deviation': deviation, 'pivot_legs': pivot_legs, 'reverse': reverse}, time_begin, time_end)
+        {'_deviation_identity': deviation_identity, 'deviation': deviation,
+         'pivot_legs': pivot_legs, 'reverse': reverse}, time_begin, time_end)
 
 
-def _calculate(indicators, symbol, timeframe, out_for_grow, deviation=3.0, pivot_legs=10, reverse=False):
+def _calculate(indicators, symbol, timeframe, out_for_grow, deviation=3.0, pivot_legs=10, reverse=False,
+               _deviation_identity=None):
 
     pivot_legs, k = check_pivot_legs(pivot_legs)
 
