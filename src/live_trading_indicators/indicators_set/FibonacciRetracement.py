@@ -148,6 +148,24 @@ def _threshold(deviation, high, low, close):
     return threshold
 
 
+class _DeviationKey:
+    """Keep the calculation value outside numeric equality and hashing of the cache key."""
+
+    __slots__ = ('value', 'identity')
+
+    def __init__(self, value, identity):
+        self.value = value
+        self.identity = identity
+
+    def __hash__(self):
+        return hash(self.identity)
+
+    def __eq__(self, other):
+        if not isinstance(other, _DeviationKey):
+            return NotImplemented
+        return self.identity == other.identity
+
+
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, deviation=3.0, pivot_legs=10,
                       reverse=False):
 
@@ -164,12 +182,16 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, devia
 
     return indicators.get_indicator_out_cached(
         'FibonacciRetracement', _cached_calculation, symbol, timeframe,
-        {'_deviation_identity': deviation_identity, 'deviation': deviation,
+        {'_deviation_identity': deviation_identity,
+         'deviation': _DeviationKey(deviation, deviation_identity),
          'pivot_legs': pivot_legs, 'reverse': reverse}, time_begin, time_end)
 
 
 def _calculate(indicators, symbol, timeframe, out_for_grow, deviation=3.0, pivot_legs=10, reverse=False,
                _deviation_identity=None):
+
+    if isinstance(deviation, _DeviationKey):
+        deviation = deviation.value
 
     pivot_legs, k = check_pivot_legs(pivot_legs)
 
