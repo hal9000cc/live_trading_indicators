@@ -1025,8 +1025,9 @@ PREFIX_PROFILES = [
 def test_growing_prefixes_match_the_full_history_rows(profile, single_bar_online, online_tapes):
     """Every closed row of every prefix equals the full-history row (causal, stable), served
     through the accepted public online path over the exact tape with explicit bounds and real
-    SQLite under lti_environment. No prefix pool can see a future bar: its time_end bound is
-    the prefix's own last bar, so the adapter serves at most day_end(that bar)."""
+    SQLite under lti_environment. A pool is bounded to the prefix's last bar, while the
+    accepted day-grid loader may serve later bars of that same day. Strictly truncated
+    sources are therefore needed separately to prove absence of future-data access."""
     deviation, pivot_legs, reverse = profile
     bars = csv_tape_bars()
     times = csv_tape_times()
@@ -1164,8 +1165,8 @@ def test_slice_uses_the_history_before_trim_and_subrange_refetches_on_its_own_ax
     assert_levels_equal_rows({name: list(loaded[name][4:15]) for name in LEVEL_NAMES}, 11, sub,
                              where='subrange warmup tape on the loaded day-floor prefix')
     own = oracle_frame_levels(h[4:], l[4:], c[4:], deviation=WARM_DEV, pivot_legs=2)
-    assert any(not np.array_equal(np.isnan(sub.data[name]), np.asarray(own[name],
-                                                                       dtype=np.float64))
+    assert any(not np.array_equal(np.isnan(sub.data[name]), np.isnan(np.asarray(own[name],
+                                                                                dtype=np.float64)))
                for name in LEVEL_NAMES), \
         'the window must use the prior day-floor history, not its own re-warmup'
 
