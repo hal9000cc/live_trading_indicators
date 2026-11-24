@@ -20,9 +20,57 @@ RANGE_SIZE = 1.0
 INDICATOR_NAMES = lti.indicators_list()
 UNSUPPORTED_ON_RANGE_BARS = {'VolumeClusters', 'OHLCVM'}
 
-# Valid explicit parameters per name, mirroring the accepted offline core suite
-# (defaults are valid for the remaining catalog names there).
+# Public result fields pinned independently of the indicator modules. A new
+# catalog name still runs and requires an explicit contract here.
+EXPECTED_FIELDS = {
+    'AC': {'ac'},
+    'ADL': {'adl', 'adl_smooth'},
+    'ADX': {'adx', 'p_di', 'm_di'},
+    'ATR': {'tr', 'atr', 'atrp'},
+    'Aroon': {'up', 'down', 'oscillator'},
+    'Awesome': {'awesome'},
+    'BBTrend': {'bbtrend'},
+    'BBW': {'bbw', 'highest_expansion', 'lowest_contraction'},
+    'BollingerBands': {'mid_line', 'up_line', 'down_line', 'z_score'},
+    'CCI': {'cci'},
+    'CHOP': {'chop'},
+    'CMF': {'cmf'},
+    'Chandelier': {'exit_short', 'exit_long'},
+    'DonchianChannels': {'up_line', 'down_line', 'mid_line'},
+    'EMA': {'ema'},
+    'HV': {'hv'},
+    'Ichimoku': {'tenkan', 'kijun', 'senkou_a', 'senkou_b', 'chikou'},
+    'Keltner': {'mid_line', 'up_line', 'down_line', 'width'},
+    'MA': {'move_average'},
+    'MACD': {'macd', 'signal', 'hist'},
+    'MFI': {'mfi'},
+    'MOM': {'mom'},
+    'OBV': {'OBV'},
+    'OHLCV': {'open', 'high', 'low', 'close', 'volume'},
+    'PPO': {'ppo', 'signal', 'hist'},
+    'ParabolicSAR': {'sar', 'signal'},
+    'PivotPoints': {'p', 'r1', 'r2', 'r3', 'r4', 'r5', 's1', 's2', 's3', 's4', 's5'},
+    'ROC': {'roc', 'smooth_roc'},
+    'RSI': {'rsi'},
+    'SMA': {'sma'},
+    'StdDev': {'stddev'},
+    'StochRSI': {'value_k', 'value_d'},
+    'Stochastic': {'oscillator', 'value_k', 'value_d'},
+    'Supertrend': {'supertrend', 'supertrend_mid'},
+    'TEMA': {'tema'},
+    'TRIX': {'trix'},
+    'UO': {'uo'},
+    'VWAP': {'vwap'},
+    'VWMA': {'vwma'},
+    'VolumeOsc': {'osc'},
+    'WMA': {'wma'},
+    'WilliamsR': {'williams_r'},
+    'ZigZag': {'pivots', 'pivot_types'},
+}
+
+# Valid explicit parameters per name. ADL enables its optional smoothed field.
 PARAMS = {
+    'ADL': {'ma_period': 14},
     'BBW': {'highest_expansion_length': 3, 'lowest_contraction_length': 2},
     'CCI': {'period': 14}, 'EMA': {'period': 14}, 'MA': {'period': 21},
     'SMA': {'period': 14},
@@ -70,6 +118,9 @@ def test_catalog_is_not_empty():
     names = lti.indicators_list()
     assert isinstance(names, list) and len(names) > 0
     assert {'OHLCV', 'SMA', 'ZigZag', 'VolumeClusters', 'OHLCVM'} <= set(names)
+    assert len(names) == len(set(names))
+    assert set(names) == EXPECTED_FIELDS.keys() | UNSUPPORTED_ON_RANGE_BARS
+    assert not EXPECTED_FIELDS.keys() & UNSUPPORTED_ON_RANGE_BARS
 
 
 @pytest.mark.parametrize('name', INDICATOR_NAMES)
@@ -96,8 +147,9 @@ def test_indicator_on_range_bars_series(name, clock, local_source, pools):
     assert n > 0
     np.testing.assert_array_equal(np.asarray(out.time), np.asarray(bars.time))
     assert out.time.dtype == np.dtype('datetime64[ms]')
-    fields = set(out.data_keys()) - {'time', 'available_at'}
-    assert fields, f'{name}: no output fields'
+    fields = EXPECTED_FIELDS[name]
+    axes = {'time', 'available_at'} if name == 'OHLCV' else {'time'}
+    assert set(out.data_keys()) == axes | fields, f'{name}: wrong output fields'
     for field in fields:
         values = out.data[field]
         assert values.shape == (n,), f'{name}.{field}: wrong dimensionality'
@@ -108,10 +160,15 @@ def test_indicator_on_range_bars_series(name, clock, local_source, pools):
         assert values.dtype == np.dtype('float64'), f'{name}.{field}: {values.dtype}'
         assert not np.isinf(values).any(), f'{name}.{field}: inf present'
         assert np.isfinite(values).any(), f'{name}.{field}: no finite value after warmup'
+    if name == 'ADL':
+        unsmoothed = series.ADL()
+        assert set(unsmoothed.data_keys()) == {'time', 'adl'}
+        assert unsmoothed.adl.dtype == np.dtype('float64')
+        np.testing.assert_array_equal(unsmoothed.time, out.time)
+        np.testing.assert_array_equal(unsmoothed.adl, out.adl)
     if name == 'OHLCV':
-        assert set(out.data_keys()) >= {'time', 'open', 'high', 'low', 'close', 'volume',
-                                        'available_at'}
         assert out.available_at.dtype == np.dtype('datetime64[ms]')
         assert len(out.available_at) == n
+        np.testing.assert_array_equal(out.available_at, bars.available_at)
         widths = np.asarray(out.high, dtype='float64') - np.asarray(out.low, dtype='float64')
         assert np.allclose(widths, RANGE_SIZE, rtol=0, atol=1e-6)
