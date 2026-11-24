@@ -37,8 +37,9 @@ from .ZigZag import check_pivot_legs
 
 # Validate deviation, pivot_legs and reverse before the shared cache can build a key from them:
 # bool, non-finite, negative, unhashable or unsupported types must never reach the key, and equal
-# values of different numeric types must hit one entry. Normalized Python scalars keep a huge
-# pivot_legs out of the Numba window arithmetic and out of any unsafe repr in diagnostics.
+# values of different numeric types must hit one entry. Preserve the accepted deviation in the
+# key and metadata; narrow it to float64 only for the formula. A huge pivot_legs stays outside
+# the Numba window arithmetic and any unsafe repr in diagnostics.
 no_cached = True
 
 ATR_LENGTH = 10
@@ -87,7 +88,7 @@ def _check_deviation(deviation):
     if not np.isfinite(value) or value < 0.0:
         raise LTIExceptionBadParameterValue('deviation must be a finite non-negative number')
 
-    return value
+    return deviation
 
 
 def _check_reverse(reverse):
@@ -182,7 +183,7 @@ def _calculate(indicators, symbol, timeframe, out_for_grow, deviation=3.0, pivot
     # stays NaN below them, so short or padded histories answer with NaN rows instead of an
     # error, exactly as ZigZag leaves candidates inside their warmup.
     if k <= (n_bars - 1) // 2:
-        thresholds = _threshold(deviation, high, low, close)
+        thresholds = _threshold(float(deviation), high, low, close)
         confirm_last_two_pivots(high, low, k, thresholds, a_price, b_price)
 
     if reverse:

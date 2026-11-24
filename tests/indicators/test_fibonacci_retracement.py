@@ -998,6 +998,34 @@ def test_result_keeps_the_actual_parameters(params, want):
         assert saved[key] == value and type(saved[key]) is type(value), (key, saved)
 
 
+@pytest.mark.parametrize('kind', ['large-integers', 'subnormal-longdouble'])
+@pytest.mark.parametrize('descending', [False, True], ids=['forward-order', 'reverse-order'])
+def test_distinct_accepted_deviations_keep_exact_values_in_cached_metadata(kind, descending):
+    """Numeric rounding for the formula must not erase the accepted argument or its cache key."""
+    if kind == 'large-integers':
+        pair = (2 ** 53, 2 ** 53 + 1)
+    else:
+        with np.errstate(under='ignore'):
+            pair = (np.longdouble(0), np.nextafter(np.longdouble(0), np.longdouble(1)))
+    assert pair[0] != pair[1]
+    assert float(pair[0]) == float(pair[1]), 'the inputs deliberately share one float64 value'
+    ordered = tuple(reversed(pair)) if descending else pair
+    pool = offline_pool(csv_frame())
+    results = []
+    for value in (*ordered, *ordered):
+        out = pool.FibonacciRetracement(deviation=value)
+        saved = out.data['parameters']['deviation']
+        assert saved == value, (kind, descending, str(value), str(saved))
+        results.append((out, value))
+    keys = [key for key in pool.cache if key[0] == 'FibonacciRetracement']
+    assert len(keys) == 2, 'unequal accepted arguments must have separate cached metadata'
+    for out, value in results:
+        assert out.data['parameters']['deviation'] == value
+        np.testing.assert_array_equal(out.time, csv_frame()['time'].to_numpy('datetime64[ms]'))
+    for name in LEVEL_NAMES:
+        np.testing.assert_array_equal(results[0][0].data[name], results[1][0].data[name])
+
+
 # ================================================================ product: frozen anchor tables
 
 def _fib_manual(high, low, deviation, pivot_legs, reverse):
