@@ -24,6 +24,7 @@ def extra_module(module_name):
 class TimeframeData:
 
     _drawing = UNDECLARED_DRAWING
+    _allow_empty = False
 
     def __init__(self, data_dict):
 
@@ -33,7 +34,7 @@ class TimeframeData:
         assert 'time' in data_dict.keys()
 
         time_len = len(data_dict['time'])
-        if time_len == 0 and not self.is_live:
+        if time_len == 0 and not (self.is_live or self._allow_empty):
             raise LTIExceptionEmptyBarData()
 
         for key, value in data_dict.items():
@@ -166,6 +167,8 @@ class TimeframeData:
     def index_from_time64(self, time):
         assert type(time) == np.datetime64 and time.dtype.name == TIME_TYPE
         if time is None: return None
+        if self._allow_empty and not len(self):
+            return 0
         if self.is_live or self.timeframe.is_calendar:
             return int(np.searchsorted(self.time, self.timeframe.begin_of_tf(time), side='left'))
         return int((time - self.first_bar_time).astype(np.int64) // self.timeframe.value)
@@ -553,15 +556,20 @@ class OHLCV_day(OHLCV_data):
 
 class IndicatorData(TimeframeData):
 
-    def __init__(self, data_dict, *, drawing=None):
+    def __init__(self, data_dict, *, drawing=None, _allow_empty=None):
         if drawing is not None:
             self._drawing = drawing
 
         data_dict_keys = set(data_dict.keys())
         assert not {'timeframe', 'name', 'indicators'} - data_dict_keys
 
-        if not isinstance(data_dict['indicators'], weakref.ReferenceType):
-            indicators = data_dict['indicators']
+        indicators = data_dict['indicators']
+        if _allow_empty is None:
+            owner = indicators() if isinstance(indicators, weakref.ReferenceType) else indicators
+            _allow_empty = getattr(type(owner), '_allow_empty_indicator_data', False)
+        self._allow_empty = _allow_empty
+
+        if not isinstance(indicators, weakref.ReferenceType):
             data_dict['indicators'] = weakref.ref(indicators)
             if 'source' not in data_dict_keys:
                 data_dict['source'] = indicators.datasource_id
@@ -571,6 +579,9 @@ class IndicatorData(TimeframeData):
         super().__init__(data_dict)
 
         self.check_series(self.allowed_nan)
+
+    def _with_data(self, data):
+        return self.__class__(data, drawing=self._drawing, _allow_empty=self._allow_empty)
 
     @staticmethod
     def get_copied_keys():

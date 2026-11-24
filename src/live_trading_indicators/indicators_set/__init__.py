@@ -323,6 +323,19 @@ class Indicators:
 
         return EMPTY if begin > end else UNKNOWN
 
+    def range_bars(self, symbol, range_size, timeframe_low='1m', start=None):
+        """Create a derived Range Bars source over the closed candles of the chosen timeframe.
+
+        range_size is mandatory: a positive finite number in the price units of the
+        instrument. timeframe_low selects the source candles (default '1m'). The
+        construction start is fixed once: the constructor time_begin (live included),
+        the first row of an offline table, or the explicit start in flex mode. The
+        returned series provides the indicator protocol (OHLCV(), SMA(period=20), ...)
+        on the produced rows; see docs/tasks/range-bars.md.
+        """
+        from ..range_bars import RangeBarsSeries
+        return RangeBarsSeries(self, symbol, range_size, timeframe_low, start)
+
     def init_log(self):
         logging.config.dictConfig(get_logging_config(self.config))
 
@@ -587,10 +600,10 @@ class Indicators:
     def get_bar_data_offline(self):
         return self.source_data
 
-    def get_bar_data_online(self, symbol, timeframe, bar_for_grow):
+    def get_bar_data_online(self, symbol, timeframe, bar_for_grow, *, restore_empty_bars=True):
 
         if self.indicators_mode == IndicatorsMode.live:
-            return self.get_bar_data_live(symbol, timeframe, timeframe)
+            return self.get_bar_data_live(symbol, timeframe, timeframe, restore_empty_bars=restore_empty_bars)
 
         time_start_d = np.datetime64(self.time_begin, 'D')
         time_end = timeframe.begin_of_tf(self.time_end)
@@ -618,12 +631,12 @@ class Indicators:
         bar_data.close[bar_data.close == 0] = np.nan  # for old version compatibility
         self.check_bar_data(bar_data)
 
-        if self.config['restore_empty_bars']:
+        if restore_empty_bars and self.config['restore_empty_bars']:
             bar_data.restore_bar_data()
 
         return bar_data
 
-    def get_bar_data_live(self, symbol, source_timeframe, output_timeframe):
+    def get_bar_data_live(self, symbol, source_timeframe, output_timeframe, *, restore_empty_bars=True):
 
         history_start = self.source_data.online_source.history_start
         time_start = max(self.time_begin.astype('datetime64[D]'), history_start)
@@ -650,7 +663,7 @@ class Indicators:
         bar_data = bar_data[int(np.searchsorted(bar_data.time, time_start)):]
         self.check_bar_data(bar_data)
 
-        if source_timeframe == output_timeframe and self.config['restore_empty_bars']:
+        if restore_empty_bars and source_timeframe == output_timeframe and self.config['restore_empty_bars']:
             if bar_data.is_empty():
                 bar_data = bar_data[:0]
             else:

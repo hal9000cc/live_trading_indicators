@@ -423,6 +423,37 @@ first delivery uses the TradingView default levels `0, 0.236, 0.382, 0.5, 0.618,
 out = indicators.FibonacciRetracement('um/btcusdt', '1h', deviation=3.0, pivot_legs=10)
 mid, retr618 = out.level_0_5, out.level_0_618
 ```
+#### Range Bars
+`Indicators.range_bars(symbol, range_size, timeframe_low='1m', start=None)` creates a derived
+source of Range Bars from the closed candles of the selected timeframe (1m by default) and
+provides the usual indicator methods on the produced rows. `range_size` is mandatory: a positive
+finite number in the price units of the instrument (2.5 means a 2.50 USDT bar for BTC/USDT).
+The construction start is fixed once: the constructor `time_begin` (live included), the first row
+of a DataFrame table, or the explicit `start` in flex mode. Requested windows never reinitialize
+the series: closed bars are accumulated from that start and selected by `available_at`.
+```python
+import live_trading_indicators as lti
+
+indicators = lti.Indicators('ccxt.binance', time_begin='2026-11-21')
+series = indicators.range_bars('BTC/USDT', range_size=2.5)
+bars = series.OHLCV()
+sma = series.SMA(period=20)
+```
+Every row carries two aligned `datetime64[ms]` series: `bars.time` is the opening time of the
+source candle where the row started, `bars.available_at` is the moment its OHLCV became known
+(the closing boundary of the source candle that completed the row, or of the last counted closed
+candle for the trailing live row). Several rows may share one moment; their formation order is
+preserved, and datetime slicing of `bars` and of window requests selects rows by `available_at`.
+Indicator windows count rows: `SMA(period=20)` averages 20 consecutive Range Bars, not 20
+minutes. Historical output contains completed rows only. In live mode,
+`with_incomplete_bar=True` appends one current row after the first source candle closes and
+updates it at subsequent source closes. PivotPoints uses the previous regular pivot period
+formed from the source candles and aligns its levels with the Range Bar rows.
+Two indicators need the candles of a lower timeframe and therefore raise
+*LTIExceptionIndicatorNotSupported* (a public *LTIException* subclass) on a Range Bars series,
+before any candle request: `series.VolumeClusters()` with the message
+`VolumeClusters is not supported on Range Bars.` and `series.OHLCVM()` with the message
+`OHLCVM is not supported on Range Bars.`. On regular timeframes both indicators keep working.
 ### Specifying the period
 There are three strategies for specifying a time period:
 #### 1. The time period is specified when creating Indicators (base period)
