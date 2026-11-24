@@ -155,7 +155,7 @@ def test_offline_table_matches_exchange_modes(clock, local_source, pools, offlin
         .range_bars(SYMBOL, range_size=1.0).OHLCV()
     flex_bars = pools().range_bars(SYMBOL, range_size=1.0, start='2022-07-01T09:00:30') \
         .OHLCV(at('09:00'), at('09:30'))
-    offline_bars = offline_pools(exchange_rows[1:]).range_bars(range_size=1.0).OHLCV()
+    offline_bars = offline_pools(exchange_rows[1:]).range_bars(SYMBOL, range_size=1.0).OHLCV()
     expected = oracle_rows(exchange_rows[1:], 1.0)
     assert_series(exchange_bars, expected)
     assert_series(flex_bars, expected)

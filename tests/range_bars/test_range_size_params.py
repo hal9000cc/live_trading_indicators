@@ -33,10 +33,10 @@ def assert_domain_rejection(excinfo):
 
 
 @pytest.mark.parametrize('bad_size', INVALID_SIZES)
-def test_range_size_rejected_offline(offline_pools, bad_size):
-    pool = offline_pools([(np.datetime64(f'{DAY}T09:00', 'ms'), 100.0, 101.0, 99.0, 100.0, 4.0)])
+def test_range_size_rejected_offline(offline_pools, minute_candles, bad_size):
+    pool = offline_pools(minute_candles(f'{DAY}T09:00', [(100.0, 101.0, 99.0, 100.0, 4.0)] * 2))
     with pytest.raises(LTIException) as excinfo:
-        pool.range_bars(range_size=bad_size)
+        pool.range_bars(SYMBOL, range_size=bad_size)
     assert_domain_rejection(excinfo)
 
 
@@ -54,14 +54,14 @@ def test_range_size_rejected_exchange_without_source_access(clock, local_source,
     assert len(source.requests) == before, 'invalid size must not fetch candles'
 
 
-def test_range_size_required(offline_pools, clock, local_source, pools):
-    pool = offline_pools([(np.datetime64(f'{DAY}T09:00', 'ms'), 100.0, 101.0, 99.0, 100.0, 4.0)])
-    with pytest.raises(TypeError):
-        pool.range_bars()
+def test_range_size_required(offline_pools, minute_candles, clock, local_source, pools):
+    pool = offline_pools(minute_candles(f'{DAY}T09:00', [(100.0, 101.0, 99.0, 100.0, 4.0)] * 2))
+    with pytest.raises(TypeError, match='range_size'):
+        pool.range_bars(SYMBOL)
     rows = [(np.datetime64(f'{DAY}T09:00', 'ms'), 100.0, 101.0, 99.0, 100.0, 4.0)]
     local_source([{(SYMBOL, '1m'): rows}])
     exchange = pools('2022-07-01T09:00', '2022-07-01T09:01')
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match='range_size'):
         exchange.range_bars(SYMBOL)
 
 
@@ -69,7 +69,7 @@ def test_range_size_required(offline_pools, clock, local_source, pools):
 def test_valid_positive_finite_sizes_accepted(offline_pools, good_size):
     rows = [(np.datetime64(f'{DAY}T09:0{i}', 'ms'), 100.0, 100.0 + 10 * good_size, 100.0,
              100.0 + 9 * good_size, 4.0) for i in range(5)]
-    bars = offline_pools(rows).range_bars(range_size=good_size).OHLCV()
+    bars = offline_pools(rows).range_bars(SYMBOL, range_size=good_size).OHLCV()
     # Five wide swings: the first candle closes one bar, each later candle
     # closes two (one down-exit on the open, one up-exit inside), so at least
     # nine completed bars of exactly R width must be published.

@@ -54,7 +54,14 @@ def candle_rows():
 
 
 def make_series(pools, local_source):
-    source = local_source([{(SYMBOL, '1m'): candle_rows()}])
+    minutes = candle_rows()
+    daily = []
+    for start in range(0, len(minutes), 110):
+        group = minutes[start:start + 110]
+        daily.append((group[0][0].astype('datetime64[D]').astype('datetime64[ms]'),
+                      group[0][1], max(row[2] for row in group), min(row[3] for row in group),
+                      group[-1][4], sum(row[5] for row in group)))
+    source = local_source([{(SYMBOL, '1m'): minutes, (SYMBOL, '1d'): daily}])
     pool = pools('2022-07-01', '2022-07-05')
     return source, pool.range_bars(SYMBOL, range_size=RANGE_SIZE)
 

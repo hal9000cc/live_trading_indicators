@@ -12,6 +12,7 @@ import _oracle
 from series_helpers import assert_axis, assert_series
 
 DAY = '2022-07-01'
+SYMBOL = 'btcusdt'
 M = np.timedelta64(1, 'm')
 
 
@@ -44,7 +45,7 @@ def two_bars_wide_candle(first='09:55'):
 
 def test_series_types_lengths_and_alignment(offline_pools):
     rows = two_bars_wide_candle()
-    bars = offline_pools(rows).range_bars(range_size=1.0).OHLCV()
+    bars = offline_pools(rows).range_bars(SYMBOL, range_size=1.0).OHLCV()
     assert_axis(bars)
     assert len(bars) == 2
     assert set(bars.data_keys()) >= {'time', 'available_at'}
@@ -57,7 +58,7 @@ def test_series_types_lengths_and_alignment(offline_pools):
 
 def test_completed_pair_invisible_until_source_candle_close(offline_pools):
     rows = two_bars_wide_candle()
-    series = offline_pools(rows).range_bars(range_size=1.0)
+    series = offline_pools(rows).range_bars(SYMBOL, range_size=1.0)
     # At 09:56:59.999 neither bar is available yet.
     assert_series(series.OHLCV(at('09:00'), at('09:56', 59, 999)), [])
     # At 09:57:00 both appear at once, with one stamp and in formation order.
@@ -72,10 +73,10 @@ def test_completed_pair_invisible_until_source_candle_close(offline_pools):
 def test_five_minute_source_boundary(offline_pools):
     # Same shape on a 5m source: the pair is completed by the candle opening
     # 09:55 and closing 10:00; it becomes available exactly at 10:00:00.
-    first = np.datetime64(f'{DAY}T09:55', 'ms')
+    first = np.datetime64(f'{DAY}T09:50', 'ms')
     rows = [(first, 100.2, 100.2, 100.2, 100.2, 0.0),
             (first + np.timedelta64(5, 'm'), 100.2, 102.3, 99.9, 101.0, 0.0)]
-    series = offline_pools(rows).range_bars(range_size=1.0, timeframe_low='5m')
+    series = offline_pools(rows).range_bars(SYMBOL, range_size=1.0, timeframe_low='5m')
     assert_series(series.OHLCV(at('09:00'), at('09:59', 59, 999)), [])
     both = series.OHLCV(at('09:00'), at('10:00'))
     assert len(both) == 2
@@ -97,7 +98,7 @@ def test_bar_started_before_window_is_returned_whole(offline_pools):
               (99.51, 99.51, 99.51, 99.51, 0.0),   # 12:02 closes B upward at 99.5
               (99.51, 99.51, 99.51, 99.51, 0.0)]   # 12:03 current bar
     rows = rows_from(prices, first='11:55')
-    series = offline_pools(rows).range_bars(range_size=0.5)
+    series = offline_pools(rows).range_bars(SYMBOL, range_size=0.5)
 
     bar_b = (at('11:58'), 99.0, 99.5, 99.0, 99.5, 0.0, at('12:03'))
     full = series.OHLCV()
@@ -125,7 +126,7 @@ def series_tuples_last(bars):
 def test_multiple_rows_same_available_at_preserved(offline_pools):
     # Two bars sharing one available_at must survive any slice as two ordered rows.
     rows = two_bars_wide_candle()
-    series = offline_pools(rows).range_bars(range_size=1.0)
+    series = offline_pools(rows).range_bars(SYMBOL, range_size=1.0)
     for window in ((at('09:00'), at('10:00')), (at('09:55'), at('09:57')),
                    (at('09:57'), at('09:57'))):
         bars = series.OHLCV(*window)
@@ -144,7 +145,7 @@ def test_available_at_never_exposes_future(offline_pools):
               (101.6, 101.6, 99.9, 99.9, 4.0),      # 09:01 closes downward at 100.6
               (99.9, 101.0, 99.9, 101.0, 4.0)]      # 09:02
     rows = rows_from(prices, first='09:00')
-    series = offline_pools(rows).range_bars(range_size=1.0)
+    series = offline_pools(rows).range_bars(SYMBOL, range_size=1.0)
     full = series.OHLCV()
     assert len(full) >= 1
     # Cutting the window inside the 09:02 candle hides the bars it would complete.
