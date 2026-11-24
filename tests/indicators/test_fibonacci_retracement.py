@@ -1055,6 +1055,42 @@ def test_equal_deviations_of_different_numeric_types_share_one_cache_entry():
     assert len([key for key in pool.cache if key[0] == 'FibonacciRetracement']) == 1
 
 
+@pytest.mark.parametrize('longdouble_first', [False, True],
+                         ids=['int-first', 'longdouble-first'])
+def test_equal_exact_int_and_longdouble_share_one_cache_entry(longdouble_first):
+    integer = 2 ** 53 + 1
+    extended = np.longdouble('9007199254740993')
+    if np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant:
+        pytest.skip('longdouble needs more precision than float64 for this exact pair')
+    assert extended.as_integer_ratio() == (integer, 1)
+    neighbor = float(2 ** 53)
+    assert neighbor.as_integer_ratio() == (integer - 1, 1)
+
+    pair = (extended, integer) if longdouble_first else (integer, extended)
+    frame = csv_frame()
+    time = frame['time'].to_numpy('datetime64[ms]')
+    expected_rows = oracle_frame_levels(*csv_columns(), deviation=integer)
+    pool = offline_pool(frame)
+    outputs = []
+    counts = []
+    # The nearby float64 has the same rounded value and needs its own entry.
+    for requested in (*pair, *pair, neighbor, neighbor):
+        out = pool.FibonacciRetracement(deviation=requested)
+        counts.append(sum(key[0] == 'FibonacciRetracement' for key in pool.cache))
+        outputs.append((out, requested.as_integer_ratio()))
+        assert out.time.dtype == time.dtype
+        np.testing.assert_array_equal(out.time, time)
+        for name in LEVEL_NAMES:
+            assert out.data[name].dtype == np.dtype('float64'), name
+        assert_levels_equal_rows(expected_rows, len(time), out, where=type(requested).__name__)
+
+    for out, expected in outputs:
+        saved = out.data['parameters']['deviation']
+        exact = (int(saved), 1) if isinstance(saved, (int, np.integer)) else saved.as_integer_ratio()
+        assert exact == expected
+    assert counts == [1, 1, 1, 1, 2, 2]
+
+
 # ================================================================ product: frozen anchor tables
 
 def _fib_manual(high, low, deviation, pivot_legs, reverse):
