@@ -11,6 +11,11 @@ INDICATOR_PARAMS = {
     'MACD': {'period_short': 12, 'period_long': 26, 'period_signal': 9},
     'RSI': {'period': 14}, 'TEMA': {'period': 21}, 'TRIX': {'period': 13},
     'VWMA': {'period': 14},
+    # TASK-052 FibonacciRetracement entry for the shared catalog sweeps: the smallest legal
+    # domain values (deviation 0.0 is an allowed finite nonnegative ATR multiplier;
+    # pivot_legs 2 is the TASK-051 minimum) keep every one of the 11 level rows defined on
+    # this short deterministic frame even when a pool computes on its own trimmed warmup.
+    'FibonacciRetracement': {'deviation': 0.0, 'pivot_legs': 2},
 }
 
 

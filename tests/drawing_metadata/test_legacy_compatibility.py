@@ -26,9 +26,11 @@ BASELINE = json.loads((FIXTURES / "legacy-declarations.json").read_text())
 # name stays required; nothing else may appear. Approved additions: Momentum,
 # Bollinger BandWidth, Standard Deviation, Donchian Channels, Chaikin Money Flow, WMA,
 # Accelerator Oscillator, Percentage Price Oscillator, Choppiness Index, Historical
-# Volatility, BBTrend, Ultimate Oscillator, Stochastic RSI and Pivot Points (Traditional).
+# Volatility, BBTrend, Ultimate Oscillator, Stochastic RSI, Pivot Points (Traditional)
+# and Fibonacci Retracement (TASK-052).
 APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev", "DonchianChannels", "CMF", "WMA", "AC", "PPO",
-                      "CHOP", "HV", "BBTrend", "UO", "StochRSI", "PivotPoints")
+                      "CHOP", "HV", "BBTrend", "UO", "StochRSI", "PivotPoints",
+                      "FibonacciRetracement")
 
 # ----------------------------------------------------------------- TASK-035 approved rename
 #
