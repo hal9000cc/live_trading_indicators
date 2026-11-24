@@ -15,16 +15,24 @@ import numpy as np
 from numba import njit
 
 from .cast_input_params import cast_time
-from .constants import PRICE_TYPE, TIME_TYPE, TIME_TYPE_UNIT, VOLUME_TYPE
+from .constants import TIME_TYPE, TIME_TYPE_UNIT
 from .exceptions import (LTIExceptionBadParameterValue, LTIExceptionBadTimeframeValue,
                          LTIExceptionBadTimeParameter, LTIExceptionIndicatorNotSupported,
                          LTIExceptionTimeBeginLaterTimeEnd)
-from .indicator_data import OHLCV_data
-from .indicators_set import IndicatorsMode, IndicatorProxy, _history_bounds_now
+from .indicator_data import IndicatorData, OHLCV_data
+from .indicators_set import IndicatorsMode, IndicatorProxy, PivotPoints, _history_bounds_now
 from .timeframe import Timeframe
 
 
 RANGE_BARS_UNSUPPORTED = ('VolumeClusters', 'OHLCVM')
+SOURCE_FIELDS = ('open', 'high', 'low', 'close', 'volume', 'time')
+
+
+class _UnrestoredSourceOHLCV:
+    @staticmethod
+    def get_indicator_out(indicators, symbol, timeframe, out_for_grow, *, restore_empty_bars):
+        return indicators.get_bar_data_online(
+            symbol, timeframe, out_for_grow, restore_empty_bars=restore_empty_bars)
 
 
 @njit(cache=True)
@@ -141,6 +149,8 @@ class RangeBarsData(OHLCV_data):
     both ends; duplicated moments stay in the formation order and are never deduplicated.
     """
 
+    _allow_empty = True
+
     def __init__(self, data_dict):
         super().__init__(data_dict)
         assert 'available_at' in data_dict
@@ -205,6 +215,8 @@ class RangeBarsSeries:
     windows never reinitialize the row set: closed rows are always accumulated from that
     start and selected from the complete set by `available_at`.
     """
+
+    _allow_empty_indicator_data = True
 
     def __init__(self, indicators, symbol, range_size, timeframe_low='1m', start=None):
 
@@ -323,7 +335,6 @@ class RangeBarsSeries:
         self._reject_unsupported(indicator_name)
 
         horizon = self._horizon(time_end)
-        rows = self._rows(horizon)
         live = self.indicators_mode == IndicatorsMode.live
         key = (indicator_name,
                symbols.lower() if isinstance(symbols, str) else symbols,
@@ -331,10 +342,16 @@ class RangeBarsSeries:
                tuple(indicator_kwargs.items()),
                horizon)
 
+        is_builtin_pivot = indicator_module is PivotPoints._cached_calculation
         out_full = None if live else self._out_cache.get(key)
+        candles = self._fetch_candles(horizon) if is_builtin_pivot and out_full is None else None
+        rows = self._rows(horizon, candles)
         if out_full is None:
-            out_full = indicator_module.get_indicator_out(self, symbols, timeframe, None,
-                                                          **indicator_kwargs)
+            if is_builtin_pivot:
+                out_full = self._pivot_points(rows, candles, **indicator_kwargs)
+            else:
+                out_full = indicator_module.get_indicator_out(self, symbols, timeframe, None,
+                                                              **indicator_kwargs)
             if not live:
                 self._out_cache[key] = out_full
 
@@ -382,27 +399,22 @@ class RangeBarsSeries:
             return time_end
         return self.indicators.time_end
 
-    def _rows(self, horizon):
+    def _rows(self, horizon, candles=None):
         live = self.indicators_mode == IndicatorsMode.live
         build = None if live else self._build_cache.get(horizon)
         if build is not None:
             return build
 
-        candles = self._fetch_candles(horizon)
+        if candles is None:
+            candles = self._fetch_candles(horizon)
         (out_time, out_available_at, out_open, out_high, out_low, out_close, out_volume,
          n_closed, has_current) = _range_bars_engine(
-            np.ascontiguousarray(candles.open, dtype=np.float64),
-            np.ascontiguousarray(candles.high, dtype=np.float64),
-            np.ascontiguousarray(candles.low, dtype=np.float64),
-            np.ascontiguousarray(candles.close, dtype=np.float64),
-            np.ascontiguousarray(candles.volume, dtype=np.float64),
-            np.ascontiguousarray(candles.time, dtype=np.int64),
+            *(np.ascontiguousarray(candles[field], dtype=np.float64) for field in SOURCE_FIELDS[:-1]),
+            np.ascontiguousarray(candles['time'], dtype=np.int64),
             np.int64(self.timeframe.value),
             np.float64(self.range_size))
 
-        # In live mode the trailing incomplete row follows with_incomplete_bar; in the
-        # historical modes the accumulated last row always belongs to the full series.
-        n_rows = n_closed + (1 if has_current and (not live or self.with_incomplete_bar) else 0)
+        n_rows = n_closed + (has_current if live and self.with_incomplete_bar else 0)
 
         rows = RangeBarsData({
             'symbol': self.symbol,
@@ -429,12 +441,20 @@ class RangeBarsSeries:
     def _fetch_candles(self, horizon):
         pool = self.indicators
 
+        if self.indicators_mode != IndicatorsMode.live and horizon < self._time_begin:
+            return {field: np.empty(0, dtype=TIME_TYPE if field == 'time' else np.float64)
+                    for field in SOURCE_FIELDS}
+
         if self.indicators_mode == IndicatorsMode.offline:
             candles = pool.OHLCV(self._time_begin, horizon)
-        elif self.indicators_mode == IndicatorsMode.live:
-            candles = pool.OHLCV(self.symbol, self.timeframe, self._time_begin, None)
         else:
-            candles = pool.OHLCV(self.symbol, self.timeframe, self._time_begin, horizon)
+            end = None if self.indicators_mode == IndicatorsMode.live else horizon
+            if self.timeframe <= Timeframe.t1d:
+                # Filled gaps are useful on a regular grid but are not closed source candles.
+                candles = pool.get_indicator_out('OHLCV', _UnrestoredSourceOHLCV, self.symbol, self.timeframe,
+                                                 {'restore_empty_bars': False}, self._time_begin, end)
+            else:
+                candles = pool.OHLCV(self.symbol, self.timeframe, self._time_begin, end)
 
         time = candles.time
         valid = (time >= self._time_begin) & np.isfinite(candles.open) & np.isfinite(candles.high) \
@@ -446,7 +466,38 @@ class RangeBarsSeries:
             # timeframe boundary is still forming, whatever with_incomplete_bar reports.
             valid &= time <= horizon - self.timeframe.value
 
-        return _select_rows(candles, valid)
+        selection = slice(None) if valid.all() else valid
+        return {field: candles.data[field][selection] for field in SOURCE_FIELDS}
+
+    def _pivot_points(self, rows, candles, pivot_timeframe):
+        # Form regular pivot periods from the same source quotes as the Range rows.
+        # Pivots use the last close of each period, not a synthetic Range close.
+        time = candles['time']
+        if len(time):
+            starts = PivotPoints._period_starts(pivot_timeframe, time)
+            first = np.r_[0, np.flatnonzero(starts[1:] != starts[:-1]) + 1]
+            last = np.r_[first[1:], len(time)] - 1
+            start = int(time[0] != starts[0])
+            keys = starts[first][start:]
+            high = np.maximum.reduceat(candles['high'], first)[start:]
+            low = np.minimum.reduceat(candles['low'], first)[start:]
+            close = candles['close'][last][start:]
+        else:
+            keys = time
+            high, low, close = (candles[field] for field in ('high', 'low', 'close'))
+
+        levels = PivotPoints._row_levels(rows.time, keys, high, low, close, pivot_timeframe)
+        return IndicatorData({
+            'indicators': self,
+            'parameters': {'pivot_timeframe': pivot_timeframe},
+            'name': 'PivotPoints',
+            'output_series': PivotPoints.OUTPUT_SERIES,
+            'symbol': self.symbol,
+            'timeframe': self.timeframe,
+            'time': rows.time,
+            'allowed_nan': True,
+            **dict(zip(PivotPoints.LEVEL_FIELDS, levels))
+        }, drawing=PivotPoints.DRAWING)
 
     def _delegate_regular_timeframe(self, indicator_module, symbols, timeframe):
         # Auxiliary regular candles (for example PivotPoints pivot periods) are read from the
@@ -465,26 +516,6 @@ class RangeBarsSeries:
 
         return pool.get_indicator_out_raw('OHLCV', indicator_module, symbols, timeframe, {},
                                           delegate_begin, delegate_end)
-
-
-def _select_rows(candles, mask):
-    # TimeframeData slices contiguous ranges only: cut the kept mask into row intervals
-    if mask.all():
-        return candles
-
-    index = np.flatnonzero(mask)
-    if len(index) == 0:
-        return candles[0:0]
-
-    breaks = np.flatnonzero(np.diff(index) != 1)
-    starts = np.hstack((0, breaks + 1))
-    stops = np.hstack((breaks + 1, len(index)))
-
-    result = candles[int(index[starts[0]]): int(index[stops[0] - 1] + 1)]
-    for part in range(1, len(starts)):
-        result = result + candles[int(index[starts[part]]): int(index[stops[part] - 1] + 1)]
-
-    return result
 
 
 def _cast_range_size(range_size):

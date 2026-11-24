@@ -414,9 +414,10 @@ source candle where the row started, `bars.available_at` is the moment its OHLCV
 candle for the trailing live row). Several rows may share one moment; their formation order is
 preserved, and datetime slicing of `bars` and of window requests selects rows by `available_at`.
 Indicator windows count rows: `SMA(period=20)` averages 20 consecutive Range Bars, not 20
-minutes. With `with_incomplete_bar=False` the live output contains completed rows only; with
-`True` one trailing current row (if any price was processed) is appended and updates when a
-source candle closes.
+minutes. Historical output contains completed rows only. In live mode,
+`with_incomplete_bar=True` appends one current row after the first source candle closes and
+updates it at subsequent source closes. PivotPoints uses the previous regular pivot period
+formed from the source candles and aligns its levels with the Range Bar rows.
 Two indicators need the candles of a lower timeframe and therefore raise
 *LTIExceptionIndicatorNotSupported* (a public *LTIException* subclass) on a Range Bars series,
 before any candle request: `series.VolumeClusters()` with the message

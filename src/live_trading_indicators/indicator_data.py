@@ -24,6 +24,7 @@ def extra_module(module_name):
 class TimeframeData:
 
     _drawing = UNDECLARED_DRAWING
+    _allow_empty = False
 
     def __init__(self, data_dict):
 
@@ -33,7 +34,7 @@ class TimeframeData:
         assert 'time' in data_dict.keys()
 
         time_len = len(data_dict['time'])
-        if time_len == 0 and not self.is_live:
+        if time_len == 0 and not (self.is_live or self._allow_empty):
             raise LTIExceptionEmptyBarData()
 
         for key, value in data_dict.items():
@@ -552,6 +553,10 @@ class OHLCV_day(OHLCV_data):
 
 
 class IndicatorData(TimeframeData):
+
+    @property
+    def _allow_empty(self):
+        return getattr(type(self.data['indicators']()), '_allow_empty_indicator_data', False)
 
     def __init__(self, data_dict, *, drawing=None):
         if drawing is not None:
