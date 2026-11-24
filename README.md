@@ -392,6 +392,36 @@ and type -1. `depth` and `end_points` do not take part in this calculation; for 
 out = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, pivot_legs=10)
 highs, lows = out.pivot_highs, out.pivot_lows
 ```
+#### Range Bars
+`Indicators.range_bars(symbol, range_size, timeframe_low='1m', start=None)` creates a derived
+source of Range Bars from the closed candles of the selected timeframe (1m by default) and
+provides the usual indicator methods on the produced rows. `range_size` is mandatory: a positive
+finite number in the price units of the instrument (2.5 means a 2.50 USDT bar for BTC/USDT).
+The construction start is fixed once: the constructor `time_begin` (live included), the first row
+of a DataFrame table, or the explicit `start` in flex mode. Requested windows never reinitialize
+the series: closed bars are accumulated from that start and selected by `available_at`.
+```python
+import live_trading_indicators as lti
+
+indicators = lti.Indicators('ccxt.binance', time_begin='2026-11-21')
+series = indicators.range_bars('BTC/USDT', range_size=2.5)
+bars = series.OHLCV()
+sma = series.SMA(period=20)
+```
+Every row carries two aligned `datetime64[ms]` series: `bars.time` is the opening time of the
+source candle where the row started, `bars.available_at` is the moment its OHLCV became known
+(the closing boundary of the source candle that completed the row, or of the last counted closed
+candle for the trailing live row). Several rows may share one moment; their formation order is
+preserved, and datetime slicing of `bars` and of window requests selects rows by `available_at`.
+Indicator windows count rows: `SMA(period=20)` averages 20 consecutive Range Bars, not 20
+minutes. With `with_incomplete_bar=False` the live output contains completed rows only; with
+`True` one trailing current row (if any price was processed) is appended and updates when a
+source candle closes.
+Two indicators need the candles of a lower timeframe and therefore raise
+*LTIExceptionIndicatorNotSupported* (a public *LTIException* subclass) on a Range Bars series,
+before any candle request: `series.VolumeClusters()` with the message
+`VolumeClusters is not supported on Range Bars.` and `series.OHLCVM()` with the message
+`OHLCVM is not supported on Range Bars.`. On regular timeframes both indicators keep working.
 ### Specifying the period
 There are three strategies for specifying a time period:
 #### 1. The time period is specified when creating Indicators (base period)

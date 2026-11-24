@@ -323,6 +323,19 @@ class Indicators:
 
         return EMPTY if begin > end else UNKNOWN
 
+    def range_bars(self, symbol, range_size, timeframe_low='1m', start=None):
+        """Create a derived Range Bars source over the closed candles of the chosen timeframe.
+
+        range_size is mandatory: a positive finite number in the price units of the
+        instrument. timeframe_low selects the source candles (default '1m'). The
+        construction start is fixed once: the constructor time_begin (live included),
+        the first row of an offline table, or the explicit start in flex mode. The
+        returned series provides the indicator protocol (OHLCV(), SMA(period=20), ...)
+        on the produced rows; see docs/tasks/range-bars.md.
+        """
+        from ..range_bars import RangeBarsSeries
+        return RangeBarsSeries(self, symbol, range_size, timeframe_low, start)
+
     def init_log(self):
         logging.config.dictConfig(get_logging_config(self.config))
 
