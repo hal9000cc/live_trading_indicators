@@ -255,9 +255,13 @@ def manual_frame(highs, lows, start=START, open_fraction=0.25, close_fraction=0.
     })
 
 
+_POOLS: list = []  # keep offline pools alive: IndicatorData holds the pool only by weakref
+
+
 def run_new(frame, size, **params):
     """Public offline call over exactly the first `size` bars (no future bar can leak in)."""
     pool = Indicators(frame.iloc[:size], print_log=False)
+    _POOLS.append(pool)  # out.plot()/source_ohlcv() need a live pool later in the node
     return pool.ZigZag(**params)
 
 
@@ -353,7 +357,8 @@ LEGACY_DEFAULT_METADATA_SERIES = {
 LEGACY_DEFAULT_LAYERS = [{'kind': 'line', 'field': 'pivots', 'connect_gaps': True}]
 BASE_CATALOG = frozenset([
     'AC', 'ADL', 'ADX', 'ATR', 'Aroon', 'Awesome', 'BBTrend', 'BBW', 'BollingerBands', 'CCI',
-    'CHOP', 'CMF', 'Chandelier', 'DonchianChannels', 'EMA', 'HV', 'Ichimoku', 'Keltner', 'MA',
+    'CHOP', 'CMF', 'Chandelier', 'DonchianChannels', 'EMA', 'FibonacciRetracement', 'HV',
+    'Ichimoku', 'Keltner', 'MA',
     'MACD', 'MFI', 'MOM', 'OBV', 'OHLCV', 'OHLCVM', 'PPO', 'ParabolicSAR', 'PivotPoints', 'ROC', 'RSI', 'SMA',
     'StdDev', 'StochRSI', 'Stochastic', 'Supertrend', 'TEMA', 'TRIX', 'UO', 'VWAP', 'VWMA', 'VolumeClusters',
     'VolumeOsc', 'WMA', 'WilliamsR', 'ZigZag',
