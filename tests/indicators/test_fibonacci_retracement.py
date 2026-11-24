@@ -69,6 +69,8 @@ TASK-052 FIX1 (tests-only harness repair, 2026-11-24, candidate 992b8b813d49f659
   On a partial-day grid smaller than the accepted ATR(10) warmup floor (first finite true
   range at grid slot 18, accepted iema floor 18 + 10 = 28 bars) the public answer is
   LTIExceptionTooLittleData — asserted here, not hidden, and not masked by core changes.
+  [FIX2: that assertion of the loader's arithmetic as the product's contract is withdrawn — the
+  canon defines the answer before the second accepted point, see the FIX2 section below.]
 * The ascending-anchor node no longer claims all-NaN rows before bar 30: this file's own
   contract oracle confirms the second pivot 100.0@15 on bar 20 (move (100.0-108.0)/108.0 =
   -7.4074 % against the confirmation-bar threshold 3.0 * ATR10[20] / close[20] = 0.03714),
@@ -81,6 +83,56 @@ TASK-052 FIX1 (tests-only harness repair, 2026-11-24, candidate 992b8b813d49f659
   prove it, and nothing outlives the test.
 * All frozen contract numbers, oracle rules, tolerances, parameters and previously existing
   node IDs are unchanged; only two new control nodes were added (see the FIX1 report).
+
+TASK-052 FIX2 (tests-only regression coverage for the four reproduced public defects,
+2026-11-24, base 80e275fc00a877a2a1a513a33d83e7f325043e9d; expectations derived from the
+approved canon and the reviewer's literal witnesses under
+evidence/TASK-052-fix1-review-20261124/ (REPORT.md, witness.py, literal-witness.json,
+observations.json), never from any implementation):
+
+1. HIGH — history start offset. The same fifteen candles starting at 00:00 and at 17:00 UTC
+   must give identical relative masks and values for all eleven rows, both `reverse` forms.
+   A missing previous close means high−low for the FIRST REAL true range, so the Wilder seed
+   and the recursion count actual observations, not calendar padding slots. Nodes:
+   test_the_same_candles_give_the_same_rows_at_midnight_and_at_1700_utc[...],
+   test_the_atr_recurrence_counts_actual_observations_at_1700_utc[...] (a tape where a
+   padding-shifted ATR changes the accepted pair, i.e. the row VALUES, at bars 12..18 and, for
+   reverse=True, through bar 21),
+   test_offline_warm_tape_at_1700_utc_matches_the_midnight_rows, and the base-GREEN oracle
+   control test_padded_grid_atr_is_distinguishable_from_the_actual_observations.
+2. HIGH — short physically truncated histories. A source that physically holds only the first
+   N candles must answer N timestamps and eleven float64 rows (all NaN while no pair exists),
+   instead of LTIExceptionTooLittleData, which the FIX1 nodes wrongly demanded for N < 8.
+   FIX2 replaces those expectations in test_growing_prefixes_match_the_full_history_rows and
+   adds test_strictly_truncated_prefixes_answer_on_the_available_axis[...] plus
+   test_source_read_errors_reach_the_caller_instead_of_an_all_nan_result. The prefix >= 8
+   causal comparisons against the independent oracle are preserved unchanged.
+3. MEDIUM — the ordinary public offline call. `Indicators(csv_frame()).FibonacciRetracement()`
+   over the accepted 999-row frame that starts at 17:00 must return the full actual axis, all
+   eleven oracle rows and the 83084.39412@36 anchor, and an offline sub-range must use the
+   table's own history before the trim:
+   test_offline_call_on_the_accepted_csv_frame_returns_the_full_axis,
+   test_offline_subrange_uses_the_available_table_history_before_the_trim.
+   The accepted core's offline *one-row* constructor limitation is not exercised here and is
+   not claimed to change; the supported one-row route under test is the public online one.
+4. MEDIUM — parameter validation before the type narrowing. A finite negative value that
+   narrows to -0.0 must still be rejected, and both signs of a Python integer beyond the
+   float range must raise LTIExceptionBadParameterValue naming `deviation` (no unhandled
+   OverflowError, no giant-integer formatting) before any OHLCV read or cache write, on a
+   cold and on a warm pool:
+   test_extended_precision_negative_deviation_is_rejected_before_the_float_narrowing,
+   test_rejected_deviation_never_touches_the_source_or_the_cache[...],
+   test_deviation_rejection_names_the_parameter_and_does_not_format_the_value[...],
+   while test_huge_pivot_legs_beyond_the_float_range_is_still_accepted and
+   test_valid_deviation_values_still_compute_after_the_sign_check forbid over-narrowing.
+
+On this unchanged production HEAD the new product nodes are the honest RED baseline for the
+four defects (own evidence run TASK-052-fix2-independent-tests-20261124); the oracle,
+mutation, fixture and offset-invariance *control* nodes are GREEN, and every previously
+passing node in this file keeps its ID and its expectation unless the canon shows that
+expectation to be wrong — which is the case only for the prefix N < 8 exception demands that
+node 2 above replaces. A standalone online day-floor pool is the history the adapter of that
+pool actually serves; it is not the full source archive, and no node here assumes otherwise.
 """
 import csv
 import functools
@@ -102,7 +154,7 @@ import pytest
 
 import live_trading_indicators as lti
 from live_trading_indicators.exceptions import (LTIExceptionBadParameterValue,
-                                                LTIExceptionTooLittleData)
+                                                LTIExceptionQuotationDataNotFound)
 from live_trading_indicators.indicators_set import Indicators
 from support.source import LocalSource
 
@@ -153,15 +205,42 @@ def csv_frame():
 
 # ------------------------------------------------------- independent scalar state-machine oracle
 
-def true_range(high, low, close):
-    """Pine ta.tr: first bar high-low, then max(h-l, |h-prev_close|, |l-prev_close|)."""
+def true_range(high, low, close, missing_first_predecessor=False):
+    """Pine ta.tr: first bar high-low, then max(h-l, |h-prev_close|, |l-prev_close|).
+
+    missing_first_predecessor=True is a NAMED MUTATION used only by the controls below: it
+    models what a NaN-padded calendar grid does to the first real candle — that candle's
+    predecessor slot is padding, so its true range becomes NaN instead of the contract's
+    high-low. The contract rule (the default) has no such option.
+    """
     out = []
     for i in range(len(high)):
         if i == 0:
-            out.append(high[i] - low[i])
+            out.append(NAN if missing_first_predecessor else high[i] - low[i])
         else:
             pc = close[i - 1]
             out.append(max(high[i] - low[i], abs(high[i] - pc), abs(low[i] - pc)))
+    return out
+
+
+def atr_wilder_skipping_missing(tr, length=ATR_LENGTH):
+    """Wilder smoothing over the AVAILABLE ranges only (a NaN-padded grid's own view).
+
+    The seed is the mean of the first `length` non-NaN ranges and the recursion continues over
+    the non-NaN observations, so one undefined leading range shifts the whole warmup by one
+    observation. Like `true_range(missing_first_predecessor=True)` this exists only as a named
+    mutation control: the contract warms up on the actual observations.
+    """
+    out = [NAN] * len(tr)
+    available = [i for i, value in enumerate(tr) if not math.isnan(value)]
+    if len(available) < length:
+        return out
+    seed_at = available[length - 1]
+    out[seed_at] = sum(tr[i] for i in available[:length]) / length
+    for i in range(seed_at + 1, len(tr)):
+        if math.isnan(tr[i]):
+            continue
+        out[i] = out[i - 1] + (tr[i] - out[i - 1]) / length
     return out
 
 
@@ -251,12 +330,21 @@ def accept_point(pivots, point, thr, relocate=True):
 
 def confirm_states(high, low, close, deviation=3.0, pivot_legs=10, *,
                    threshold='confirm', relocate=True, allow_double=True,
-                   atr_seed='mean', atr_warmup=0):
-    """Accepted-point list after every closed bar; per-prefix states, lookahead impossible."""
+                   atr_seed='mean', atr_warmup=0, atr_padded_grid=False):
+    """Accepted-point list after every closed bar; per-prefix states, lookahead impossible.
+
+    atr_padded_grid=True is the FIX2 named mutation described on `true_range` and
+    `atr_wilder_skipping_missing`; the contract path (the default) warms up on the actual
+    observations of the tape it is given, wherever that tape starts.
+    """
     high = [float(v) for v in high]
     low = [float(v) for v in low]
     close = [float(v) for v in close]
-    atr = atr_wilder(true_range(high, low, close), seed=atr_seed, warmup_start=atr_warmup)
+    if atr_padded_grid:
+        atr = atr_wilder_skipping_missing(true_range(high, low, close,
+                                                     missing_first_predecessor=True))
+    else:
+        atr = atr_wilder(true_range(high, low, close), seed=atr_seed, warmup_start=atr_warmup)
     k = pivot_legs_window(pivot_legs)
     pivots = []
     per_bar = []
@@ -358,6 +446,18 @@ def run_fib(frame, size=None, **params):
     return pool.FibonacciRetracement(**params)
 
 
+def offline_pool(frame):
+    """A public OFFLINE pool kept by the fixture-owned owner while the node reads its results.
+
+    `run_fib` hides the pool, but the FIX2 offline nodes must issue several calls (full axis,
+    `reverse`, an explicit sub-range) against one and the same pool, because the requirement
+    under test is that the sub-range uses the history this pool's table already holds.
+    """
+    pool = Indicators(frame, print_log=False)
+    _HELPER_POOLS.append(pool)
+    return pool
+
+
 class TapeSource(LocalSource):
     """A LocalSource over one exact tape with its own module slot, so two different tapes can
     be installed inside one node (the base LocalSource always installs under one shared id)."""
@@ -442,6 +542,30 @@ def csv_tape_times():
     return np.array([int(r['time_ms']) for r in reference_rows()], dtype='datetime64[ms]')
 
 
+def columns_of_bars(bars):
+    """High / low / close lists of raw LocalSource tape tuples, in tape order, untransformed."""
+    return ([float(b[2]) for b in bars], [float(b[3]) for b in bars], [float(b[4]) for b in bars])
+
+
+def tape_times(bars):
+    return np.array([b[0] for b in bars], dtype='datetime64[ms]')
+
+
+def offset_tape_bars(highs, lows, offset_hour, close_ratio=0.75):
+    """The literal candles of `manual_frame` as raw LocalSource tuples, shifted by `offset_hour`.
+
+    Offset 0 puts the first candle at midnight, offset 17 at 17:00 UTC of the same day: the
+    same real candles, only a different position inside the loader's day grid.
+    """
+    low = np.asarray(lows, dtype=np.float64)
+    high = np.asarray(highs, dtype=np.float64)
+    span = high - low
+    times = START + HOUR * np.arange(offset_hour, offset_hour + len(low))
+    return [(times[i], float(low[i] + (1.0 - close_ratio) * span[i]), float(high[i]),
+             float(low[i]), float(low[i] + close_ratio * span[i]), 7.0)
+            for i in range(len(low))]
+
+
 CSV_HISTORY_START = '2026-10-11'   # the day of the tape's first bar (17:00 UTC)
 
 
@@ -455,11 +579,13 @@ def day_end(time):
     return day_floor(time) + np.timedelta64(1, 'D') - np.timedelta64(1, 'ms')
 
 
-# The CSV's first bar sits at 17:00, so pools ending inside the first day load only the
-# 24-slot day-1 grid; the accepted warmup floor of that grid is 18 + 10 = 28 bars (first
-# finite true range is slot 18, the accepted iema floor is first-index + period), so the
-# public answer below 8 bars is LTIExceptionTooLittleData and every size >= 8 computes.
-PREFIX_COMPUTES_FROM = 8
+# The CSV's first bar sits at 17:00, so pools ending inside the first day load the 24-slot
+# day-1 grid: 17 calendar slots in front of the first real candle. Those slots are what a
+# warmup must look through, not extra observations — FIX2 removed this file's old
+# PREFIX_COMPUTES_FROM = 8 constant, which encoded the loader's arithmetic (a smoothing floor of
+# 18 + 10 grid positions) as if it were the contract's minimum history. The contract minimum is
+# whatever the served candles provide: below the second accepted point the answer is the actual
+# axis with eleven undefined rows (see test_strictly_truncated_prefixes_answer_on_the_..._axis).
 
 
 def product_levels(out):
@@ -531,6 +657,28 @@ WARM_LOW = [10.2, 10.1, 10.0, 10.05, 10.1, 10.15, 10.2, 10.25, 10.22, 10.19, 10.
 WARM_HIGH = [v + 0.1 for v in WARM_LOW]
 WARM_DEV = 2.0
 WARM_FIRST = 9
+# its accepted pair: low 10.0 at bar 2 (confirmed on 4) and high 10.35 at bar 7 (confirmed on 9)
+WARM_SUPPORT_LOW = (2, 10.0)
+WARM_SUPPORT_HIGH = (7, 10.35)
+# the reviewer's literal witnesses for the first defined row, one per orientation (4 decimals)
+WARM_LEVEL_0_618 = {False: 10.1337, True: 10.2163}
+
+# offset tape O (FIX2 defect 1, the VALUES of the rows): 26 candles whose accepted pair at
+# bars 12..21 depends on the ATR VALUE, so an ATR warmed on one observation too few relocates
+# B from the low 99.0@8 to the high 103.65@10 and changes all eleven rows at bars 12..18, while
+# the first defined row (bar 10) stays the same. Both numbers below come from this file's own
+# oracle, never from the product (test_padded_grid_atr_is_distinguishable... pins them).
+PAD_HIGH = [104.0, 105.5, 105.65, 107.15, 108.0, 105.5, 103.0, 102.5, 102.0, 102.5, 103.65,
+            101.5, 100.65, 100.15, 99.65, 100.5, 102.0, 98.15, 99.65, 101.5, 105.0, 101.5,
+            101.65, 104.5, 103.65, 106.5]
+PAD_LOW = [101.0, 104.5, 105.35, 106.85, 105.0, 104.5, 102.0, 99.5, 99.0, 99.5, 103.35, 100.5,
+           100.35, 99.85, 99.35, 99.5, 99.0, 97.85, 99.35, 100.5, 102.0, 100.5, 101.35, 103.5,
+           103.35, 103.5]
+PAD_DEV = 2.0
+PAD_LEGS = 2
+PAD_FIRST = 10                        # first defined row of the contract rows
+PAD_DISCRIMINATING = (12, 18)         # all eleven rows disagree with the padded mutation here
+PAD_LEVEL_0 = {False: (99.0, 103.65), True: (108.0, 99.0)}   # (contract, padded-grid mutation)
 
 # wrong-seed tape: bar 0 has a huge true range whose close sits near the later levels, so
 # mean-seed (contract) and first-seed (mutant) ATR differ strongly from the seed bar on;
@@ -702,6 +850,7 @@ MUTANT_DATASETS = {
     'skipped double event': dict(allow_double=False),
     'wrong ATR seed': dict(atr_seed='first'),
     'wrong ATR warmup index': dict(atr_warmup=1),
+    'padded calendar grid ATR': dict(atr_padded_grid=True),
 }
 
 
@@ -724,7 +873,7 @@ def _mutant_diverges(dataset, kwargs, params=(3.0, 10)):
 
 
 MUTANT_PROFILE_FOR_DATASET = {'csv': (3.0, 10), 'vol': (3.0, 10), 'double': (2.0, 2),
-                              'warm': (2.0, 2), 'seed': (2.0, 2)}
+                              'warm': (2.0, 2), 'seed': (2.0, 2), 'pad26': (2.0, 2)}
 
 
 @pytest.mark.parametrize('mutant', sorted(MUTANT_DATASETS),
@@ -736,7 +885,8 @@ def test_each_named_mutation_fails_to_reproduce_the_contract(mutant):
                 'vol': lists_of(manual_frame(VOL_HIGH, VOL_LOW)),
                 'double': lists_of(manual_frame(DOUBLE_HIGH, DOUBLE_LOW)),
                 'warm': lists_of(manual_frame(WARM_HIGH, WARM_LOW)),
-                'seed': lists_of(seed_frame())}
+                'seed': lists_of(seed_frame()),
+                'pad26': lists_of(manual_frame(PAD_HIGH, PAD_LOW))}
     if not any(_mutant_diverges(datasets[name], kwargs, MUTANT_PROFILE_FOR_DATASET[name])
                for name in datasets):
         pytest.fail(f'{mutant}: the mutation never changes any level row, the controls '
@@ -997,6 +1147,179 @@ def test_all_eleven_rows_match_the_independent_oracle_on_the_reference_csv(onlin
                              where='reference csv')
 
 
+# ======================================= product: the same candles at any start of history
+# FIX2 defect 1 (HIGH). The contract fixes the ATR warmup on the ACTUAL observations of the
+# history that is served: a missing previous close means high−low for the FIRST REAL true
+# range, so the Wilder seed lands on the tenth real candle and the recursion runs from there.
+# The accepted loader may prepend calendar slots in front of the first candle of the day it
+# floors a request to (the accepted CSV tape starts at 17:00 for exactly that reason), and a
+# calendar slot is not an observation: feeding padding into the warmup moves the seed, delays
+# every confirmation and, on tape O below, relocates the accepted pair itself. Reproduced by
+# the reviewer with 15 candles at 00:00 and at 17:00 UTC — see
+# evidence/TASK-052-fix1-review-20261124/{witness.py,literal-witness.json}.
+
+
+def test_padded_grid_atr_is_distinguishable_from_the_actual_observations():
+    """Base-GREEN control for the three nodes below: the named 'padded calendar grid ATR'
+    mutation must be distinguishable from the contract on both offset tapes and in both
+    orientations, otherwise those nodes could pass while the defect stays in place.
+
+    Tape W (15 candles) separates on the MASK: the contract confirms the pair on the ATR seed
+    bar 9, the mutation first defines a row on bar 14 and leaves rows 9..13 undefined — the
+    shape the reviewer observed on the product. Tape O (26 candles) separates on the VALUES:
+    both warmups define their first row on bar 10, but from bar 12 the mutation has relocated
+    the pair, so all eleven rows disagree through bar 18. Every number here is this file's own
+    oracle arithmetic; the product is not read.
+    """
+    tapes = {'warm': (lists_of(manual_frame(WARM_HIGH, WARM_LOW)),
+                      (WARM_DEV, 2), WARM_FIRST),
+             'pad26': (lists_of(manual_frame(PAD_HIGH, PAD_LOW)),
+                       (PAD_DEV, PAD_LEGS), PAD_FIRST)}
+    for tape_name, (data, (deviation, legs), first) in tapes.items():
+        for reverse in (False, True):
+            params = dict(deviation=deviation, pivot_legs=legs, reverse=reverse)
+            contract = oracle_frame_levels(*data, **params)
+            padded = oracle_frame_levels(*data, atr_padded_grid=True, **params)
+            first_contract = next((i for i, v in enumerate(contract['level_0'])
+                                   if not math.isnan(v)), None)
+            first_padded = next((i for i, v in enumerate(padded['level_0'])
+                                 if not math.isnan(v)), None)
+            assert first_contract == first, (tape_name, reverse, first_contract)
+            if tape_name == 'warm':
+                assert first_padded == first + 5, (reverse, first_padded)
+                assert all(math.isnan(padded[name][bar]) for name in LEVEL_NAMES
+                           for bar in range(first, first + 5)), reverse
+                assert all(not math.isnan(contract[name][bar]) for name in LEVEL_NAMES
+                           for bar in range(first, len(WARM_LOW))), reverse
+            else:
+                assert first_padded == first, (reverse, first_padded)
+                contract_level_0, padded_level_0 = PAD_LEVEL_0[reverse]
+                begin, end = PAD_DISCRIMINATING
+                for bar in range(begin, end + 1):
+                    assert all(not math.isclose(padded[name][bar], contract[name][bar],
+                                                rel_tol=1e-12) for name in LEVEL_NAMES), bar
+                    assert contract['level_0'][bar] == contract_level_0, (reverse, bar)
+                    assert padded['level_0'][bar] == padded_level_0, (reverse, bar)
+
+
+@pytest.mark.parametrize('reverse', [pytest.param(False, id='forward'),
+                                     pytest.param(True, id='reverse')])
+def test_the_same_candles_give_the_same_rows_at_midnight_and_at_1700_utc(reverse, online_tapes):
+    """Eleven rows, masks and values, on one shared RELATIVE axis for both start offsets.
+
+    Both pools are served by their own real adapter over exactly the same 15 candles with a
+    real SQLite database, so the 17:00 pool is loaded from the midnight day floor (17 calendar
+    slots in front of the first candle) while the midnight pool has none. The contract answers
+    on the actual candles in both cases: rows 0..8 undefined, the pair (low 10.0@2 confirmed on
+    4, high 10.35@7 confirmed on 9) from bar 9 to the end, and the reviewer's literal witnesses
+    10.1337 forward / 10.2163 reverse for level_0_618 on bar 9.
+    """
+    data = lists_of(manual_frame(WARM_HIGH, WARM_LOW))
+    oracle = oracle_frame_levels(*data, deviation=WARM_DEV, pivot_legs=2, reverse=reverse)
+    got = {}
+    for offset in (0, 17):
+        bars = offset_tape_bars(WARM_HIGH, WARM_LOW, offset)
+        times = tape_times(bars)
+        tape = online_tapes(f'warmoff{offset}', bars, '2024-01-01')
+        out = tape.fib(times[0], times[-1], f'warmoff{offset}', deviation=WARM_DEV, pivot_legs=2,
+                       reverse=reverse)
+        np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'), times)
+        request = tape.source.requests[0]
+        assert request.start == day_floor(times[0]) and request.end == day_end(times[-1])
+        assert request.response_rows == len(WARM_LOW), 'only these candles exist for the adapter'
+        assert_levels_equal_rows(oracle, len(WARM_LOW), out,
+                                 where=f'warm tape served at {offset}:00 UTC')
+        got[offset] = product_levels(out)
+    for name in LEVEL_NAMES:
+        midnight, shifted = got[0][name], got[17][name]
+        assert np.array_equal(np.isnan(midnight), np.isnan(shifted)), (name, 'mask differs')
+        np.testing.assert_allclose(midnight, shifted, rtol=1e-12, atol=0.0, equal_nan=True,
+                                   err_msg=f'{name} differs between 00:00 and 17:00 UTC')
+    table = hand_table(WARM_SUPPORT_LOW[1], WARM_SUPPORT_HIGH[1], reverse)
+    witness = WARM_LEVEL_0_618[reverse]
+    for offset in (0, 17):
+        for name in LEVEL_NAMES:
+            values = [float(v) for v in got[offset][name]]
+            assert all(math.isnan(v) for v in values[:WARM_FIRST]), (offset, name, values[:9])
+            held = values[WARM_FIRST:]
+            assert held and not any(math.isnan(v) for v in held), (offset, name, held[:3])
+            assert all(v == held[0] for v in held), (offset, name, held)
+            assert abs(held[0] - table[name]) <= 1e-9, (offset, name, held[0], table[name])
+        assert abs(got[offset]['level_0_618'][WARM_FIRST] - witness) <= 1e-9, (
+            offset, got[offset]['level_0_618'][WARM_FIRST], witness)
+
+
+@pytest.mark.parametrize('reverse', [pytest.param(False, id='forward'),
+                                     pytest.param(True, id='reverse')])
+def test_the_atr_recurrence_counts_actual_observations_at_1700_utc(reverse, online_tapes):
+    """The Wilder recursion must consume the actual candles, not the grid slots in front.
+
+    Tape O is built so the two warmups disagree on the accepted pair, i.e. on the row VALUES:
+    the contract keeps (A = high 108.0@4, B = low 99.0@8) through bars 12..18, while an ATR
+    seeded one observation late accepts the high 103.65@10 as the new B there. Both pools answer
+    on the same 26 candles, the first defined row is bar 10 for both offsets, and the padded
+    mutation is additionally rejected row by row at the discriminating bars.
+    """
+    data = lists_of(manual_frame(PAD_HIGH, PAD_LOW))
+    oracle = oracle_frame_levels(*data, deviation=PAD_DEV, pivot_legs=PAD_LEGS, reverse=reverse)
+    got = {}
+    for offset in (0, 17):
+        bars = offset_tape_bars(PAD_HIGH, PAD_LOW, offset)
+        times = tape_times(bars)
+        tape = online_tapes(f'padoff{offset}', bars, '2024-01-01')
+        out = tape.fib(times[0], times[-1], f'padoff{offset}', deviation=PAD_DEV,
+                       pivot_legs=PAD_LEGS, reverse=reverse)
+        assert len(out) == len(PAD_HIGH)
+        np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'), times)
+        assert tape.source.requests[0].response_rows == len(PAD_HIGH)
+        assert_levels_equal_rows(oracle, len(PAD_HIGH), out,
+                                 where=f'tape O served at {offset}:00 UTC')
+        got[offset] = product_levels(out)
+    for name in LEVEL_NAMES:
+        assert np.array_equal(np.isnan(got[0][name]), np.isnan(got[17][name])), name
+        np.testing.assert_allclose(got[0][name], got[17][name], rtol=1e-12, atol=0.0,
+                                   equal_nan=True, err_msg=name)
+    contract_level_0, padded_level_0 = PAD_LEVEL_0[reverse]
+    begin, end = PAD_DISCRIMINATING
+    for offset in (0, 17):
+        values = [float(v) for v in got[offset]['level_0']]
+        first = next((i for i, v in enumerate(values) if not math.isnan(v)), None)
+        assert first == PAD_FIRST, (offset, first)
+        for bar in range(begin, end + 1):
+            assert abs(values[bar] - contract_level_0) <= 1e-9, (offset, bar, values[bar])
+            assert abs(values[bar] - padded_level_0) > 1e-6, (offset, bar, values[bar])
+            for name in LEVEL_NAMES:
+                assert abs(float(got[offset][name][bar]) - float(oracle[name][bar])) <= 1e-9, (
+                    offset, bar, name)
+
+
+def test_offline_warm_tape_at_1700_utc_matches_the_midnight_rows():
+    """The same requirement on the ordinary public OFFLINE call over one DataFrame.
+
+    `Indicators(frame).FibonacciRetracement()` is the usage README documents, and the accepted
+    CSV tape itself starts at 17:00, so a frame whose first candle is not at midnight is the
+    normal case, not an exotic one. Rows, masks and the axis must not depend on the offset; on
+    this HEAD the 17:00 frame never reaches the calculation at all (the accepted core day-floor
+    slice raises a bare ValueError), which is the same public defect family as node 3 below.
+    """
+    data = lists_of(manual_frame(WARM_HIGH, WARM_LOW))
+    for reverse in (False, True):
+        oracle = oracle_frame_levels(*data, deviation=WARM_DEV, pivot_legs=2, reverse=reverse)
+        rows = {}
+        for offset in (0, 17):
+            frame = manual_frame(WARM_HIGH, WARM_LOW, start=START + HOUR * offset)
+            out = run_fib(frame, deviation=WARM_DEV, pivot_legs=2, reverse=reverse)
+            np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'),
+                                          frame['time'].to_numpy('datetime64[ms]'))
+            assert_levels_equal_rows(oracle, len(WARM_LOW), out,
+                                     where=f'offline warm tape at {offset}:00 UTC')
+            rows[offset] = product_levels(out)
+        for name in LEVEL_NAMES:
+            assert np.array_equal(np.isnan(rows[0][name]), np.isnan(rows[17][name])), name
+            np.testing.assert_allclose(rows[0][name], rows[17][name], rtol=1e-12, atol=0.0,
+                                       equal_nan=True, err_msg=name)
+
+
 # =================================================================== product: prefix causality
 
 @pytest.fixture
@@ -1026,20 +1349,33 @@ def test_growing_prefixes_match_the_full_history_rows(profile, single_bar_online
     """Every closed row of every prefix equals the full-history row (causal, stable), served
     through the accepted public online path over the exact tape with explicit bounds and real
     SQLite under lti_environment. A pool is bounded to the prefix's last bar, while the
-    accepted day-grid loader may serve later bars of that same day. Strictly truncated
-    sources are therefore needed separately to prove absence of future-data access."""
+    accepted day-grid loader may serve later bars of that same day; causality makes that
+    harmless, and the strictly truncated nodes below prove no future bar is ever needed.
+
+    FIX2 replaces this node's expectation for the shortest prefixes. The contract states the
+    answer before the second accepted point — the actual axis with eleven undefined rows — so a
+    pool that cannot complete the ATR warmup must return it instead of raising
+    LTIExceptionTooLittleData; the FIX1 node demanded that exception below 8 candles, which is
+    the wrong answer (own probe and evidence/TASK-052-fix1-review-20261124/observations.json
+    show the request being refused inside `iema_calculate` after the OHLCV was already served).
+    """
     deviation, pivot_legs, reverse = profile
     bars = csv_tape_bars()
     times = csv_tape_times()
-    # the accepted online pattern for the first prefix (single_bar_online): a real LocalSource
-    # over explicit bounds + real SQLite under lti_environment. The pool bounds carry exactly
-    # one bar, and the adapter served exactly one bar — no future data exists for this prefix.
-    # The accepted public answer below the day-grid warmup floor is LTIExceptionTooLittleData
-    # (own diag/probeH), asserted here rather than masked.
+    # the accepted online pattern for the one-bar history (single_bar_online): a real
+    # LocalSource, explicit pool bounds and a real SQLite file. The adapter holds and served
+    # exactly one bar, so this is the supported public one-row route: one timestamp plus eleven
+    # float64 rows that are NaN.
     pool, bar, first_source = single_bar_online
-    with pytest.raises(LTIExceptionTooLittleData):
-        pool.FibonacciRetracement(SYMBOL, '1h', bar[0], bar[0], deviation=deviation,
-                                  pivot_legs=pivot_legs, reverse=reverse)
+    only = pool.FibonacciRetracement(SYMBOL, '1h', bar[0], bar[0], deviation=deviation,
+                                     pivot_legs=pivot_legs, reverse=reverse)
+    assert len(only) == 1
+    np.testing.assert_array_equal(np.asarray(only.time, dtype='datetime64[ms]'),
+                                  np.array([bar[0]], dtype='datetime64[ms]'))
+    for name in LEVEL_NAMES:
+        values = np.asarray(only.data[name])
+        assert values.dtype == np.dtype('float64') and len(values) == 1, name
+        assert math.isnan(float(values[0])), name
     request = first_source.requests[0]
     assert request.start == day_floor(times[0]) and request.end == day_end(times[0])
     assert request.response_rows == 1
@@ -1048,19 +1384,14 @@ def test_growing_prefixes_match_the_full_history_rows(profile, single_bar_online
                         CSV_HISTORY_START)
     full = product_levels(tape.fib(bars[0][0], bars[-1][0], 'full', deviation=deviation,
                                    pivot_legs=pivot_legs, reverse=reverse))
-    for size in range(2, BARS + 1):
+    for size in range(1, BARS + 1):
         prefix = tape.open_pool(bars[0][0], bars[size - 1][0], f'p{size}', register=False)
         try:
-            if size < PREFIX_COMPUTES_FROM:
-                # below the accepted first-day grid warmup floor the public answer is the
-                # documented LTIExceptionTooLittleData, not a silent all-NaN mask.
-                with pytest.raises(LTIExceptionTooLittleData):
-                    prefix.FibonacciRetracement(SYMBOL, '1h', deviation=deviation,
-                                                pivot_legs=pivot_legs, reverse=reverse)
-                continue
             out = prefix.FibonacciRetracement(SYMBOL, '1h', deviation=deviation,
                                               pivot_legs=pivot_legs, reverse=reverse)
             assert len(out) == size
+            np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'),
+                                          times[:size])
             for name in LEVEL_NAMES:
                 values = np.asarray(out.data[name], dtype=np.float64)
                 want = full[name][:size]
@@ -1071,6 +1402,66 @@ def test_growing_prefixes_match_the_full_history_rows(profile, single_bar_online
                                                atol=0.0, err_msg=f'{name} at prefix {size}')
         finally:
             tape.close_pool(prefix)
+
+
+STRICT_PREFIX_SIZES = [pytest.param(size, id=f'physically-{size}-bars') for size in
+                       (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 37, 38, 100, 501)]
+
+
+@pytest.mark.parametrize('size', STRICT_PREFIX_SIZES)
+def test_strictly_truncated_prefixes_answer_on_the_available_axis(size, online_tapes):
+    """A source that physically holds only the first N candles must answer N timestamps.
+
+    Each node installs its own real adapter loaded with exactly the prefix (so no later bar of
+    the same day exists to borrow) and its own SQLite file, then compares both public profiles —
+    defaults and deviation=0 / pivot_legs=2 / reverse=True — against this file's oracle over
+    exactly those candles. For N <= 9 no accepted pair can exist yet, so the required answer is
+    the whole axis with eleven float64 rows that are entirely NaN. The same pools keep serving
+    the public OHLCV over N rows, which is the axis those rows sit on.
+    """
+    bars = csv_tape_bars()[:size]
+    times = tape_times(bars)
+    tape = online_tapes(f'trunc{size}', bars, CSV_HISTORY_START)
+    # the adapter really holds nothing but the prefix: every column has exactly `size` values
+    assert all(len(column) == size for column in tape.source.states[0][(SYMBOL, '1h')])
+    pool = tape.open_pool(times[0], times[-1], f'phys{size}')
+    assert len(pool.OHLCV(SYMBOL, '1h')) == size
+    for params in (dict(), dict(deviation=0.0, pivot_legs=2, reverse=True)):
+        out = pool.FibonacciRetracement(SYMBOL, '1h', **params)
+        assert len(out) == size, (params, len(out))
+        np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'), times)
+        assert sorted(out.data_keys()) == sorted(['time', *LEVEL_NAMES])
+        rows = product_levels(out)
+        for name in LEVEL_NAMES:
+            assert rows[name].dtype == np.dtype('float64') and len(rows[name]) == size, name
+        assert_levels_equal_rows(oracle_frame_levels(*columns_of_bars(bars), **params), size,
+                                 out, where=f'physically truncated prefix {size} {params}')
+        if size <= ATR_LENGTH - 1:
+            for name in LEVEL_NAMES:
+                assert np.isnan(rows[name]).all(), (size, name)
+    for request in tape.source.requests:
+        inside = int(np.count_nonzero((times >= request.start) & (times <= request.end)))
+        assert request.response_rows == inside <= size
+
+
+def test_source_read_errors_reach_the_caller_instead_of_an_all_nan_result(online_tapes):
+    """An undefined warmup is not an excuse to swallow a read failure.
+
+    For a window with no bars at all, `FibonacciRetracement` must surface exactly what the
+    public `OHLCV` raises for the same read (the reviewer's closure requires every source error
+    to reach the calling side), instead of turning it into an all-NaN result on an empty axis.
+    """
+    first = csv_tape_bars()[0]
+    tape = online_tapes('noreadyet', [first], '2020-01-01')   # history far before the tape
+    times = tape_times([first])
+    pool = tape.open_pool(times[0] - 48 * HOUR, times[0] - 47 * HOUR, 'emptywindow')
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as ohlcv_error:
+        pool.OHLCV(SYMBOL, '1h')
+    with pytest.raises(LTIExceptionQuotationDataNotFound) as fib_error:
+        pool.FibonacciRetracement(SYMBOL, '1h')
+    assert str(fib_error.value) == str(ohlcv_error.value)
+    assert tape.source.requests and all(request.response_rows == 0
+                                        for request in tape.source.requests)
 
 
 # ================================================================== product: event-shape controls
@@ -1207,6 +1598,91 @@ def test_slice_uses_the_history_before_trim_and_subrange_refetches_on_its_own_ax
     assert not same(got, rows_from(0)), 'not a slice of the whole-tape computation'
 
 
+# ================================================ product: the ordinary public offline call
+# FIX2 defect 3 (MEDIUM). README documents `Indicators(frame).<Indicator>(...)`, with an optional
+# sub-range over exactly the bars of that frame, and no "the first candle must sit at midnight"
+# condition. The accepted CSV frame's first candle is at 17:00, so the ordinary offline call on
+# the very data the contract names is the normal case here. On this HEAD OHLCV and ZigZag answer
+# all 999 rows of that frame while FibonacciRetracement dies inside the shared day-floor slice
+# with a bare ValueError (evidence/TASK-052-fix1-review-20261124/observations.json, key
+# 'offline'). FIX1 routed its own nodes to the online path and left this public route uncovered,
+# so an online workaround alone does not close the defect. The accepted core's offline *one-row*
+# constructor limitation is deliberately not exercised here and is not claimed to change.
+
+
+def test_offline_call_on_the_accepted_csv_frame_returns_the_full_axis():
+    """`Indicators(csv_frame()).FibonacciRetracement()` over all 999 accepted candles.
+
+    The axis is exactly the frame's own timestamps, every one of the eleven rows equals this
+    file's independent oracle (masks included) in both orientations, and the frozen contract
+    control still holds: the first defined level_0_618 is 83084.39412 on bar 36 between the
+    supports 84352.00@13 and 81033.66@31. Explicit full-frame bounds must give the same answer.
+    """
+    frame = csv_frame()
+    times = frame['time'].to_numpy('datetime64[ms]')
+    pool = offline_pool(frame)
+    assert len(pool.OHLCV()) == BARS, 'the same frame already serves the public OHLCV'
+    assert len(pool.ZigZag(pivot_legs=10)) == BARS, 'and the accepted ZigZag'
+    out = pool.FibonacciRetracement()
+    assert len(out) == BARS
+    np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'), times)
+    assert_levels_equal_rows(oracle_frame_levels(*csv_columns()), BARS, out,
+                             where='offline call over the accepted csv frame')
+    rows = product_levels(out)
+    finite = np.nonzero(~np.isnan(rows['level_0_618']))[0]
+    assert len(finite) and int(finite[0]) == CSV_FIRST_FIBONACCI_BAR, \
+        f'first finite level_0_618 at {finite[:3] if len(finite) else None}'
+    assert abs(float(rows['level_0_618'][CSV_FIRST_FIBONACCI_BAR]) - CSV_FIRST_LEVEL_0_618) <= 1e-6
+    assert abs(float(rows['level_0'][CSV_FIRST_FIBONACCI_BAR]) - CSV_SUPPORT_LOW[1]) <= 1e-6
+    assert abs(float(rows['level_1'][CSV_FIRST_FIBONACCI_BAR]) - CSV_SUPPORT_HIGH[1]) <= 1e-6
+    reversed_out = pool.FibonacciRetracement(reverse=True)
+    assert_levels_equal_rows(oracle_frame_levels(*csv_columns(), reverse=True), BARS, reversed_out,
+                             where='offline call over the accepted csv frame, reverse=True')
+    explicit = pool.FibonacciRetracement(times[0], times[-1])
+    np.testing.assert_array_equal(np.asarray(explicit.time, dtype='datetime64[ms]'), times)
+    assert_levels_equal_rows(oracle_frame_levels(*csv_columns()), BARS, explicit,
+                             where='offline call with explicit full-frame bounds')
+
+
+def test_offline_subrange_uses_the_available_table_history_before_the_trim():
+    """A sub-range inside an offline pool must warm up on the table it already holds.
+
+    The spec requires the available prior history to be used before the sub-range is chosen, so
+    the bars 400..500 of the accepted frame answer exactly like the same window of the whole
+    table (this file's oracle from bar 0, 101 defined rows). The two rival hypotheses are pinned
+    as different, so the node cannot pass by trimming first and warming up afterwards: the
+    online day-floor-only history (this tape's day floor is bar 391) gives 92 defined rows and a
+    window-only warmup gives 79.
+    """
+    frame = csv_frame()
+    times = frame['time'].to_numpy('datetime64[ms]')
+    pool = offline_pool(frame)
+    sub = pool.FibonacciRetracement(times[400], times[500])
+    assert len(sub) == 101
+    np.testing.assert_array_equal(np.asarray(sub.time, dtype='datetime64[ms]'), times[400:501])
+    hc, lc, cc = csv_columns()
+
+    def rows_from(start_bar):
+        off = 400 - start_bar
+        orow = oracle_frame_levels(hc[start_bar:501], lc[start_bar:501], cc[start_bar:501])
+        return {name: np.asarray(orow[name], dtype=np.float64)[off:off + 101]
+                for name in LEVEL_NAMES}
+
+    def same(a, b):
+        return (np.array_equal(np.isnan(a), np.isnan(b))
+                and np.allclose(a[~np.isnan(b)], b[~np.isnan(b)], rtol=1e-12, atol=0.0))
+
+    from_zero = rows_from(0)
+    assert_levels_equal_rows(from_zero, 101, sub, where='offline sub-range 400..500')
+    got = product_levels(sub)
+    assert int(np.isfinite(got['level_0']).sum()) == 101
+    for start_bar, why in ((391, 'a day-floor-only history'), (400, 'a window-only warmup')):
+        rival = rows_from(start_bar)
+        assert any(not same(got[name], rival[name]) for name in LEVEL_NAMES), \
+            f'the sub-range must not be computed as {why}'
+        assert int(np.isfinite(rival['level_0']).sum()) != 101, why
+
+
 def test_cache_isolates_parameter_triples_and_repeats_are_identical():
     frame = manual_frame(VOL_HIGH, VOL_LOW)
     pool = Indicators(frame, print_log=False)
@@ -1226,6 +1702,38 @@ def test_cache_isolates_parameter_triples_and_repeats_are_identical():
 
 # ============================================================== product: parameter validation
 
+def negative_value_that_narrows_to_negative_zero():
+    """A supported finite NEGATIVE number that `float()` turns into -0.0, or None.
+
+    Returns (label, value) whose value has all three properties this defect turns on: it is
+    finite, it is strictly negative in its own type (`value < 0` with the sign bit set), and
+    narrowing it to a Python float loses the sign completely (`float(value) == 0.0`). A check
+    performed after such a narrowing can only see a zero.
+
+    None means the platform cannot express such a value: where `np.longdouble` has no exponent
+    range beyond `float64`, the narrowest negative magnitude is already a normal float64 and no
+    supported finite negative number narrows to -0.0. Callers must state that fact instead of
+    skipping, and the integer-beyond-the-float-range controls are unaffected either way.
+    """
+    long_double = np.longdouble
+    candidates = (
+        ('longdouble nextafter zero', -np.nextafter(long_double(0), long_double(1))),
+        ('longdouble half of float64 tiny', -(long_double(np.finfo(np.float64).tiny) / 2)),
+        ('longdouble half of the smallest float64 subnormal',
+         -(long_double(np.nextafter(np.float64(0.0), np.float64(1.0))) / 2)),
+    )
+    for label, value in candidates:
+        if np.isfinite(value) and value < 0 and float(value) == 0.0:
+            return label, value
+    return None
+
+
+EXTENDED_NEGATIVE_DEVIATION = negative_value_that_narrows_to_negative_zero()
+# a 5001-digit integer: outside the float range, so float(value) raises OverflowError. Nothing
+# in this file ever formats it (CPython refuses int -> str above 4300 digits and every parameter
+# id below is literal), which is what the message-shape node pins.
+HUGE_INT = 10 ** 5000
+
 BAD_DEVIATION = [
     pytest.param(-0.001, id='negative'),
     pytest.param(-3.0, id='negative-large'),
@@ -1235,7 +1743,13 @@ BAD_DEVIATION = [
     pytest.param('3.0', id='str-3.0'),
     pytest.param('', id='str-empty'),
     pytest.param([3.0], id='list'),
+    pytest.param(-1e-320, id='negative-double-subnormal'),
+    pytest.param(HUGE_INT, id='huge-int-positive'),
+    pytest.param(-HUGE_INT, id='huge-int-negative'),
 ]
+if EXTENDED_NEGATIVE_DEVIATION is not None:
+    BAD_DEVIATION.append(pytest.param(EXTENDED_NEGATIVE_DEVIATION[1],
+                                      id='negative-rounds-to-negative-zero'))
 
 BAD_PIVOT_LEGS = [
     pytest.param(True, id='bool-True'),
@@ -1263,6 +1777,179 @@ def test_pivot_legs_follows_the_accepted_task_051_domain(value):
     with pytest.raises(LTIExceptionBadParameterValue):
         pool.FibonacciRetracement(pivot_legs=value)
     assert [key for key in pool.cache if key[0] == 'FibonacciRetracement'] == []
+
+
+# --- FIX2 defect 4 (MEDIUM): the sign check must run before the value is narrowed to float ---
+
+def _fib_cache_keys(pool):
+    return [key for key in pool.cache if key[0] == 'FibonacciRetracement']
+
+
+DEV_PROBE_BARS = 60
+
+
+def deviation_probe_pool(online_tapes, label):
+    """A real adapter over 60 accepted candles + its own SQLite file, for order-of-check probes.
+
+    The adapter keeps its own request log, so "the parameter was refused before any data was
+    read" is a fact observed on the public path rather than an assumption about the internals.
+    `label` is a dot-free source id (the accepted loader truncates a datasource name at '.').
+    """
+    bars = csv_tape_bars()[:DEV_PROBE_BARS]
+    times = tape_times(bars)
+    tape = online_tapes(label, bars, CSV_HISTORY_START)
+    pool = tape.open_pool(times[0], times[-1], label)
+    return tape, pool
+
+
+def assert_deviation_rejected_before_data_access(tape, pool, value, stage):
+    """One refusal: a parameter error naming `deviation`, no source read, no cache entry.
+
+    `stage` only labels the messages: 'cold' runs against a pool that has read nothing yet,
+    'warm' against a pool whose valid Fibonacci result is already cached, so a fix that checks
+    the parameter only on the cache-miss path cannot pass this helper.
+    """
+    reads_before = len(tape.source.requests)
+    keys_before = _fib_cache_keys(pool)
+    with pytest.raises(LTIExceptionBadParameterValue) as error:
+        pool.FibonacciRetracement(SYMBOL, '1h', deviation=value)
+    message = str(error.value)
+    assert 'deviation' in message, (stage, message[:120])
+    assert len(tape.source.requests) == reads_before, \
+        f'{stage}: an invalid multiplier must never reach the source'
+    assert _fib_cache_keys(pool) == keys_before, \
+        f'{stage}: an invalid multiplier must never enter the cache'
+
+
+INVALID_DEVIATIONS_BEFORE_DATA = [
+    pytest.param(('negsub', -1e-320), id='negative-double-subnormal'),
+    pytest.param(('hugeintpos', HUGE_INT), id='huge-int-positive'),
+    pytest.param(('hugeintneg', -HUGE_INT), id='huge-int-negative'),
+]
+if EXTENDED_NEGATIVE_DEVIATION is not None:
+    INVALID_DEVIATIONS_BEFORE_DATA.append(
+        pytest.param(('roundnegzero', EXTENDED_NEGATIVE_DEVIATION[1]),
+                     id='negative-rounds-to-negative-zero'))
+
+
+@pytest.mark.parametrize('case', INVALID_DEVIATIONS_BEFORE_DATA)
+def test_rejected_deviation_never_touches_the_source_or_the_cache(case, online_tapes):
+    """The parameter check runs before OHLCV and before the cache, cold and warm.
+
+    An invalid multiplier is refused from the arguments alone: the adapter's request log must
+    stay untouched and no result may be created or disturbed, both on a pool that never read
+    anything and on one that already caches a valid Fibonacci result (the warm path is where a
+    lookup-first implementation would silently answer from the cache instead of refusing).
+    """
+    label, value = case
+    tape, pool = deviation_probe_pool(online_tapes, label)
+    assert tape.source.requests == [], 'the pool starts without any read'
+    assert_deviation_rejected_before_data_access(tape, pool, value, 'cold')
+    out = pool.FibonacciRetracement(SYMBOL, '1h')
+    assert len(out) == DEV_PROBE_BARS and tape.source.requests
+    assert len(_fib_cache_keys(pool)) == 1
+    assert_deviation_rejected_before_data_access(tape, pool, value, 'warm')
+    assert len(_fib_cache_keys(pool)) == 1
+    assert len(pool.FibonacciRetracement(SYMBOL, '1h')) == DEV_PROBE_BARS
+
+
+def test_extended_precision_negative_deviation_is_rejected_before_the_float_narrowing(
+        online_tapes):
+    """A finite negative multiplier that rounds to -0.0 is still a negative multiplier.
+
+    Two steps, neither of them reading the product first. The value itself is pinned: finite,
+    `value < 0` and a set sign bit in its own wider type, `float(value) == 0.0` while
+    `math.copysign` still reports the sign the narrowing threw away — so a sign check placed
+    after the narrowing can only see a zero and would accept the value. The product then has to
+    refuse it with LTIExceptionBadParameterValue naming `deviation`, before any read and before
+    the cache, on a cold and on a warmed pool.
+
+    Where `np.longdouble` has no exponent range beyond `float64`, no supported finite negative
+    value narrows to -0.0; this node then states and verifies that platform fact instead of
+    skipping, and the integer-beyond-float-range controls keep running in their own nodes.
+    """
+    if EXTENDED_NEGATIVE_DEVIATION is None:
+        assert np.finfo(np.longdouble).minexp == np.finfo(np.float64).minexp, (
+            'this build does have a wider longdouble exponent range, so the negative value that '
+            'narrows to -0.0 must be constructible and the checks below must run')
+        return
+    label, value = EXTENDED_NEGATIVE_DEVIATION
+    assert np.isfinite(value) and value < 0 and np.signbit(value), label
+    assert float(value) == 0.0 and math.copysign(1.0, float(value)) < 0.0, label
+    tape, pool = deviation_probe_pool(online_tapes, 'roundnegwarm')
+    assert tape.source.requests == [], 'the pool starts without any read'
+    assert_deviation_rejected_before_data_access(tape, pool, value, 'cold')
+    out = pool.FibonacciRetracement(SYMBOL, '1h')
+    assert len(out) == DEV_PROBE_BARS and len(_fib_cache_keys(pool)) == 1
+    assert_deviation_rejected_before_data_access(tape, pool, value, 'warm')
+    assert len(_fib_cache_keys(pool)) == 1
+
+
+@pytest.mark.parametrize('case', INVALID_DEVIATIONS_BEFORE_DATA)
+def test_deviation_rejection_names_the_parameter_and_does_not_format_the_value(case):
+    """The refusal must name `deviation` and stay a short diagnostic.
+
+    An unsupportable multiplier is reported as a bad parameter for THAT parameter, so a caller
+    can find it; dumping the value is both useless here (a 5001-digit integer) and unsafe, since
+    CPython refuses to convert such an integer to a string at all. Only the message length and
+    the parameter name are asserted — never the value, and this file never formats it either.
+    """
+    label, value = case
+    pool = offline_pool(manual_frame(ASC_HIGH, ASC_LOW))
+    with pytest.raises(LTIExceptionBadParameterValue) as error:
+        pool.FibonacciRetracement(deviation=value)
+    message = str(error.value)
+    assert 'deviation' in message, label
+    assert len(message) < 200, (label, len(message))
+    assert _fib_cache_keys(pool) == []
+
+
+def test_huge_pivot_legs_beyond_the_float_range_is_still_accepted(online_tapes):
+    """pivot_legs is a length, not an ATR multiplier: an enormous positive int stays valid.
+
+    A narrowing fix must not sweep the accepted TASK-051 domain away. With a leg window far
+    wider than the served history nothing can be confirmed, so the answer is the full axis with
+    all eleven float64 rows undefined, and the parameter is retained exactly, digit for digit,
+    on both public routes.
+    """
+    bars = csv_tape_bars()[:DEV_PROBE_BARS]
+    tape, pool = deviation_probe_pool(online_tapes, 'huglegs')
+    out = pool.FibonacciRetracement(SYMBOL, '1h', pivot_legs=HUGE_INT)
+    assert len(out) == DEV_PROBE_BARS
+    np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'), tape_times(bars))
+    rows = product_levels(out)
+    for name in LEVEL_NAMES:
+        assert rows[name].dtype == np.dtype('float64') and len(rows[name]) == DEV_PROBE_BARS
+        assert np.isnan(rows[name]).all(), name
+    assert dict(out.data['parameters'])['pivot_legs'] == HUGE_INT
+    offline = run_fib(manual_frame(ASC_HIGH, ASC_LOW), pivot_legs=HUGE_INT)
+    assert len(offline) == len(ASC_HIGH)
+    assert dict(offline.data['parameters'])['pivot_legs'] == HUGE_INT
+    for name in LEVEL_NAMES:
+        assert np.isnan(np.asarray(offline.data[name], dtype=np.float64)).all(), name
+
+
+@pytest.mark.parametrize('value', [pytest.param(0.0, id='zero-float'),
+                                   pytest.param(0, id='zero-int'),
+                                   pytest.param(2, id='int'),
+                                   pytest.param(2.0, id='float'),
+                                   pytest.param(np.float64(2.0), id='float64'),
+                                   pytest.param(np.longdouble(2.0), id='longdouble')])
+def test_valid_deviation_values_still_compute_after_the_sign_check(value):
+    """Zero stays a valid multiplier and so do the other accepted numeric types.
+
+    The contract lists zero explicitly, and TASK-051 already accepts plain and NumPy numbers, so
+    tightening the sign and finiteness check must keep all of them working — with the oracle's
+    rows, not merely without an exception. An offline midnight frame is used on purpose: this
+    node guards the validation domain alone and must not depend on the start-offset defect.
+    """
+    frame = manual_frame(DOUBLE_HIGH, DOUBLE_LOW)
+    out = run_fib(frame, deviation=value, pivot_legs=2)
+    assert len(out) == len(DOUBLE_HIGH)
+    np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'),
+                                  frame['time'].to_numpy('datetime64[ms]'))
+    assert_levels_equal_rows(oracle_frame_levels(*lists_of(frame), deviation=2.0, pivot_legs=2),
+                             len(DOUBLE_HIGH), out, where=f'deviation {value!r}')
 
 
 @pytest.mark.parametrize('legs', [pytest.param(2, id='int'),
