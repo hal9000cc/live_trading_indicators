@@ -11,6 +11,8 @@ closed candle for the still forming trailing row in live mode). Completed rows a
 by `available_at`; the indicator windows count rows, never grid time steps.
 """
 
+from contextvars import ContextVar
+
 import numpy as np
 from numba import njit
 
@@ -201,8 +203,7 @@ class RangeIndicatorProxy(IndicatorProxy):
                                                  kwargs, use_time_begin, use_time_end)
 
     def full_data(self, symbols, timeframe, **kwargs):
-        # On the derived series "full" means the whole accumulated row set: the irregular
-        # availability axis has no day-grid bounds to wrap, windows are applied afterwards.
+        # Dependencies get the history from the construction start through the active horizon.
         return self.indicators.get_indicator_out(self.indicator_name, self.indicator_module,
                                                  symbols, timeframe, kwargs, None, None)
 
@@ -263,6 +264,7 @@ class RangeBarsSeries:
         self.indicators_mode = mode
 
         self._time_begin = time_begin
+        self._calculation_horizon = ContextVar('range_calculation_horizon', default=None)
         self._proxies = {}
         self._build_cache = {}
         self._build_order = []
@@ -315,17 +317,18 @@ class RangeBarsSeries:
         self._reject_unsupported(indicator_name)
 
         if indicator_name == 'OHLCV':
+            horizon = self._horizon(time_end)
             if timeframe is not None and timeframe != self.timeframe:
-                return self._delegate_regular_timeframe(indicator_module, symbols, timeframe)
-            rows = self._rows(self._horizon(time_end))
+                return self._delegate_regular_timeframe(indicator_module, symbols, timeframe, horizon)
+            rows = self._rows(horizon)
             if time_begin is None and time_end is None:
                 return rows
             return rows.slice_by_datetime64(time_begin, time_end)
 
         no_cached = hasattr(indicator_module, 'no_cached') and indicator_module.no_cached
         if no_cached:
-            return indicator_module.get_indicator_out(self, symbols, timeframe, time_begin, time_end,
-                                                      **indicator_kwargs)
+            return self._calculate(self._horizon(time_end), indicator_module, symbols, timeframe,
+                                   time_begin, time_end, **indicator_kwargs)
 
         return self.get_indicator_out_cached(indicator_name, indicator_module, symbols, timeframe,
                                              indicator_kwargs, time_begin, time_end)
@@ -350,8 +353,8 @@ class RangeBarsSeries:
             if is_builtin_pivot:
                 out_full = self._pivot_points(rows, candles, **indicator_kwargs)
             else:
-                out_full = indicator_module.get_indicator_out(self, symbols, timeframe, None,
-                                                              **indicator_kwargs)
+                out_full = self._calculate(horizon, indicator_module, symbols, timeframe, None,
+                                           **indicator_kwargs)
             if not live:
                 self._out_cache[key] = out_full
 
@@ -366,6 +369,13 @@ class RangeBarsSeries:
         i_stop = min(i_stop, len(out_full))
 
         return out_full[i_start:i_stop]
+
+    def _calculate(self, horizon, indicator_module, *args, **kwargs):
+        token = self._calculation_horizon.set(horizon)
+        try:
+            return indicator_module.get_indicator_out(self, *args, **kwargs)
+        finally:
+            self._calculation_horizon.reset(token)
 
     # ------------------------------------------------------------------ series mechanics
 
@@ -382,7 +392,7 @@ class RangeBarsSeries:
 
         if self.indicators_mode == IndicatorsMode.flex:
             if time_end is None:
-                time_end = self.indicators.time_end
+                time_end = self._horizon(None)
             if time_end is None:
                 raise LTIExceptionBadTimeParameter('No time end: flex Range Bars requests require a window end')
             return time_begin, time_end
@@ -390,14 +400,22 @@ class RangeBarsSeries:
         return time_begin, time_end
 
     def _horizon(self, time_end):
-        # The construction horizon of the row set: candles are accumulated up to the last
-        # CLOSED source candle, never up to a forming one.
-        if self.indicators_mode == IndicatorsMode.live:
+        limit = self._calculation_horizon.get()
+        if limit is not None:
+            return limit if time_end is None else min(time_end, limit)
+
+        mode = self.indicators_mode
+        if mode == IndicatorsMode.live:
             self.indicators.time_end = _history_bounds_now()
             return self.timeframe.begin_of_tf(self.indicators.time_end)
-        if time_end is not None:
-            return time_end
-        return self.indicators.time_end
+        if mode == IndicatorsMode.flex:
+            return self.indicators.time_end if time_end is None else time_end
+
+        if mode == IndicatorsMode.offline:
+            limit = self.indicators.source_data.end_bar_time + self.timeframe.value
+        else:
+            limit = self.indicators.time_end
+        return limit if time_end is None else min(time_end, limit)
 
     def _rows(self, horizon, candles=None):
         live = self.indicators_mode == IndicatorsMode.live
@@ -461,10 +479,8 @@ class RangeBarsSeries:
             & np.isfinite(candles.low) & np.isfinite(candles.close) & np.isfinite(candles.volume) \
             & (candles.high >= candles.low)
 
-        if self.indicators_mode == IndicatorsMode.live:
-            # A range row is fed only by closed candles: the candle opened at the current
-            # timeframe boundary is still forming, whatever with_incomplete_bar reports.
-            valid &= time <= horizon - self.timeframe.value
+        # The pool's time window selects by opening time. Range rows use source closes.
+        valid &= time <= horizon - self.timeframe.value
 
         selection = slice(None) if valid.all() else valid
         return {field: candles.data[field][selection] for field in SOURCE_FIELDS}
@@ -499,21 +515,10 @@ class RangeBarsSeries:
             **dict(zip(PivotPoints.LEVEL_FIELDS, levels))
         }, drawing=PivotPoints.DRAWING)
 
-    def _delegate_regular_timeframe(self, indicator_module, symbols, timeframe):
-        # Auxiliary regular candles (for example PivotPoints pivot periods) are read from the
-        # underlying pool; the Range Bars axis itself is only replaced for its own timeframe.
-        # Bounds follow the pool's own full_data semantics: the whole work period of the
-        # underlying source, closed candles only in live mode.
+    def _delegate_regular_timeframe(self, indicator_module, symbols, timeframe, horizon):
         pool = self.indicators
         delegate_begin = np.datetime64(np.datetime64(pool.time_begin, 'D'), TIME_TYPE_UNIT)
-        if pool.indicators_mode == IndicatorsMode.live:
-            delegate_end = pool.live_time_end(timeframe)
-        elif pool.time_end is not None:
-            delegate_end = np.datetime64(np.datetime64(pool.time_end, 'D'), TIME_TYPE_UNIT) \
-                + np.timedelta64(1, 'D') - np.timedelta64(1, TIME_TYPE_UNIT)
-        else:
-            raise LTIExceptionBadTimeParameter('No time end to delegate the source candles')
-
+        delegate_end = timeframe.begin_of_tf(horizon) - 1
         return pool.get_indicator_out_raw('OHLCV', indicator_module, symbols, timeframe, {},
                                           delegate_begin, delegate_end)
 
