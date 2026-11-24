@@ -2,7 +2,13 @@
 
 Observation sources (contract `testRequirements`, never the implementation):
 
-* the frozen TASK-052.json canon (sha256 d6326b4ddce1ae955e5d271c4ee9892d7a88e864c163fb054cb7f90061cc42ec)
+* the approved TASK-052.json canon (sha256
+  26350681ee5e926746fe715b1c61e325aae0779a26aab8833d2422368cadbd8d; the user-approved
+  scope extension only appended `tests/indicators/test_zigzag_pivot_legs.py` to
+  scope.testPaths — product requirements, check argv and base unchanged; previous canons:
+  d5bfcb6436379745357b4885ea4641039cf1bc4b502ad29218d07c4550fd3d20 base-synced to accepted
+  base 127cfdd742dc8fa3e85b41ed9281ee377ad50018, and d6326b4ddce1ae955e5d271c4ee9892d7a88e864c163fb054cb7f90061cc42ec
+  pre-sync — only technical fields changed across the base sync, no scope or requirement)
   and `docs/tasks/fibonacci-retracement.md` at commit ea837059b8114cb450104be67f8cde2e1a05766d;
 * the two pinned primary Pine sources fetched read-only on 2026-11-23 and archived with
   full provenance in the task evidence (TASK-052-independent-tests-20261123/pine/):
@@ -45,14 +51,47 @@ absent product is the explainable reason), while the fixture, oracle, mutation-c
 ATR-vs-Pine, and ZigZag constant-delta regression controls are GREEN. This split is
 recorded in the task evidence (TASK-052-independent-tests-20261123). The product commit
 arrives later; these expectations must then hold unchanged.
+
+TASK-052 FIX1 (tests-only harness repair, 2026-11-24, candidate 992b8b813d49f6597f6181cc3407632ef303d60b):
+
+* The reference-CSV nodes (eleven rows forward, eleven rows reverse, first-finite anchor,
+  growing prefixes, and the sub-range half of the slice node) are served through the
+  ACCEPTED public ONLINE path — LocalSource over the exact 999-bar tape with explicit pool
+  bounds and a real SQLite database under lti_environment — because the accepted core
+  plumbing floors every full_data request to whole days and raises a bare ValueError for
+  offline frames that do not start at a day boundary (the CSV starts at 17:00 and the
+  warmup sub-frame at 04:00; accepted RSI/SMA/ATR/Supertrend fail identically offline on
+  the same construction). What the accepted online path actually loads and answers was
+  verified with independent probes recorded in the task evidence
+  (evidence/TASK-052-fix1-tests-20261124/diag/probeB..F): the adapter is requested from
+  floor(time_begin, 'D') to floor(time_end, 'D') end-of-day, the calculation uses that
+  prior history before the trim, and the public axis is exactly the requested pool bounds.
+  On a partial-day grid smaller than the accepted ATR(10) warmup floor (first finite true
+  range at grid slot 18, accepted iema floor 18 + 10 = 28 bars) the public answer is
+  LTIExceptionTooLittleData — asserted here, not hidden, and not masked by core changes.
+* The ascending-anchor node no longer claims all-NaN rows before bar 30: this file's own
+  contract oracle confirms the second pivot 100.0@15 on bar 20 (move (100.0-108.0)/108.0 =
+  -7.4074 % against the confirmation-bar threshold 3.0 * ATR10[20] / close[20] = 0.03714),
+  so the node compares every row against that oracle, and
+  test_ascending_tape_second_pivot_confirms_on_bar_20_by_explicit_events pins the event
+  arithmetic (no expectation is derived from the product).
+* Every pool a helper creates is kept by an explicit owner for exactly as long as the
+  owning test needs its results (fixture-owned list with teardown close), because
+  IndicatorData references the pool only weakly; the plot nodes run a full gc pass to
+  prove it, and nothing outlives the test.
+* All frozen contract numbers, oracle rules, tolerances, parameters and previously existing
+  node IDs are unchanged; only two new control nodes were added (see the FIX1 report).
 """
 import csv
 import functools
+import gc
 import hashlib
 import importlib
 import json
 import math
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import matplotlib
 matplotlib.use('Agg', force=True)
@@ -62,7 +101,8 @@ import pandas as pd
 import pytest
 
 import live_trading_indicators as lti
-from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
+from live_trading_indicators.exceptions import (LTIExceptionBadParameterValue,
+                                                LTIExceptionTooLittleData)
 from live_trading_indicators.indicators_set import Indicators
 from support.source import LocalSource
 
@@ -292,10 +332,134 @@ def lists_of(frame):
             list(np.asarray(frame['close'], dtype=np.float64)))
 
 
+# --------------------------------------------------------------------- pool lifetime and online
+# IndicatorData references the Indicators pool only weakly; out.plot() and out.source_ohlcv()
+# raise LTIException("Can't get the prices. The Indicators object has been destroyed.") once
+# the pool is garbage-collected (evidence/TASK-052-product-green-20261124/diag/probe4 and
+# own diag/probeG reproduce the mechanism deterministically with a bare gc.collect()). Every
+# pool a helper creates here therefore gets an explicit narrow owner for exactly as long as
+# the owning test consumes its results, and the owner is released at test teardown.
+
+_HELPER_POOLS = []
+
+
+@pytest.fixture(autouse=True)
+def _helper_pool_owner():
+    """Fixture-owned lifetime: strong references during each test of this file, cleared after."""
+    _HELPER_POOLS.clear()
+    yield
+    _HELPER_POOLS.clear()
+
+
 def run_fib(frame, size=None, **params):
     """Public offline call over exactly the first `size` bars (no future bar can leak in)."""
     pool = Indicators(frame if size is None else frame.iloc[:size], print_log=False)
+    _HELPER_POOLS.append(pool)
     return pool.FibonacciRetracement(**params)
+
+
+class TapeSource(LocalSource):
+    """A LocalSource over one exact tape with its own module slot, so two different tapes can
+    be installed inside one node (the base LocalSource always installs under one shared id)."""
+
+    def __init__(self, bars, history_start, source_id):
+        super().__init__([{(SYMBOL, '1h'): bars}], history_start=history_start)
+        self.source_id = source_id
+
+    def datasource_name(self):
+        return self.source_id
+
+    def install(self, monkeypatch):
+        module = ModuleType(f'live_trading_indicators.datasources.{self.source_id}')
+        module.get_source = lambda config, datasource_id, exchange_params: self
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        return self.source_id
+
+
+class OnlineTape:
+    """The accepted public ONLINE path over one tape: explicit pool bounds, a real SQLite
+    database under lti_environment and fixture-owned pool lifetime (teardown closes every
+    handle). Requests issued by the core are visible through source.requests."""
+
+    def __init__(self, source, work):
+        self.source = source
+        self.source_id = source.source_id
+        self.work = work
+        self.pools = []
+
+    def open_pool(self, time_begin, time_end, label, register=True):
+        pool = Indicators(self.source_id, time_begin, time_end,
+                          quotation_database=str(self.work / f'fib-052-{label}.sqlite'),
+                          print_log=False)
+        if register:
+            self.pools.append(pool)
+        return pool
+
+    def close_pool(self, pool):
+        pool.source_data.sql_bars_cache.sl3base.close()
+
+    def fib(self, time_begin, time_end, label, **params):
+        pool = self.open_pool(time_begin, time_end, label)
+        return pool.FibonacciRetracement(SYMBOL, '1h', **params)
+
+    def close(self):
+        while self.pools:
+            self.close_pool(self.pools.pop())
+
+
+@pytest.fixture
+def online_tapes(monkeypatch, lti_environment):
+    """Build named tapes on demand; the fixture owns every pool and closes every SQLite."""
+    built = []
+
+    def tape(name, bars, history_start):
+        source = TapeSource(bars, history_start, name)
+        source.install(monkeypatch)
+        owner = OnlineTape(source, lti_environment.work)
+        built.append(owner)
+        return owner
+
+    yield tape
+    for owner in built:
+        owner.close()
+
+
+def tape_bars_of(frame):
+    """Bars of a frame as raw LocalSource tuples (time, open, high, low, close, volume)."""
+    times = np.asarray(frame['time'], dtype='datetime64[ms]')
+    return [(times[i], float(frame['open'][i]), float(frame['high'][i]), float(frame['low'][i]),
+             float(frame['close'][i]), float(frame['volume'][i])) for i in range(len(frame))]
+
+
+def csv_tape_bars():
+    """The exact 999 CSV bars as raw LocalSource tuples; no value is transformed."""
+    return [(np.datetime64(int(r['time_ms']), 'ms'), float(r['open']), float(r['high']),
+             float(r['low']), float(r['close']), float(r['ref_volume'])) for r in reference_rows()]
+
+
+@functools.lru_cache(maxsize=1)
+def csv_tape_times():
+    return np.array([int(r['time_ms']) for r in reference_rows()], dtype='datetime64[ms]')
+
+
+CSV_HISTORY_START = '2026-10-11'   # the day of the tape's first bar (17:00 UTC)
+
+
+def day_floor(time):
+    """00:00.000 UTC of the day containing `time` — the accepted full_data bound floor."""
+    return time.astype('datetime64[D]').astype('datetime64[ms]')
+
+
+def day_end(time):
+    """23:59:59.999 of the day containing `time` — the accepted full_data ceiling bound."""
+    return day_floor(time) + np.timedelta64(1, 'D') - np.timedelta64(1, 'ms')
+
+
+# The CSV's first bar sits at 17:00, so pools ending inside the first day load only the
+# 24-slot day-1 grid; the accepted warmup floor of that grid is 18 + 10 = 28 bars (first
+# finite true range is slot 18, the accepted iema floor is first-index + period), so the
+# public answer below 8 bars is LTIExceptionTooLittleData and every size >= 8 computes.
+PREFIX_COMPUTES_FROM = 8
 
 
 def product_levels(out):
@@ -703,7 +867,54 @@ def test_anchor_ascending_forward_all_eleven_levels():
     out = _fib_manual(ASC_HIGH, ASC_LOW, 3.0, 10, False)
     rows = product_levels(out)
     _assert_manual_table(rows, ANCHOR_ASC_LITERALS, ASC_CONFIRM)
-    assert all(math.isnan(float(rows['level_0'][t])) for t in range(ASC_CONFIRM))
+    # FIX1: this node used to demand all-NaN rows before ASC_CONFIRM=30, contradicting this
+    # file's own contract oracle: the second pivot low 100.0@15 passes the confirmation-bar
+    # threshold on bar 20 (test_ascending_tape_second_pivot_confirms_on_bar_20... pins the
+    # event arithmetic independently), so the exact expectation is the oracle's own rows on
+    # this tape — NaN before bar 20, the (A=108, B=100) pair from bar 20, the literal
+    # (A=100, B=110) table from bar 30, every row held to the tape end.
+    h, l, c = lists_of(manual_frame(ASC_HIGH, ASC_LOW))
+    states, _ = confirm_states(h, l, c, deviation=3.0, pivot_legs=10)
+    assert_levels_equal_rows(level_rows(states), len(ASC_HIGH), out,
+                             where='ascending forward tape')
+
+
+def test_ascending_tape_second_pivot_confirms_on_bar_20_by_explicit_events():
+    """Explicit first-confirmation-20 event check on the ascending tape, contract arithmetic
+    only; nothing here reads the product before the expectations are fixed.
+
+    k = max(2, 10 // 2) = 5 legs. The literal tape has the high corner 108.0 at j=5, the
+    low corner 100.0 at j=15 and no corner for 6 <= j <= 14, so the first point (a high,
+    kept unconditionally) registers on its confirmation bar 5 + 5 = 10 and the opposite
+    low can only be processed on bar 15 + 5 = 20. It passes exactly when
+    (100.0 - 108.0) / |108.0| = -7.4074 % <= -threshold(20) with threshold(20) =
+    3.0 * ATR10[20] / close[20] over the literal tape prices. The product must then show
+    its first finite rows on bar 20 with the frozen formula for the pair A = 108.0 (older),
+    B = 100.0 (newer): level_0 = B = 100.0 and level_1 = A = 108.0 on bars 20..29."""
+    h, l, c = lists_of(manual_frame(ASC_HIGH, ASC_LOW))
+    assert pivot_legs_window(10) == 5
+    assert ASC_HIGH[5] == 108.0 and ASC_LOW[15] == 100.0 and ASC_HIGH[25] == 110.0
+    assert _corner(h, 5, 5, True) and _corner(l, 15, 5, False) and _corner(h, 25, 5, True)
+    for j in range(6, 15):
+        assert not _corner(h, j, 5, True) and not _corner(l, j, 5, False), j
+    states, atr = confirm_states(h, l, c, deviation=3.0, pivot_legs=10)
+    assert states[9] == []
+    assert states[10] == [(5, 1, 108.0)]
+    assert states[19] == [(5, 1, 108.0)]
+    assert states[20] == [(5, 1, 108.0), (15, -1, 100.0)]
+    thr20 = threshold_for('confirm', 20, 15, atr, c, 3.0)
+    assert thr20 == 3.0 * atr_wilder(true_range(h, l, c))[20] / c[20]
+    fraction = (100.0 - 108.0) / abs(108.0)
+    assert 0.03 < float(thr20) < 0.04          # the confirmation-bar threshold is ~3.71 %
+    assert fraction < -0.074                   # the move is -7.4074 %, not a knife edge
+    assert fraction <= -thr20                  # so the low point passes on bar 20
+    rows = product_levels(_fib_manual(ASC_HIGH, ASC_LOW, 3.0, 10, False))
+    for name in LEVEL_NAMES:
+        assert all(math.isnan(float(v)) for v in rows[name][:20]), name
+        assert not math.isnan(float(rows[name][20])), name
+    for t in range(20, ASC_CONFIRM):
+        assert float(rows['level_0'][t]) == 100.0, t
+        assert float(rows['level_1'][t]) == 108.0, t
 
 
 def test_anchor_ascending_reverse_all_eleven_levels():
@@ -723,14 +934,18 @@ def test_anchor_descending_forward_and_reverse_all_eleven_levels():
         assert abs(float(rows[name][ASC_CONFIRM]) - want_desc_rev[name]) <= 1e-9, name
 
 
-def test_reverse_true_matches_the_independent_oracle_on_the_reference_csv():
-    frame = csv_frame()
-    assert_levels_equal_rows(oracle_frame_levels(*csv_columns(), reverse=True), BARS,
-                             run_fib(frame, reverse=True), where='reference csv reverse')
+def test_reverse_true_matches_the_independent_oracle_on_the_reference_csv(online_tapes):
+    # accepted public online path over the exact 999-bar tape with explicit bounds and real
+    # SQLite; the oracle, the 1e-12 tolerance and every number are unchanged.
+    bars = csv_tape_bars()
+    tape = online_tapes('rev', bars, CSV_HISTORY_START)
+    out = tape.fib(bars[0][0], bars[-1][0], 'rev', reverse=True)
+    assert_levels_equal_rows(oracle_frame_levels(*csv_columns(), reverse=True), BARS, out,
+                             where='reference csv reverse')
     # the two families are the same pair read from the other end: on every closed row
     # forward + reverse equals A + B of that row's pair (derived from the same events)
-    forward = product_levels(run_fib(frame))
-    reverse = product_levels(run_fib(frame, reverse=True))
+    forward = product_levels(tape.fib(bars[0][0], bars[-1][0], 'rev-fwd'))
+    reverse = product_levels(out)
     states, _ = confirm_states(*csv_columns(), deviation=3.0, pivot_legs=10)
     for t, state in enumerate(states):
         if len(state) < 2:
@@ -743,8 +958,20 @@ def test_reverse_true_matches_the_independent_oracle_on_the_reference_csv():
 
 # ================================================================ product: the reference CSV
 
-def test_first_finite_level_0_618_anchor_on_the_reference_csv():
-    out = run_fib(csv_frame())
+def test_first_finite_level_0_618_anchor_on_the_reference_csv(online_tapes):
+    # accepted public online path over the exact tape with explicit bounds + real SQLite;
+    # the anchor 83084.39412 on bar 36 and the two supports 84352.00@13 / 81033.66@31 are
+    # the frozen contract control and are asserted unchanged.
+    bars = csv_tape_bars()
+    tape = online_tapes('anchor', bars, CSV_HISTORY_START)
+    times = csv_tape_times()
+    out = tape.fib(bars[0][0], bars[-1][0], 'anchor')
+    np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'), times)
+    # what history the accepted path actually loaded, from the adapter's own request log:
+    # from day_floor(first bar) to day_end(last bar) — here exactly the whole 999-bar tape.
+    request = tape.source.requests[0]
+    assert request.start == day_floor(times[0]) and request.end == day_end(times[-1])
+    assert request.response_rows == BARS
     rows = product_levels(out)
     l618 = rows['level_0_618']
     finite = np.nonzero(~np.isnan(l618))[0]
@@ -755,8 +982,18 @@ def test_first_finite_level_0_618_anchor_on_the_reference_csv():
     assert abs(float(rows['level_1'][CSV_FIRST_FIBONACCI_BAR]) - CSV_SUPPORT_HIGH[1]) <= 1e-6
 
 
-def test_all_eleven_rows_match_the_independent_oracle_on_the_reference_csv():
-    assert_levels_equal_rows(oracle_frame_levels(*csv_columns()), BARS, run_fib(csv_frame()),
+def test_all_eleven_rows_match_the_independent_oracle_on_the_reference_csv(online_tapes):
+    # accepted public online path over the exact tape with explicit bounds + real SQLite;
+    # all 999 source OHLC bars and all 11 rows are compared against the independent oracle.
+    bars = csv_tape_bars()
+    tape = online_tapes('all11', bars, CSV_HISTORY_START)
+    times = csv_tape_times()
+    out = tape.fib(bars[0][0], bars[-1][0], 'all11')
+    np.testing.assert_array_equal(np.asarray(out.time, dtype='datetime64[ms]'), times)
+    request = tape.source.requests[0]
+    assert request.start == day_floor(times[0]) and request.end == day_end(times[-1])
+    assert request.response_rows == BARS
+    assert_levels_equal_rows(oracle_frame_levels(*csv_columns()), BARS, out,
                              where='reference csv')
 
 
@@ -785,32 +1022,54 @@ PREFIX_PROFILES = [
 
 
 @pytest.mark.parametrize('profile', PREFIX_PROFILES)
-def test_growing_prefixes_match_the_full_history_rows(profile, single_bar_online):
-    """Every closed row of every prefix equals the full-history row (causal, stable)."""
+def test_growing_prefixes_match_the_full_history_rows(profile, single_bar_online, online_tapes):
+    """Every closed row of every prefix equals the full-history row (causal, stable), served
+    through the accepted public online path over the exact tape with explicit bounds and real
+    SQLite under lti_environment. No prefix pool can see a future bar: its time_end bound is
+    the prefix's own last bar, so the adapter serves at most day_end(that bar)."""
     deviation, pivot_legs, reverse = profile
-    frame = csv_frame()
-    full = product_levels(run_fib(frame, deviation=deviation, pivot_legs=pivot_legs,
-                                  reverse=reverse))
-    pool, bar, _ = single_bar_online
-    out = pool.FibonacciRetracement(SYMBOL, '1h', bar[0], bar[0], deviation=deviation,
-                                    pivot_legs=pivot_legs, reverse=reverse)
-    assert len(out) == 1
-    for name in LEVEL_NAMES:
-        assert math.isnan(float(np.asarray(out.data[name])[0])), name
-    pools = []  # keep every pool alive until the node finishes
+    bars = csv_tape_bars()
+    times = csv_tape_times()
+    # the accepted online pattern for the first prefix (single_bar_online): a real LocalSource
+    # over explicit bounds + real SQLite under lti_environment. The pool bounds carry exactly
+    # one bar, and the adapter served exactly one bar — no future data exists for this prefix.
+    # The accepted public answer below the day-grid warmup floor is LTIExceptionTooLittleData
+    # (own diag/probeH), asserted here rather than masked.
+    pool, bar, first_source = single_bar_online
+    with pytest.raises(LTIExceptionTooLittleData):
+        pool.FibonacciRetracement(SYMBOL, '1h', bar[0], bar[0], deviation=deviation,
+                                  pivot_legs=pivot_legs, reverse=reverse)
+    request = first_source.requests[0]
+    assert request.start == day_floor(times[0]) and request.end == day_end(times[0])
+    assert request.response_rows == 1
+    # a dot-free source id: the accepted loader truncates a datasource name at '.'
+    tape = online_tapes('pref' + ''.join(ch for ch in repr(profile) if ch.isalnum()), bars,
+                        CSV_HISTORY_START)
+    full = product_levels(tape.fib(bars[0][0], bars[-1][0], 'full', deviation=deviation,
+                                   pivot_legs=pivot_legs, reverse=reverse))
     for size in range(2, BARS + 1):
-        pool = Indicators(frame.iloc[:size], print_log=False)
-        pools.append(pool)
-        out = pool.FibonacciRetracement(deviation=deviation, pivot_legs=pivot_legs,
-                                        reverse=reverse)
-        for name in LEVEL_NAMES:
-            values = np.asarray(out.data[name], dtype=np.float64)
-            want = full[name][:size]
-            assert np.array_equal(np.isnan(values), np.isnan(want)), (name, size)
-            finite = ~np.isnan(want)
-            if finite.any():
-                np.testing.assert_allclose(values[finite], want[finite], rtol=1e-12, atol=0.0,
-                                           err_msg=f'{name} at prefix {size}')
+        prefix = tape.open_pool(bars[0][0], bars[size - 1][0], f'p{size}', register=False)
+        try:
+            if size < PREFIX_COMPUTES_FROM:
+                # below the accepted first-day grid warmup floor the public answer is the
+                # documented LTIExceptionTooLittleData, not a silent all-NaN mask.
+                with pytest.raises(LTIExceptionTooLittleData):
+                    prefix.FibonacciRetracement(SYMBOL, '1h', deviation=deviation,
+                                                pivot_legs=pivot_legs, reverse=reverse)
+                continue
+            out = prefix.FibonacciRetracement(SYMBOL, '1h', deviation=deviation,
+                                              pivot_legs=pivot_legs, reverse=reverse)
+            assert len(out) == size
+            for name in LEVEL_NAMES:
+                values = np.asarray(out.data[name], dtype=np.float64)
+                want = full[name][:size]
+                assert np.array_equal(np.isnan(values), np.isnan(want)), (name, size)
+                finite = ~np.isnan(want)
+                if finite.any():
+                    np.testing.assert_allclose(values[finite], want[finite], rtol=1e-12,
+                                               atol=0.0, err_msg=f'{name} at prefix {size}')
+        finally:
+            tape.close_pool(prefix)
 
 
 # ================================================================== product: event-shape controls
@@ -872,7 +1131,7 @@ def test_variable_volatility_uses_the_confirmation_bar_atr():
 
 # ==================================================================== product: slices and cache
 
-def test_slice_uses_the_history_before_trim_and_subrange_refetches_on_its_own_axis():
+def test_slice_uses_the_history_before_trim_and_subrange_refetches_on_its_own_axis(online_tapes):
     frame = manual_frame(VOL_HIGH, VOL_LOW)
     out = run_fib(frame)
     time = np.asarray(out.time)
@@ -882,19 +1141,69 @@ def test_slice_uses_the_history_before_trim_and_subrange_refetches_on_its_own_ax
     for name, values in product_levels(window).items():
         np.testing.assert_array_equal(values, full[name][40:101], name)
 
-    # a pool whose history really starts at bar 4 of the warmup tape answers on its own
-    # warmup: the first opposite point can only arrive at window bar 9, and its only
-    # in-window corner leaves one pivot, so this subrange stays all-NaN while the
-    # full-history rows on the same axis are already finite from bar 9
+    # FIX1: the 04:00 warmup sub-frame goes through the accepted public online path with
+    # explicit bounds (an offline pool starting mid-day hits the accepted core's day-floor
+    # ValueError). What the accepted path actually does, pinned from its own adapter request
+    # log rather than assumed (own diag/probeF): it requests from floor(begin, 'D') to
+    # floor(end, 'D') end-of-day, so the FULL 15-bar warm history (available from 00:00) is
+    # loaded as prior history, the calculation uses that prior history before the trim, and
+    # the answer comes on exactly the requested window bars 04:00..14:00. The window rows
+    # therefore equal the oracle on the loaded prefix — and NOT an oracle re-warmed from the
+    # window start alone (that hypothesis differs: warm-up from 04:00 keeps every row NaN).
     warm = manual_frame(WARM_HIGH, WARM_LOW)
-    full_warm = product_levels(run_fib(warm, deviation=WARM_DEV, pivot_legs=2))
-    sub = run_fib(warm.iloc[4:], deviation=WARM_DEV, pivot_legs=2)
-    sub_rows = product_levels(sub)
-    assert_levels_equal_rows(oracle_frame_levels(*lists_of(warm.iloc[4:]), deviation=WARM_DEV,
-                                                 pivot_legs=2),
-                             len(WARM_HIGH) - 4, sub, where='subrange warmup tape')
-    assert not np.array_equal(np.isnan(sub_rows['level_0']), np.isnan(full_warm['level_0'][4:])), \
-        'the subrange warmup must be its own, not the trimmed full-history mask'
+    warm_bars = tape_bars_of(warm)
+    warm_times = np.array([b[0] for b in warm_bars], dtype='datetime64[ms]')
+    tape = online_tapes('warm', warm_bars, '2024-01-01')
+    sub = tape.fib(warm_times[4], warm_times[14], 'warmsub', deviation=WARM_DEV, pivot_legs=2)
+    np.testing.assert_array_equal(np.asarray(sub.time, dtype='datetime64[ms]'), warm_times[4:15])
+    request = tape.source.requests[0]
+    assert request.start == day_floor(warm_times[4]) and request.end == day_end(warm_times[14])
+    assert request.response_rows == len(WARM_HIGH)
+    h, l, c = lists_of(warm)
+    loaded = oracle_frame_levels(h, l, c, deviation=WARM_DEV, pivot_legs=2)
+    assert_levels_equal_rows({name: list(loaded[name][4:15]) for name in LEVEL_NAMES}, 11, sub,
+                             where='subrange warmup tape on the loaded day-floor prefix')
+    own = oracle_frame_levels(h[4:], l[4:], c[4:], deviation=WARM_DEV, pivot_legs=2)
+    assert any(not np.array_equal(np.isnan(sub.data[name]), np.asarray(own[name],
+                                                                       dtype=np.float64))
+               for name in LEVEL_NAMES), \
+        'the window must use the prior day-floor history, not its own re-warmup'
+
+    # The same guarantee on the multi-day CSV tape, where the three history hypotheses are
+    # distinguishable: a pool bounded to bars 400..500 answers on its own 101 bars and its
+    # rows equal the independent oracle computed from exactly the day floor of bar 400
+    # (bar 391). Neither the whole-tape prefix nor an exact-window warmup reproduces them,
+    # so the loaded history is the day grid from floor(begin), independently verified.
+    times = csv_tape_times()
+    assert day_floor(times[400]) == times[391]
+    csv_tape = online_tapes('csvsub', csv_tape_bars(), CSV_HISTORY_START)
+    sub2 = csv_tape.fib(times[400], times[500], 'csv400')
+    np.testing.assert_array_equal(np.asarray(sub2.time, dtype='datetime64[ms]'),
+                                  times[400:501])
+    request = csv_tape.source.requests[0]
+    assert request.start == day_floor(times[400]) and request.end == day_end(times[500])
+    assert request.response_rows == int(np.count_nonzero(
+        (times >= day_floor(times[400])) & (times <= day_end(times[500]))))
+    hc, lc, cc = csv_columns()
+    level = 'level_0_618'
+    got = np.asarray(sub2.data[level], dtype=np.float64)
+
+    def rows_from(start_bar):
+        off = 400 - start_bar
+        orow = oracle_frame_levels(hc[start_bar:501], lc[start_bar:501], cc[start_bar:501])
+        return np.asarray(orow[level], dtype=np.float64)[off:off + 101]
+
+    from_floor = rows_from(391)
+    assert np.array_equal(np.isnan(got), np.isnan(from_floor))
+    np.testing.assert_allclose(got[~np.isnan(from_floor)], from_floor[~np.isnan(from_floor)],
+                               rtol=1e-12, atol=0.0)
+
+    def same(a, b):
+        return (np.array_equal(np.isnan(a), np.isnan(b))
+                and np.allclose(a[~np.isnan(b)], b[~np.isnan(b)], rtol=1e-12, atol=0.0))
+
+    assert not same(got, rows_from(400)), 'not an exact-window warmup'
+    assert not same(got, rows_from(0)), 'not a slice of the whole-tape computation'
 
 
 def test_cache_isolates_parameter_triples_and_repeats_are_identical():
@@ -1020,6 +1329,11 @@ def test_plot_in_agg_draws_every_level_row():
     out = run_fib(manual_frame(ASC_HIGH, ASC_LOW))
     rows = product_levels(out)
     try:
+        # a full cyclic gc pass must NOT destroy the pool behind the result's weakref while
+        # this test (the intended owner) is alive: run_fib registered it with the fixture-
+        # owned _HELPER_POOLS owner; without it this line fails exactly like the accepted-
+        # 051 run_new helper (evidence diag/probe4, own diag/probeG).
+        gc.collect()
         figure = out.plot()
         matched = set()
         for axis in figure.axes:
@@ -1036,6 +1350,26 @@ def test_plot_in_agg_draws_every_level_row():
                     if np.allclose(ydata[keep], want[finite], rtol=1e-12, atol=0.0):
                         matched.add(name)
         assert matched == set(LEVEL_NAMES), sorted(set(LEVEL_NAMES) - matched)
+    finally:
+        plt.close('all')
+
+
+def test_result_plot_survives_a_full_gc_pass_while_the_owner_fixture_lives():
+    """Added FIX1 control for the weakref pool-lifecycle family.
+
+    Without the explicit owner in run_fib/_helper_pool_owner, the unregistered pool is
+    unreachable and a full gc pass collects it, after which out.plot() raises
+    LTIException("Can't get the prices. The Indicators object has been destroyed.") —
+    reproduced deterministically in own diag/probeG and in the accepted-evidence
+    diag/probe4 for the 051 run_new helper. With the fixture-owned owner, the same gc
+    pass must be harmless and the plot must draw."""
+    out = run_fib(manual_frame(ASC_HIGH, ASC_LOW))
+    gc.collect()
+    try:
+        figure = out.plot()
+        assert any(len(axis.get_lines()) > 0 for axis in figure.axes), \
+            'the plotted figure must draw with the pool surviving the gc pass'
+        assert out.source_ohlcv().time is not None
     finally:
         plt.close('all')
 
