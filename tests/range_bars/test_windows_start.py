@@ -45,7 +45,8 @@ def test_time_begin_picks_first_candle_opening_at_or_after_boundary(clock, local
     rows = [(at('09:00'), 50.0, 50.0, 50.0, 50.0, 4.0)]
     rows += rows_from(swing_prices(), first='09:01')
     local_source([{(SYMBOL, '1m'): rows}])
-    pool = pools('2022-07-01T09:00:30', '2022-07-01T09:12')
+    # Include the final source candle, opening at 09:12 and closing at 09:13.
+    pool = pools('2022-07-01T09:00:30', '2022-07-01T09:13')
     bars = pool.range_bars(SYMBOL, range_size=1.0).OHLCV()
     expected = oracle_rows(rows[1:], 1.0)
     assert len(expected) > 0
@@ -151,7 +152,8 @@ def test_offline_table_matches_exchange_modes(clock, local_source, pools, offlin
     exchange_rows = [(at('09:00'), 50.0, 50.0, 50.0, 50.0, 4.0)]
     exchange_rows += rows_from(swing_prices(), first='09:01')
     local_source([{(SYMBOL, '1m'): exchange_rows}])
-    exchange_bars = pools('2022-07-01T09:00:30', '2022-07-01T09:12') \
+    # The last offline input candle closes at 09:13; compare the same closed history.
+    exchange_bars = pools('2022-07-01T09:00:30', '2022-07-01T09:13') \
         .range_bars(SYMBOL, range_size=1.0).OHLCV()
     flex_bars = pools().range_bars(SYMBOL, range_size=1.0, start='2022-07-01T09:00:30') \
         .OHLCV(at('09:00'), at('09:30'))
