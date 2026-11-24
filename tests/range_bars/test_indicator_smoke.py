@@ -38,6 +38,10 @@ EXPECTED_FIELDS = {
     'Chandelier': {'exit_short', 'exit_long'},
     'DonchianChannels': {'up_line', 'down_line', 'mid_line'},
     'EMA': {'ema'},
+    'FibonacciRetracement': {
+        'level_0', 'level_0_236', 'level_0_382', 'level_0_5', 'level_0_618', 'level_0_786',
+        'level_1', 'level_1_618', 'level_2_618', 'level_3_618', 'level_4_236',
+    },
     'HV': {'hv'},
     'Ichimoku': {'tenkan', 'kijun', 'senkou_a', 'senkou_b', 'chikou'},
     'Keltner': {'mid_line', 'up_line', 'down_line', 'width'},
