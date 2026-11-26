@@ -245,6 +245,41 @@ def test_derived_result_keeps_plot_context(historical, select, monkeypatch):
     assert_unchanged(bars, original)
 
 
+@pytest.mark.parametrize('entrypoint', ['plot', 'show'])
+@pytest.mark.parametrize('split', [0, 1, 3])
+def test_rejoined_slices_keep_plot_context(historical, monkeypatch, entrypoint, split):
+    pool, series, bars = historical
+    before = snapshot(bars)
+    left, right = bars[:split], bars[split:]
+    joined = left + right
+    assert type(joined) is type(bars)
+    assert joined.range_size == bars.range_size == WIDTH
+    assert_rows(joined, CLOSED)
+    for field in FIELDS:
+        assert joined.data[field].tobytes() == bars.data[field].tobytes(), field
+    assert (joined.symbol, joined.timeframe, joined.source) == (bars.symbol, bars.timeframe, bars.source)
+    forbid_calculation(monkeypatch, pool, series)
+    shown = []
+    monkeypatch.setattr(Figure, 'show', lambda fig: shown.append(fig))
+    if entrypoint == 'show':
+        joined.show()
+        assert len(shown) == 1
+        fig = shown[0]
+    else:
+        fig = joined.plot()
+    axis = price_axis(fig)
+    assert_labels(fig, axis)
+    assert_candles(axis, CLOSED)
+    assert_unchanged(bars, before)
+
+
+def test_rejoined_different_widths_do_not_claim_one_width(historical):
+    pool, _, bars = historical
+    different = pool.range_bars(SYMBOL, range_size=1.0, timeframe_low='1m').OHLCV()
+    with pytest.raises(ValueError, match='range_size'):
+        bars + different
+
+
 def test_empty_public_result_is_explained_and_has_no_candles(historical, monkeypatch):
     pool, series, _ = historical
     empty = series.OHLCV(START, START)

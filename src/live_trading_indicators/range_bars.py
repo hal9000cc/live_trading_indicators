@@ -162,6 +162,14 @@ class RangeBarsData(OHLCV_data):
     def get_copied_keys():
         return OHLCV_data.get_copied_keys() | {'range_size'}
 
+    def __add__(self, other):
+        if self.data.get('range_size') != other.data.get('range_size'):
+            raise ValueError('Cannot combine Range Bars with different range_size')
+        result = super().__add__(other)
+        if 'range_size' in self.data:
+            result.data['range_size'] = self.data['range_size']
+        return result
+
     def plot(self):
         return extra_module('.plotting').range_bars_plot(self)
 
