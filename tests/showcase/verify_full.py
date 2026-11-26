@@ -9,11 +9,41 @@ import argparse
 from datetime import datetime, timezone
 import math
 from pathlib import Path
+import subprocess
 
 import live_trading_indicators as lti
 
 from artifacts import assert_index, assert_outputs, charts, image_outputs, read_json, utc_window
 from tape import DAY, DURATIONS, digest, epoch_ms
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def assert_replay_metadata(saved, replay):
+    """Bind both executions to actual sources without rewriting historical HEADs."""
+    assert saved.keys() == replay.keys()
+    assert {k: v for k, v in saved.items() if k != "sourceIdentity"} == {
+        k: v for k, v in replay.items() if k != "sourceIdentity"}
+    expected_files = {str(p.relative_to(ROOT)): digest(p.read_bytes())
+                      for p in sorted((ROOT / "tools/examples").glob("*.py"))}
+    library = subprocess.check_output(
+        ["git", "rev-parse", "HEAD:src/live_trading_indicators"], cwd=ROOT, text=True).strip()
+    identities = [saved["sourceIdentity"], replay["sourceIdentity"]]
+    for identity in identities:
+        head = identity["headAtExecution"]
+        assert len(head) == 40 and all(c in "0123456789abcdef" for c in head)
+        for suffix, expected in (("^{tree}", identity["baseTreeAtExecution"]),
+                                 (":src/live_trading_indicators", library)):
+            actual = subprocess.check_output(["git", "rev-parse", head + suffix],
+                                             cwd=ROOT, text=True).strip()
+            assert actual == expected, "recorded execution Git identity differs"
+        assert identity["libraryTreeAtExecution"] == library
+        assert identity["libraryDiffSha256"] == digest(b""), "modified library at execution"
+        assert identity["files"] == expected_files, "execution launcher sources differ"
+    historical = {"headAtExecution", "baseTreeAtExecution"}
+    assert {k: v for k, v in identities[0].items() if k not in historical} == {
+        k: v for k, v in identities[1].items() if k not in historical}
 
 
 def check_market(snapshot, acquisition_sha):
@@ -60,7 +90,7 @@ def verify_full(run, snapshot, acquisition_sha, final_notebook, replay):
         assert i == row["cellIndex"] and cell["id"] == row["cellId"], name
         assert digest(image_outputs(cell)[0]) == row["sha256"], name
     executed = read_json(execution)
-    assert final["metadata"]["showcase"] == executed["metadata"]["showcase"]
+    assert_replay_metadata(final["metadata"]["showcase"], executed["metadata"]["showcase"])
     instructions = replay.read_text()
     assert source["source"].lower() in instructions.lower() or source["symbol"].lower() in instructions.lower()
     assert "full" in instructions and "snapshot" in instructions.lower()

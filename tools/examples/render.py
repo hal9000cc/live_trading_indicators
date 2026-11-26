@@ -1,6 +1,7 @@
 """Public LTI calculations and Figure styling for the showcase notebook."""
 
 import io
+from copy import copy
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ from cycler import cycler
 from IPython.display import Image, display
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as effects
 from matplotlib.ticker import MaxNLocator
 import numpy as np
 
@@ -215,6 +217,15 @@ def style(fig, example, symbol):
         mid, = [line for line in fig.axes[0].lines if line.get_label() == "supertrend_mid"]
         mid.set_color("#803e99")
         mid.set_linestyle("--")
+        mid.set_linewidth(2)
+        mid.set_zorder(10)
+        mid.set_path_effects([effects.Stroke(linewidth=3.5, foreground="white"), effects.Normal()])
+    if example == "StochRSI":
+        panel = fig.axes[-1]
+        panel.set_ylim(-8, 108)
+        panel.set_yticks([0, 20, 50, 80, 100])
+        for value in (0, 100):
+            panel.axhline(value, color="#667085", linewidth=0.6, linestyle=":", zorder=0)
     if example == "FibonacciRetracement":
         for line in fig.axes[0].lines:
             if line.get_label().startswith(("level_1_", "level_2_", "level_3_", "level_4_")):
@@ -243,6 +254,42 @@ def style(fig, example, symbol):
             axis.legend(handles, labels, loc="upper left", bbox_to_anchor=(1.02, 0.83),
                         borderaxespad=0, frameon=False, fontsize=10, labelspacing=0.25)
     axes[-1].set_xlabel("Time (UTC)")
+    if example == "StochRSI":
+        axes[-1].set_yticks([0, 20, 50, 80, 100])
+    if example == "FibonacciRetracement":
+        fibonacci_detail(fig)
+
+
+def fibonacci_detail(fig):
+    """Keep the full public overview and add a magnified view of its artists."""
+    price, volume = fig.axes
+    bounds = [collection.get_datalim(price.transData) for collection in price.collections]
+    lows = [box.ymin for box in bounds if np.isfinite(box.ymin)]
+    highs = [box.ymax for box in bounds if np.isfinite(box.ymax)]
+    lows.extend(patch.get_y() for patch in price.patches if hasattr(patch, "get_y"))
+    highs.extend(patch.get_y() + patch.get_height() for patch in price.patches
+                 if hasattr(patch, "get_height"))
+    low, high = min(lows), max(highs)
+    grid = fig.add_gridspec(3, 1, height_ratios=[2, 3, 1])
+    price.set_subplotspec(grid[0])
+    volume.set_subplotspec(grid[2])
+    detail = fig.add_subplot(grid[1], sharex=price)
+    for artists, add in ((price.lines, detail.add_line), (price.collections, detail.add_collection),
+                         (price.patches, detail.add_patch)):
+        for artist in artists:
+            duplicate = copy(artist)
+            duplicate.axes = None
+            duplicate.set_transform(detail.transData)
+            duplicate.set_clip_path(detail.patch)
+            add(duplicate)
+    margin = (high - low) * 0.08
+    detail.set_ylim(low - margin, high + margin)
+    detail.yaxis.set_major_locator(MaxNLocator(nbins=5))
+    detail.tick_params(labelbottom=False)
+    detail.grid(visible=True, linestyle=":")
+    price.set_ylabel("All levels")
+    detail.set_ylabel("Price detail")
+    fig.set_size_inches(8.6, 8)
 
 
 def style_volume_oscillator(fig):

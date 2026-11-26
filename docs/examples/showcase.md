@@ -65,5 +65,12 @@ and the SHA-256 of the saved notebook. If generated outputs are committed afterw
 be verified by comparing its notebook and launcher files with these hashes. Matplotlib and font versions may
 affect PNG bytes across environments.
 
+Execution HEAD and tree identify the checkout when the kernel ran; committing its generated notebook afterwards
+does not rewrite that history. The replay verifier validates each recorded Git identity and requires identical
+launcher file hashes and an unchanged library tree. It compares all other showcase metadata and every output PNG.
+The Fibonacci chart retains an overview of all eleven levels and adds a price detail panel from the same public
+Figure artists. The StochRSI panel leaves space beyond 0 and 100, and Supertrend's middle line has a contrasting
+outline. These presentation changes preserve the calculated series.
+
 Retain the outputs, snapshot, logs, index and receipts you need. After a successful seal, remove the working
 directory and its private cache, kernel configuration, and environment.

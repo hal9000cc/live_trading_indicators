@@ -43,6 +43,7 @@ def notebook_for(profile, snapshot, source, lti):
         f"# {title}\n\n"
         f'{snapshot["source"]} · **{snapshot["symbol"]}** · {snapshot["kind"]} input\n\n'
         f"Hourly display window: **{window[0]} to {window[1]}**, end exclusive. "
+        f"Calendar dates: {window[0][:10]} through {window[1][:10]} (end exclusive). "
         "All timestamps are UTC. The calculation uses earlier candles for warmup.\n\n"
         "See [the showcase guide](docs/examples/showcase.md) for the isolated Jupyter environment, "
         "snapshot and fresh-kernel replay commands. The launcher supplies the input and cache paths."
@@ -99,7 +100,7 @@ def produce(output, path, profile):
     if Path(lti.__file__).resolve().parent != ROOT / "src" / "live_trading_indicators":
         raise RuntimeError(f"Unexpected library import path: {lti.__file__}")
     client = NotebookClient(notebook, km=manager, timeout=180, startup_timeout=60,
-                            allow_errors=False, record_timing=False, shutdown_kernel="immediate")
+                            allow_errors=False, record_timing=False, shutdown_kernel="graceful")
     try:
         client.execute(cwd=str(ROOT), cleanup_kc=True)
     finally:
@@ -158,7 +159,8 @@ def isolated_env(runtime):
         "JUPYTER_CONFIG_DIR": str(runtime / "jupyter-config"), "JUPYTER_RUNTIME_DIR": str(runtime / "jupyter-runtime"),
         "JUPYTER_DATA_DIR": str(runtime / "jupyter-data"), "XDG_CACHE_HOME": str(runtime / "cache"),
         "XDG_CONFIG_HOME": str(runtime / "config"), "NUMBA_CACHE_DIR": str(runtime / "numba"),
-        "PYTHONPATH": str(ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+        "PYTHONPATH": os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), str(ROOT / "src")))),
+        "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
         "MPLBACKEND": "Agg", "TZ": "UTC", "PYDEVD_DISABLE_FILE_VALIDATION": "1",
     }
     return {**os.environ, **variables}, variables
