@@ -1,0 +1,261 @@
+"""Execute and export the LTI showcase using a fresh nbclient kernel."""
+
+import argparse
+from datetime import UTC, datetime
+import importlib.metadata
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from .snapshot import ARCHIVE_ORIGINS, acquire_binance, digest, load_snapshot, make_small, sha256, write_json
+from .verify import (
+    check_outputs, notebook_images, observe, process_identity, read_db, read_json, require_session_exited, seal,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
+KERNEL = "lti-showcase"
+SMALL_EXAMPLES = ("OHLCV", "MACD", "VolumeClusters", "RangeBars")
+NOTES = {
+    "FibonacciRetracement": "Eleven retracement and extension levels from the latest confirmed pivot pair.",
+    "OHLCVM": "The blue marks show the estimated highest-volume price bin in each hour.",
+    "VolumeClusters": (
+        "Each hourly column shows all estimated price bins from one-minute candles. "
+        "The color scale is volume per bin and the amber dot marks the highest-volume bin. "
+        "The lower panel shows total hourly volume. These are candle-based estimates of volume by price."
+    ),
+    "RangeBars": (
+        "The chart contains only Range Bars OHLCV. The x-axis shows sequential bar order. "
+        "Multiple bars can come from the same minute. Width is measured in the instrument's price units."
+    ),
+}
+
+
+def notebook_for(profile, snapshot, source, lti):
+    from nbformat import v4
+
+    names = SMALL_EXAMPLES if profile == "small" else (*lti.indicators_list(), "RangeBars")
+    window = snapshot["windows"]["display"]
+    title = "Live Trading Indicators showcase" if profile == "full" else "Live Trading Indicators small profile"
+    description = (
+        f"# {title}\n\n"
+        f'{snapshot["source"]} · **{snapshot["symbol"]}** · {snapshot["kind"]} input\n\n'
+        f"Hourly display window: **{window[0]} to {window[1]}**, end exclusive. "
+        "All timestamps are UTC. The calculation uses earlier candles for warmup.\n\n"
+        "See [the showcase guide](docs/examples/showcase.md) for the isolated Jupyter environment, "
+        "snapshot and fresh-kernel replay commands. The launcher supplies the input and cache paths."
+    )
+    cells = [v4.new_markdown_cell(description, id="introduction"),
+             v4.new_code_cell("from tools.examples.render import Showcase\n\nshowcase = Showcase()", id="setup")]
+
+    for example in names:
+        heading = "Range Bars" if example == "RangeBars" else example
+        note = NOTES.get(example, "")
+        cells.append(v4.new_markdown_cell(f"## {heading}" + (f"\n\n{note}" if note else ""),
+                                          id=f"about-{example}"))
+        cells.append(v4.new_code_cell(f"showcase.plot({example!r})", id=f"plot-{example}", metadata={
+            "tags": ["showcase-example", f"showcase:{example}"], "showcase": {"example": example},
+        }))
+    cells.append(v4.new_code_cell("showcase.finish()", id="finish"))
+    return v4.new_notebook(cells=cells, metadata={
+        "kernelspec": {"display_name": "LTI showcase (isolated)", "name": KERNEL, "language": "python"},
+        "showcase": source,
+    })
+
+
+def source_identity():
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+    return {"headAtExecution": git("rev-parse", "HEAD"), "baseTreeAtExecution": git("rev-parse", "HEAD^{tree}"),
+            "libraryTreeAtExecution": git("rev-parse", "HEAD:src/live_trading_indicators"),
+            "libraryDiffSha256": sha256(subprocess.check_output(
+                ["git", "diff", "--binary", "HEAD", "--", "src/live_trading_indicators"], cwd=ROOT)),
+            "files": {str(path.relative_to(ROOT)): digest(path) for path in
+                      sorted((ROOT / "tools/examples").glob("*.py"))}}
+
+
+def produce(output, path, profile):
+    from nbclient import NotebookClient
+    from jupyter_client import KernelManager
+    from jupyter_client.kernelspec import KernelSpecManager
+    import nbformat
+    import live_trading_indicators as lti
+
+    snapshot = load_snapshot(path)
+    provenance = {"profile": profile, "snapshotSha256": digest(path), "sourceIdentity": source_identity()}
+    notebook = notebook_for(profile, snapshot, provenance, lti)
+    kernel_dir = output / ".runtime" / "kernels" / KERNEL
+    kernel_dir.mkdir(parents=True)
+    write_json(kernel_dir / "kernel.json", {
+        "argv": [sys.executable, "-B", "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+        "display_name": "LTI showcase (isolated)", "language": "python",
+    })
+    manager = KernelManager(kernel_name=KERNEL, ip="127.0.0.1",
+                            connection_file=str(output / ".runtime" / "kernel-connection.json"),
+                            kernel_spec_manager=KernelSpecManager(kernel_dirs=[str(kernel_dir.parent)]))
+    if Path(lti.__file__).resolve().parent != ROOT / "src" / "live_trading_indicators":
+        raise RuntimeError(f"Unexpected library import path: {lti.__file__}")
+    client = NotebookClient(notebook, km=manager, timeout=180, startup_timeout=60,
+                            allow_errors=False, record_timing=False, shutdown_kernel="immediate")
+    try:
+        client.execute(cwd=str(ROOT), cleanup_kc=True)
+    finally:
+        nbformat.write(notebook, output / "executed.ipynb")
+    require_session_exited(read_json(output / "kernel.json"))
+    write_json(output / "producer.json", {"process": process_identity(), "executor": "nbclient",
+                                          "versions": {key: importlib.metadata.version(key) for key in
+                                                       ("nbclient", "nbformat", "ipykernel", "matplotlib", "numpy")}})
+    print(f"Fresh kernel exited; executed {len(notebook.cells)} cells", flush=True)
+
+
+def export(output, expected):
+    from PIL import Image, ImageDraw, ImageOps
+
+    notebook = output / "executed.ipynb"
+    provenance = read_json(notebook)["metadata"]["showcase"]
+    samples = list(notebook_images(notebook))
+    if [item["example"] for item, _ in samples] != list(expected):
+        raise ValueError("Executed chart order differs from the requested catalog")
+    (output / "png").mkdir()
+    records = []
+    for details, png in samples:
+        image = f"png/{details['example']}.png"
+        target = output / image
+        target.write_bytes(png)
+        with Image.open(target, formats=["PNG"]) as picture:
+            picture.verify()
+        with Image.open(target) as picture:
+            if all(low == high for low, high in picture.convert("RGB").getextrema()):
+                raise ValueError(f"Image is blank: {image}")
+        records.append({**details, "image": image, "sha256": sha256(png),
+                        "commit": provenance["sourceIdentity"]["headAtExecution"]})
+    index = {"schemaVersion": 1, **provenance, "notebookSha256": digest(notebook), "examples": records}
+    write_json(output / "index.json", index)
+    check_outputs(output, read_json(output / "index.json"))
+
+    for start in range(0, len(records), 8):
+        group = records[start:start + 8]
+        with Image.new("RGB", (1440, 450 * ((len(group) + 1) // 2)), "#e9edf2") as sheet:
+            draw = ImageDraw.Draw(sheet)
+            for position, record in enumerate(group):
+                with Image.open(output / record["image"]) as image:
+                    preview = ImageOps.contain(image.convert("RGB"), (690, 414))
+                left, top = (position % 2) * 720, (position // 2) * 450
+                draw.text((left + 15, top + 8), record["example"], fill="#233247", font_size=18)
+                sheet.paste(preview, (left + 15, top + 30))
+            sheet.save(output / f"contact-{start // 8 + 1:02d}.png")
+    return index
+
+
+def isolated_env(runtime):
+    home = runtime / "home"
+    home.mkdir()
+    variables = {
+        "HOME": str(home), "MPLCONFIGDIR": str(runtime / "matplotlib"), "IPYTHONDIR": str(runtime / "ipython"),
+        "JUPYTER_CONFIG_DIR": str(runtime / "jupyter-config"), "JUPYTER_RUNTIME_DIR": str(runtime / "jupyter-runtime"),
+        "JUPYTER_DATA_DIR": str(runtime / "jupyter-data"), "XDG_CACHE_HOME": str(runtime / "cache"),
+        "XDG_CONFIG_HOME": str(runtime / "config"), "NUMBA_CACHE_DIR": str(runtime / "numba"),
+        "PYTHONPATH": str(ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+        "MPLBACKEND": "Agg", "TZ": "UTC", "PYDEVD_DISABLE_FILE_VALIDATION": "1",
+    }
+    return {**os.environ, **variables}, variables
+
+
+def run(output, path, profile):
+    from nbformat import read
+
+    snapshot = load_snapshot(path)
+    if profile == "full" and snapshot["kind"] != "market":
+        raise ValueError("The full profile requires a market snapshot")
+    expected_identity = source_identity()
+    output.mkdir()
+    runtime = output / ".runtime"
+    runtime.mkdir()
+    env, recorded = isolated_env(runtime)
+    recorded.update(SHOWCASE_SNAPSHOT=str(path), SHOWCASE_OUTPUT=str(output), SHOWCASE_PROFILE=profile)
+    env.update(recorded)
+    argv = [sys.executable, "-B", "-m", "tools.examples.showcase", "_produce",
+            "--snapshot", str(path), "--output", str(output), "--profile", profile]
+    parent = process_identity()
+    with (output / "producer.log").open("wb") as log:
+        child = subprocess.Popen(argv, env=env, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+        producer = process_identity(child.pid)
+        write_json(output / "launch.json",
+                   {"argv": argv, "cwd": str(ROOT), "env": recorded,
+                    "parent": parent, "producer": producer, "startedAt": datetime.now(UTC).isoformat()})
+        status = child.wait()
+    write_json(output / "producer-exit.json", {"process": producer, "exitCode": status})
+    if status != 0:
+        raise RuntimeError(f"Notebook producer exited {status}; see {output / 'producer.log'}")
+
+    require_session_exited(producer)
+    kernel = read_json(output / "kernel.json")
+    require_session_exited(kernel)
+    if producer != read_json(output / "producer.json")["process"]:
+        raise RuntimeError("Producer identity changed")
+    if profile == "small":
+        expected = SMALL_EXAMPLES
+    else:
+        # Derive the expected catalog independently of the saved notebook cells.
+        expected = (*sorted(path.stem for path in (ROOT / "src/live_trading_indicators/indicators_set").glob("*.py")
+                            if not path.stem.startswith("_")), "RangeBars")
+    with (output / "executed.ipynb").open() as file:
+        read(file, as_version=4)
+    index = export(output, expected)
+    if index["sourceIdentity"] != expected_identity or source_identity() != expected_identity:
+        raise RuntimeError("Execution source changed during launch")
+    if digest(path) != index["snapshotSha256"]:
+        raise RuntimeError("Snapshot digest changed during launch")
+    write_json(output / "run.json", {
+        "profile": profile, "parent": parent, "producer": producer, "kernel": kernel, "producerExit": status,
+        "producerExited": True, "kernelExited": True, "completedAt": datetime.now(UTC).isoformat(),
+        "sourceIdentity": index["sourceIdentity"], "snapshotSha256": index["snapshotSha256"],
+        "databaseSha256": digest(output / "cache.sqlite3"), "notebookSha256": index["notebookSha256"],
+    })
+    print(f"{profile}: {len(index['examples'])} images verified against saved notebook bytes", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["run", "read-db", "observe", "seal", "make-small", "acquire-binance",
+                                           "_produce"])
+    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile", choices=["small", "full"])
+    parser.add_argument("--archives", type=Path)
+    parser.add_argument("--archive-host", choices=ARCHIVE_ORIGINS, default="vision")
+    args = parser.parse_args()
+    output = args.output.resolve()
+    if args.command == "make-small":
+        make_small(output)
+        return
+    if args.command == "acquire-binance":
+        if args.archives is None:
+            parser.error("--archives is required to preserve archive provenance")
+        acquire_binance(output, args.archives.resolve(), args.archive_host)
+        return
+    if args.snapshot is None:
+        parser.error("--snapshot is required")
+    snapshot = args.snapshot.resolve(strict=True)
+    if args.command in {"run", "_produce"}:
+        if args.profile is None:
+            parser.error("--profile is required")
+        operation = run if args.command == "run" else produce
+        operation(output, snapshot, args.profile)
+    elif args.command == "observe":
+        with TemporaryDirectory(prefix="observer-", dir=output) as temporary:
+            env, _ = isolated_env(Path(temporary))
+            os.environ.update(env)
+            sys.path.insert(0, str(ROOT / "src"))
+            observe(snapshot, output)
+    else:
+        operation = read_db if args.command == "read-db" else seal
+        operation(snapshot, output)
+
+
+if __name__ == "__main__":
+    main()
