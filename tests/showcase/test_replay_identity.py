@@ -33,3 +33,17 @@ def test_replay_rejects_falsified_execution_source_identity(field):
     forged["sourceIdentity"][field] = {} if field == "files" else "0" * 64
     with pytest.raises(AssertionError):
         assert_replay_metadata(original, forged)
+
+
+@pytest.mark.parametrize("forged_execution", ["saved", "replay"])
+def test_replay_rejects_git_tree_in_place_of_execution_commit(forged_execution):
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    original = metadata(head)
+    forged = deepcopy(original)
+    tree = forged["sourceIdentity"]["baseTreeAtExecution"]
+    assert subprocess.check_output(["git", "cat-file", "-t", tree], cwd=ROOT,
+                                   text=True).strip() == "tree"
+    forged["sourceIdentity"]["headAtExecution"] = tree
+    saved, replay = (forged, original) if forged_execution == "saved" else (original, forged)
+    with pytest.raises(AssertionError, match="execution HEAD must be a commit"):
+        assert_replay_metadata(saved, replay)

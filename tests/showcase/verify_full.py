@@ -33,6 +33,9 @@ def assert_replay_metadata(saved, replay):
     for identity in identities:
         head = identity["headAtExecution"]
         assert len(head) == 40 and all(c in "0123456789abcdef" for c in head)
+        object_type = subprocess.check_output(["git", "cat-file", "-t", head],
+                                              cwd=ROOT, text=True).strip()
+        assert object_type == "commit", "execution HEAD must be a commit"
         for suffix, expected in (("^{tree}", identity["baseTreeAtExecution"]),
                                  (":src/live_trading_indicators", library)):
             actual = subprocess.check_output(["git", "rev-parse", head + suffix],
