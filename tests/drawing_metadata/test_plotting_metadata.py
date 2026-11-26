@@ -294,7 +294,13 @@ def test_vc_and_adl_plot_declared_additions(regular_pool, minute_pool, monkeypat
     fig = displayed.plot()
     assert len(fig.axes) == 3
     centered = date2num(displayed.time + np.timedelta64(30, "m"))
-    assert_source_background(fig, displayed, displayed, times=centered)
+    # TASK-054 adds transparent heatmap overlays; the regular OHLCV artist
+    # widths and filled colors remain pinned by assert_source_background above.
+    # Compare every price and interval center without requiring a wick rectangle.
+    from volume_clusters_plot.test_public_plot import check_overlays
+    ends = np.array([displayed.timeframe.next_bar_time(t) for t in displayed.time],
+                    dtype=displayed.time.dtype)
+    check_overlays(fig, displayed.data, ends)
     (peak,) = fig.axes[0].lines
     assert peak.get_label() == "mv_price"
     np.testing.assert_array_equal(peak.get_ydata(), vc.mv_price[-5:])

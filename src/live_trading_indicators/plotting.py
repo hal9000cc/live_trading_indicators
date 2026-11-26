@@ -91,7 +91,7 @@ def indicator_data_plot(indicator_data):
         plot_ohlcv(ax_price, timeframe, time, opening, high, low, closing)
         plot_volumes(ax_volume, timeframe, time, opening, closing, volumes)
     else:
-        fig.subplots_adjust(left=0.13, bottom=0.16, top=0.79)
+        fig.subplots_adjust(left=0.13, bottom=0.16, top=0.79, hspace=0.16)
         end_time = np.array([timeframe.next_bar_time(start) for start in time], dtype=time.dtype)
         start, end = mpl.dates.date2num(time), mpl.dates.date2num(end_time)
         centers = time + (end_time - time) // 2

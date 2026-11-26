@@ -209,7 +209,18 @@ def check_overlays(figure, expected, ends):
         body = (x, min(opening, close), max(opening, close))
         wick = (x, low, high)
         assert any(np.allclose(actual, body, rtol=0, atol=DATE_ATOL) for actual in bodies), body
-        assert any(np.allclose(actual, wick, rtol=0, atol=DATE_ATOL) for actual in bodies + wicks), wick
+        # A wick may be drawn in one piece or as two shadows adjoining the body.
+        # Require the exact full interval, with no gaps or prices outside low..high.
+        pieces = sorted((bottom, top) for center, bottom, top in bodies + wicks
+                        if abs(center - x) <= DATE_ATOL)
+        assert pieces, wick
+        covered = low
+        assert abs(pieces[0][0] - low) <= DATE_ATOL, (wick, pieces)
+        for bottom, top in pieces:
+            assert low - DATE_ATOL <= bottom <= top <= high + DATE_ATOL, (wick, pieces)
+            assert bottom <= covered + DATE_ATOL, (wick, pieces)
+            covered = max(covered, top)
+        assert abs(covered - high) <= DATE_ATOL, (wick, pieces)
     bars = sorted(rectangles(volume))
     np.testing.assert_allclose([x for x, _, _ in bars], centers, rtol=0, atol=DATE_ATOL)
     np.testing.assert_array_equal([low for _, low, _ in bars], np.zeros(len(centers)))
