@@ -73,11 +73,12 @@ def centers(patches):
     return np.array([p.get_x() + p.get_width() / 2 for p in patches])
 
 
-def assert_source_background(fig, quotes, result):
+def assert_source_background(fig, quotes, result, *, times=None):
     price, volume = fig.axes[:2]
     assert price.get_shared_x_axes().joined(price, volume)
     assert isinstance(fig.canvas, FigureCanvasAgg)
-    times = date2num(result.time)
+    if times is None:
+        times = date2num(result.time)
     for axis, widths in ((price, (0.8, 0.2)), (volume, (0.8,))):
         for width in widths:
             patches = [patch for patch in axis.patches
@@ -289,9 +290,11 @@ def test_vc_and_adl_plot_declared_additions(regular_pool, minute_pool, monkeypat
         pytest.fail("VolumeClusters must plot its own OHLCV")
 
     monkeypatch.setattr(type(vc), "source_ohlcv", reject_source)
-    fig = vc[-5:].plot()
-    assert len(fig.axes) == 2
-    assert_source_background(fig, vc[-5:], vc[-5:])
+    displayed = vc[-5:]
+    fig = displayed.plot()
+    assert len(fig.axes) == 3
+    centered = date2num(displayed.time + np.timedelta64(30, "m"))
+    assert_source_background(fig, displayed, displayed, times=centered)
     (peak,) = fig.axes[0].lines
     assert peak.get_label() == "mv_price"
     np.testing.assert_array_equal(peak.get_ydata(), vc.mv_price[-5:])
