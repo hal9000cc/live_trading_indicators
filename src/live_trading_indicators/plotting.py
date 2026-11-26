@@ -2,7 +2,9 @@ import numpy as np
 from packaging import version
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-from matplotlib import ticker
+from matplotlib import patheffects, ticker
+from matplotlib.collections import LineCollection, PolyCollection
+from matplotlib.colors import ListedColormap, Normalize
 from .constants import TIME_TYPE_UNIT
 from .drawing_metadata import LAYER_ROLES, OHLCV_LAYERS, layer_roles
 from .exceptions import LTIException
@@ -51,6 +53,7 @@ def indicator_data_plot(indicator_data):
 
     metadata = indicator_data.drawing_metadata()
     candles, volume, panels = _plot_layout(metadata)
+    clusters = next((layer for layer in panels['price'] if layer['kind'] == 'volume_clusters'), None)
 
     plt.rcParams['axes.axisbelow'] = True
 
@@ -61,7 +64,10 @@ def indicator_data_plot(indicator_data):
     ax_price, ax_volume = axis[:2]
     plt.subplots_adjust(hspace=0)
 
-    cdf = mpl.dates.ConciseDateFormatter(ax_price.xaxis.get_major_locator())
+    if clusters is not None:
+        ax_price.xaxis_date(tz='UTC')
+    cdf = mpl.dates.ConciseDateFormatter(ax_price.xaxis.get_major_locator(),
+                                        tz='UTC' if clusters is not None else None)
     ax_price.xaxis.set_major_formatter(cdf)
 
     timeframe = indicator_data.timeframe
@@ -77,15 +83,33 @@ def indicator_data_plot(indicator_data):
     candle_data = indicator_data.data if candles is not None else background.data
     candles = candles or OHLCV_LAYERS[0]
     opening, high, low, closing = (candle_data[candles[role]] for role in LAYER_ROLES['candles'])
-    plot_ohlcv(ax_price, timeframe, time, opening, high, low, closing)
 
     volume_data = indicator_data.data if volume is not None else background.data
     volume = volume or OHLCV_LAYERS[1]
-    plot_volumes(ax_volume, timeframe, time, opening, closing, volume_data[volume['field']])
+    volumes = volume_data[volume['field']]
+    if clusters is None:
+        plot_ohlcv(ax_price, timeframe, time, opening, high, low, closing)
+        plot_volumes(ax_volume, timeframe, time, opening, closing, volumes)
+    else:
+        fig.subplots_adjust(left=0.13, bottom=0.16, top=0.79)
+        end_time = np.array([timeframe.next_bar_time(start) for start in time], dtype=time.dtype)
+        start, end = mpl.dates.date2num(time), mpl.dates.date2num(end_time)
+        centers = time + (end_time - time) // 2
+        _plot_cluster_columns(ax_price, start, end, indicator_data.data, clusters)
+        _plot_cluster_candles(ax_price, centers, end - start, opening, high, low, closing)
+        peak = clusters['peak']
+        ax_price.plot(centers, indicator_data.data[peak], linestyle='none', marker='o', markersize=3.5,
+                      color='#efab2e', markeredgecolor='#25222b', markeredgewidth=0.65, zorder=5, label=peak)
+        plot_volumes(ax_volume, timeframe, centers, opening, closing, volumes, width_bar=(end - start) * 0.8)
+        ax_volume.set_ylim(bottom=0)
+        if volumes.size and np.all(volumes == 0):
+            ax_volume.set_yticks([0])
+        ax_volume.set_xlabel('Time (UTC)')
 
     for ax, layers in zip(axis, panels.values()):
         for layer in layers:
-            _plot_layer(ax, timeframe, time, indicator_data.data, layer)
+            if layer is not clusters:
+                _plot_layer(ax, timeframe, time, indicator_data.data, layer)
 
     need_legend = False
     for i_ax, ax in enumerate(axis):
@@ -96,24 +120,37 @@ def indicator_data_plot(indicator_data):
             ax_label = 'Price'
         elif i_ax == 1:
             ax_label = 'Volume'
-            ax.yaxis.set_major_formatter(volume_major_formatter)
+            if clusters is None:
+                ax.yaxis.set_major_formatter(volume_major_formatter)
         elif i_ax > 1:
             ax_label = indicator_data.name
         else:
             ax_label = None
 
-        if ax_label:
+        if clusters is not None and i_ax < 2:
+            ax.set_ylabel(ax_label)
+        elif ax_label:
             ax.text(0.99, 0.97, ax_label, transform=ax.transAxes, verticalalignment='top', horizontalalignment='right')
 
         handles, labels = ax.get_legend_handles_labels()
         if len(handles) > 0:
             if need_legend or len(handles) >= (2 if i_ax > 0 and len(axis) < 4 else 1):
-                ax.legend(loc='upper left', framealpha=0.5)
+                if clusters is not None and i_ax == 0:
+                    labels = ['Price of highest-volume bin (mv_price)' if label == clusters['peak'] else label
+                              for label in labels]
+                    ax.legend(handles, labels, loc='lower left', bbox_to_anchor=(0, 1),
+                              borderaxespad=0, frameon=False, fontsize='small')
+                else:
+                    ax.legend(loc='upper left', framealpha=0.5)
                 need_legend = True
 
     parameters = indicator_data.data.get('parameters')
     if parameters is not None:
-        ax_price.set_title(', '.join([f'{key}={_parameter_repr(value)}' for key, value in parameters.items()]), fontsize='small')
+        subtitle = ', '.join(f'{key}={_parameter_repr(value)}' for key, value in parameters.items())
+        if clusters is None:
+            ax_price.set_title(subtitle, fontsize='small')
+        else:
+            fig.text(0.5, 0.91, subtitle, ha='center', va='top', fontsize='small')
 
     if isinstance(indicator_data, OHLCV_data):
         title = f'{symbol} {timeframe!s} [{source}]'
@@ -155,9 +192,7 @@ def _plot_layout(metadata):
         if kind not in LAYER_ROLES:
             continue
 
-        role = next(iter(layer_roles(layer)), None)
-        if kind == 'volume_clusters':
-            role = 'peak'
+        role = 'peak' if kind == 'volume_clusters' else next(iter(layer_roles(layer)), None)
         scale = series[layer[role]]['scale'] if role is not None else layer['scale']
         panel = layer.get('panel') or scale or layer.get('group') or 'price'
         panels.setdefault(panel, []).append(layer)
@@ -219,6 +254,64 @@ def _plot_layer(axis, timeframe, time, data, layer):
         axis.plot(time, data[peak], label=peak)
 
 
+def _plot_cluster_columns(axis, start, end, data, layer):
+    edges, weights = data[layer['edges']], data[layer['weights']]
+    low, high = edges[:, :-1], edges[:, 1:]
+    present = np.isfinite(weights) & np.isfinite(low) & np.isfinite(high)
+
+    rows, bins = np.nonzero(present & (low != high))
+    left, right = start[rows], end[rows]
+    bottom, top = low[rows, bins], high[rows, bins]
+    vertices = np.stack((np.column_stack((left, bottom)), np.column_stack((right, bottom)),
+                         np.column_stack((right, top)), np.column_stack((left, top))), axis=1)
+    cell_weights = weights[rows, bins]
+
+    rows, bins = np.nonzero(present & (low == high) & (weights != 0))
+    # Coincident strokes in one column represent their combined volume.
+    positions, groups = np.unique(np.column_stack((rows, low[rows, bins])), axis=0, return_inverse=True)
+    stroke_weights = np.bincount(groups, weights=weights[rows, bins])
+    rows, prices = positions[:, 0].astype(int), positions[:, 1]
+    segments = np.stack((np.column_stack((start[rows], prices)), np.column_stack((end[rows], prices))), axis=1)
+
+    maximum = max(cell_weights.max(initial=0), stroke_weights.max(initial=0))
+    norm = Normalize(vmin=0, vmax=maximum)
+    cmap = plt.get_cmap('viridis')
+    cells = PolyCollection(vertices, array=cell_weights, norm=norm, cmap=cmap, edgecolors='none', zorder=0.5)
+    axis.add_collection(cells)
+    if len(segments):
+        axis.add_collection(LineCollection(segments, array=stroke_weights, norm=norm, cmap=cmap,
+                                           linewidths=2.8, zorder=1.5))
+    axis.autoscale_view()
+
+    fig = axis.figure
+    colorbar_options = {'ax': fig.axes, 'pad': 0.025, 'fraction': 0.07, 'label': 'Volume per price bin'}
+    if maximum == 0:
+        # A Matplotlib colorbar expands a singular norm. Keep the data norm at zero
+        # and show its one color with a single tick instead.
+        colorbar_cmap = ListedColormap([cmap(0.0)])
+        cells_for_scale = mpl.cm.ScalarMappable(norm=Normalize(-0.5, 0.5), cmap=colorbar_cmap)
+        colorbar = fig.colorbar(cells_for_scale, ticks=[0], **colorbar_options)
+        colorbar.ax.set_title('Zero volume' if present.any() else 'No finite bins', fontsize='small')
+    else:
+        fig.colorbar(cells, **colorbar_options)
+
+
+def _plot_cluster_candles(axis, centers, widths, opening, high, low, closing):
+    bottom = np.minimum(opening, closing)
+    top = np.maximum(opening, closing)
+    present = np.isfinite(bottom) & np.isfinite(top) & np.isfinite(low) & np.isfinite(high)
+    up = closing > opening
+    outline = [patheffects.withStroke(linewidth=2.1, foreground='white')]
+    for mask, color in ((present & up, '#163f2d'), (present & ~up, '#7b231f')):
+        if not mask.any():
+            continue
+        x = centers[mask]
+        axis.vlines(x, low[mask], bottom[mask], colors=color, linewidths=0.8, path_effects=outline, zorder=3)
+        axis.vlines(x, top[mask], high[mask], colors=color, linewidths=0.8, path_effects=outline, zorder=3)
+        axis.bar(x, top[mask] - bottom[mask], bottom=bottom[mask], width=widths[mask] * 0.48,
+                 facecolor='none', edgecolor=color, linewidth=0.8, path_effects=outline, zorder=3)
+
+
 def plot_ohlcv(axis, timeframe, time, open, high, low, close):
 
     ix_up_candles = close > open
@@ -245,14 +338,16 @@ def plot_ohlcv(axis, timeframe, time, open, high, low, close):
                  color=COLOR_DOWN, width=width_tail)
 
 
-def plot_volumes(axis, timeframe, time, open, close, volume):
+def plot_volumes(axis, timeframe, time, open, close, volume, *, width_bar=None):
 
-    width_bar = np.timedelta64(int(timeframe.approx_value * 0.8), TIME_TYPE_UNIT)
+    if width_bar is None:
+        width_bar = np.timedelta64(int(timeframe.approx_value * 0.8), TIME_TYPE_UNIT)
+    widths = np.broadcast_to(width_bar, time.shape)
 
     ix_up_candles = close > open
     ix_down_candles = ~ix_up_candles
 
     if np.any(ix_up_candles):
-        axis.bar(time[ix_up_candles], volume[ix_up_candles], color=COLOR_UP, width=width_bar)
+        axis.bar(time[ix_up_candles], volume[ix_up_candles], color=COLOR_UP, width=widths[ix_up_candles])
     if np.any(ix_down_candles):
-        axis.bar(time[ix_down_candles], volume[ix_down_candles], color=COLOR_DOWN, width=width_bar)
+        axis.bar(time[ix_down_candles], volume[ix_down_candles], color=COLOR_DOWN, width=widths[ix_down_candles])

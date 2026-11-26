@@ -155,6 +155,17 @@ bb.show()
 ![live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h](https://raw.githubusercontent.com/hal9000cc/live_trading_indicators/stable/images/bb_show_example.png "live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h")
 You can find other examples of charts [here](https://github.com/hal9000cc/live_trading_indicators/blob/stable/examples_show.ipynb).
 
+`VolumeClusters` plots the volume distribution estimated from lower-timeframe OHLCV.
+Each column spans the actual bar interval, including calendar bars. Candles and
+the highest-volume bin price (`mv_price`) are centered in each column, with the
+original candle volumes on the lower panel. The **Volume per price bin** scale
+is linear and shared by all visible columns. Zero-volume bins use the bottom
+color, with a single zero tick when all shown weights are zero. Missing bins
+are transparent. A nonzero bin whose edges coincide
+appears as a stroke at that price. Coincident strokes in the same column use
+their combined volume on the same color scale. The distribution estimates volume
+from OHLCV and does not supply trade-level prices or bid/ask volume.
+
 ### Reading drawing metadata
 
 `IndicatorData` and `OHLCV_data` expose `drawing_metadata()` on both full results and slices.
