@@ -5,7 +5,9 @@ import json
 
 from matplotlib import pyplot as plt
 from matplotlib.collections import LineCollection
+from matplotlib.colors import to_rgba
 from matplotlib.dates import date2num
+from matplotlib.patches import Rectangle
 from matplotlib.figure import Figure
 import numpy as np
 import pytest
@@ -198,29 +200,64 @@ def check_overlays(figure, expected, ends):
     (peak,) = [line for line in price.lines if line.get_label() == "mv_price"]
     np.testing.assert_allclose(peak.get_xdata(orig=False), centers, rtol=0, atol=DATE_ATOL)
     np.testing.assert_array_equal(peak.get_ydata(), expected["mv_price"])
-    bodies, wicks = rectangles(price), []
-    for line in price.collections:
-        if isinstance(line, LineCollection) and line.get_array() is None:
-            for points in line.get_segments():
-                (left, low), (right, high) = points
-                if abs(left - right) <= DATE_ATOL:
-                    wicks.append((left, min(low, high), max(low, high)))
-    for x, opening, high, low, close in zip(centers, *(expected[key] for key in ("open", "high", "low", "close"))):
-        body = (x, min(opening, close), max(opening, close))
-        wick = (x, low, high)
-        assert any(np.allclose(actual, body, rtol=0, atol=DATE_ATOL) for actual in bodies), body
-        # A wick may be drawn in one piece or as two shadows adjoining the body.
-        # Require the exact full interval, with no gaps or prices outside low..high.
-        pieces = sorted((bottom, top) for center, bottom, top in bodies + wicks
-                        if abs(center - x) <= DATE_ATOL)
-        assert pieces, wick
+    def direction(rgba, rising):
+        red, green, blue, alpha = to_rgba(rgba)
+        assert alpha > 0, "invisible candle color"
+        # The retained OHLC convention is green for rising, red otherwise.
+        # Do not prescribe the particular shade used against the heatmap.
+        if rising:
+            assert green > max(red, blue), "wrong rising-candle direction"
+        else:
+            assert red > max(green, blue), "wrong falling-candle direction"
+
+    bodies = [p for p in price.patches if p.get_visible()]
+    finite = np.isfinite(np.column_stack([expected[k] for k in ("open", "high", "low", "close")])).all(axis=1)
+    assert len(bodies) == int(finite.sum()), "unexpected or missing candle body"
+    wicks = []
+    for artist in price.collections:
+        if artist.get_array() is not None or not artist.get_visible():
+            continue
+        assert isinstance(artist, LineCollection), "unexpected candle artist"
+        colors, widths = artist.get_colors(), artist.get_linewidths()
+        for i, points in enumerate(artist.get_segments()):
+            assert points.shape == (2, 2), "unexpected candle shadow"
+            color, width = colors[i % len(colors)], widths[i % len(widths)]
+            if width <= 0 or color[3] <= 0:
+                continue  # Invisible segments cannot cover an OHLC interval.
+            (left, bottom), (right, top) = points
+            assert abs(left - right) <= DATE_ATOL, "nonvertical candle shadow"
+            matches = np.flatnonzero(finite & np.isclose(centers, left, rtol=0, atol=DATE_ATOL))
+            assert len(matches) == 1, "shadow outside a candle center"
+            j = matches[0]
+            direction(color, expected["close"][j] > expected["open"][j])
+            wicks.append((left, min(bottom, top), max(bottom, top)))
+    for j in np.flatnonzero(finite):
+        x, opening, high, low, close = (centers[j], *(expected[key][j] for key in ("open", "high", "low", "close")))
+        matches = [p for p in bodies if isinstance(p, Rectangle) and
+                   abs(p.get_x() + p.get_width()/2 - x) <= DATE_ATOL]
+        assert len(matches) == 1, "unexpected or missing candle center"
+        patch = matches[0]
+        bodies.remove(patch)
+        assert np.isfinite(patch.get_width()) and patch.get_width() > 0
+        np.testing.assert_allclose([patch.get_y(), patch.get_y() + patch.get_height()],
+                                   [min(opening, close), max(opening, close)], rtol=0, atol=DATE_ATOL)
+        stroke = patch.get_linewidth() > 0 and patch.get_edgecolor()[3] > 0
+        fill = patch.get_fill() and patch.get_facecolor()[3] > 0 and patch.get_height() > 0
+        assert stroke or fill, "invisible candle body"
+        if stroke:
+            direction(patch.get_edgecolor(), close > opening)
+        if fill:
+            direction(patch.get_facecolor(), close > opening)
+        pieces = sorted([(min(opening, close), max(opening, close)),
+                         *((bottom, top) for center, bottom, top in wicks if abs(center-x) <= DATE_ATOL)])
         covered = low
-        assert abs(pieces[0][0] - low) <= DATE_ATOL, (wick, pieces)
+        assert abs(pieces[0][0] - low) <= DATE_ATOL, (low, pieces)
         for bottom, top in pieces:
-            assert low - DATE_ATOL <= bottom <= top <= high + DATE_ATOL, (wick, pieces)
-            assert bottom <= covered + DATE_ATOL, (wick, pieces)
+            assert low - DATE_ATOL <= bottom <= top <= high + DATE_ATOL, (low, high, pieces)
+            assert bottom <= covered + DATE_ATOL, (low, high, pieces)
             covered = max(covered, top)
-        assert abs(covered - high) <= DATE_ATOL, (wick, pieces)
+        assert abs(covered - high) <= DATE_ATOL, (high, pieces)
+    assert not bodies, "unmatched candle body"
     bars = sorted(rectangles(volume))
     np.testing.assert_allclose([x for x, _, _ in bars], centers, rtol=0, atol=DATE_ATOL)
     np.testing.assert_array_equal([low for _, low, _ in bars], np.zeros(len(centers)))
@@ -283,3 +320,47 @@ def test_explicit_missing_cells_and_peak_gap(read_case, monkeypatch):
     (figure,) = render(out, pool, source, monkeypatch)
     check_bins(figure, expected, case.ends)
     check_overlays(figure, expected, case.ends)
+
+
+@pytest.mark.parametrize("mutation", ["valid", "whole-wick", "hidden-shadows", "extra-body",
+                                       "reverse-direction", "gap", "overshoot", "invisible-body"])
+def test_overlay_comparator_rejects_corrupted_public_candles(read_case, monkeypatch, mutation):
+    case = monthly()
+    out, pool, source = read_case(case)
+    (figure,) = render(out, pool, source, monkeypatch)
+    price = figure.axes[0]
+    shadows = [p for p in price.collections if isinstance(p, LineCollection) and p.get_array() is None]
+    assert shadows, "nonvacuous shadow mutation"
+    if mutation == "hidden-shadows":
+        for artist in shadows:
+            artist.set_visible(False)
+    elif mutation == "extra-body":
+        price.bar(date2num(out.time[1]), 1, bottom=11, width=3, edgecolor="red", facecolor="none")
+    elif mutation == "reverse-direction":
+        assert np.all(out.close > out.open), "nonvacuous direction mutation"
+        for body in price.patches:
+            body.set_edgecolor("red")
+    elif mutation == "invisible-body":
+        price.patches[0].set_alpha(0)
+    elif mutation == "whole-wick":
+        centers = (date2num(case.expected["time"]) + date2num(case.ends))/2
+        shadows[0].set_segments([[(x, lo), (x, hi)] for x, lo, hi in
+                                 zip(centers, case.expected["low"], case.expected["high"])])
+        for artist in shadows[1:]:
+            artist.set_segments([])
+    elif mutation in ("gap", "overshoot"):
+        changed = False
+        for artist in shadows:
+            segments = artist.get_segments()
+            for segment in segments:
+                if np.isclose(segment[0, 1], 10):
+                    segment[0 if mutation == "overshoot" else 1, 1] -= 0.25
+                    changed = True
+            artist.set_segments(segments)
+        assert changed, "nonvacuous shadow mutation"
+    figure.canvas.draw()
+    if mutation in ("valid", "whole-wick"):
+        check_overlays(figure, case.expected, case.ends)
+    else:
+        with pytest.raises(AssertionError):
+            check_overlays(figure, case.expected, case.ends)
