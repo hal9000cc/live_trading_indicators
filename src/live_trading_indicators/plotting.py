@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 import numpy as np
 from packaging import version
 import matplotlib as mpl
@@ -9,6 +11,9 @@ from .constants import TIME_TYPE_UNIT
 from .drawing_metadata import LAYER_ROLES, OHLCV_LAYERS, layer_roles
 from .exceptions import LTIException
 from .indicator_data import OHLCV_data
+
+if TYPE_CHECKING:
+    from .range_bars import RangeBarsData
 
 MATPLOTLIB_VERSION_REQUIRED = '3.5.1'
 
@@ -312,29 +317,67 @@ def _plot_cluster_candles(axis, centers, widths, opening, high, low, closing):
                  facecolor='none', edgecolor=color, linewidth=0.8, path_effects=outline, zorder=3)
 
 
-def plot_ohlcv(axis, timeframe, time, open, high, low, close):
+def range_bars_plot(bars: 'RangeBarsData'):
+    fig, axis = plt.subplots(figsize=(8, 4.8), dpi=200, constrained_layout=True)
+    title = (f'Range Bars · {bars.symbol}\n'
+             f'Range size: {bars.range_size} (price units) · Source timeframe: {bars.timeframe}')
+    axis.set_title(title)
+    fig.canvas.manager.set_window_title(f'live_trading_indicators - Range Bars · {bars.symbol}')
+    axis.set_xlabel('Range bar order')
+    axis.set_ylabel('Price')
+    axis.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+    axis.set_axisbelow(True)
+    axis.grid(visible=True, linestyle=':')
 
+    if len(bars):
+        order = np.arange(len(bars))
+        axis.use_sticky_edges = False
+        _plot_candles(axis, order, bars.open, bars.high, bars.low, bars.close, 0.8, 0.2, show_doji=True)
+        axis.margins(y=0.05)
+        if len(bars) == 1:
+            axis.set_xticks([0])
+            axis.set_xlim(-1.5, 1.5)
+        else:
+            axis.set_xlim(-0.6, len(bars) - 0.4)
+    else:
+        axis.set_xticks([])
+        axis.set_yticks([])
+        axis.text(0.5, 0.5, 'No Range Bars', transform=axis.transAxes, ha='center', va='center')
+
+    return fig
+
+
+def plot_ohlcv(axis, timeframe, time, open, high, low, close):
+    width_bar = np.timedelta64(int(timeframe.approx_value * 0.8), TIME_TYPE_UNIT)
+    width_tail = np.timedelta64(int(timeframe.approx_value * 0.2), TIME_TYPE_UNIT)
+    _plot_candles(axis, time, open, high, low, close, width_bar, width_tail)
+
+
+def _plot_candles(axis, x, open, high, low, close, width_bar, width_tail, *, show_doji=False):
     ix_up_candles = close > open
     ix_down_candles = ~ix_up_candles
 
     ranges_body = abs(close - open)
     bottoms = np.vstack((close, open)).min(0)
 
-    width_bar = np.timedelta64(int(timeframe.approx_value * 0.8), TIME_TYPE_UNIT)
-    width_tail = np.timedelta64(int(timeframe.approx_value * 0.2), TIME_TYPE_UNIT)
     if np.any(ix_up_candles):
-        axis.bar(time[ix_up_candles], ranges_body[ix_up_candles], bottom=bottoms[ix_up_candles],
+        axis.bar(x[ix_up_candles], ranges_body[ix_up_candles], bottom=bottoms[ix_up_candles],
                  color=COLOR_UP, width=width_bar)
     if np.any(ix_down_candles):
-        axis.bar(time[ix_down_candles], ranges_body[ix_down_candles], bottom=bottoms[ix_down_candles],
-                 color=COLOR_DOWN, width=width_bar)
+        bodies = axis.bar(x[ix_down_candles], ranges_body[ix_down_candles], bottom=bottoms[ix_down_candles],
+                          color=COLOR_DOWN, width=width_bar)
+        if show_doji:
+            for body in bodies:
+                if body.get_height() == 0:
+                    body.set_edgecolor(COLOR_DOWN)
+                    body.set_linewidth(1)
 
     ranges_all = abs(high - low)
     if np.any(ix_up_candles):
-        axis.bar(time[ix_up_candles], ranges_all[ix_up_candles], bottom=low[ix_up_candles],
+        axis.bar(x[ix_up_candles], ranges_all[ix_up_candles], bottom=low[ix_up_candles],
                  color=COLOR_UP, width=width_tail)
     if np.any(ix_down_candles):
-        axis.bar(time[ix_down_candles], ranges_all[ix_down_candles], bottom=low[ix_down_candles],
+        axis.bar(x[ix_down_candles], ranges_all[ix_down_candles], bottom=low[ix_down_candles],
                  color=COLOR_DOWN, width=width_tail)
 
 

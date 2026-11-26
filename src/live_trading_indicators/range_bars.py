@@ -21,7 +21,7 @@ from .constants import TIME_TYPE, TIME_TYPE_UNIT
 from .exceptions import (LTIExceptionBadParameterValue, LTIExceptionBadTimeframeValue,
                          LTIExceptionBadTimeParameter, LTIExceptionIndicatorNotSupported,
                          LTIExceptionTimeBeginLaterTimeEnd)
-from .indicator_data import IndicatorData, OHLCV_data
+from .indicator_data import IndicatorData, OHLCV_data, extra_module
 from .indicators_set import IndicatorsMode, IndicatorProxy, PivotPoints, _history_bounds_now
 from .timeframe import Timeframe
 
@@ -160,7 +160,10 @@ class RangeBarsData(OHLCV_data):
 
     @staticmethod
     def get_copied_keys():
-        return {'symbol', 'timeframe', 'source', 'is_live'}
+        return OHLCV_data.get_copied_keys() | {'range_size'}
+
+    def plot(self):
+        return extra_module('.plotting').range_bars_plot(self)
 
     def index_from_time64(self, time):
         if time is None:
@@ -437,6 +440,7 @@ class RangeBarsSeries:
         rows = RangeBarsData({
             'symbol': self.symbol,
             'timeframe': self.timeframe,
+            'range_size': self.range_size,
             'source': self.datasource_id,
             'is_live': live,
             'time': out_time[:n_rows].astype(TIME_TYPE),

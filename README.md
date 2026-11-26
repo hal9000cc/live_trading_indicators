@@ -455,6 +455,13 @@ source candle where the row started, `bars.available_at` is the moment its OHLCV
 (the closing boundary of the source candle that completed the row, or of the last counted closed
 candle for the trailing live row). Several rows may share one moment; their formation order is
 preserved, and datetime slicing of `bars` and of window requests selects rows by `available_at`.
+
+Use `bars.plot()` to get a Matplotlib figure or `bars.show()` to display it. The single price
+panel places each bar at an equally spaced row position on the **Range bar order** axis,
+including bars that share a timestamp. The title shows the range size in price units and
+labels the original candle timeframe as the source timeframe. Slices and copies retain
+`bars.range_size`, and plotting preserves both timestamp arrays.
+
 Indicator windows count rows: `SMA(period=20)` averages 20 consecutive Range Bars, not 20
 minutes. Historical output contains completed rows only. In live mode,
 `with_incomplete_bar=True` appends one current row after the first source candle closes and
