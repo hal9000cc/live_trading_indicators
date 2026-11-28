@@ -41,8 +41,9 @@ done
 Both profiles use nbclient with a new ipykernel, public LTI calculations and plot calls, SQLite, and the same
 notebook/PNG readback. The post-exit reader checks SQLite integrity and decodes the six fields independently with
 network blocked and a query-only connection that must refuse writes. The observer makes a new public LTI pool over
-that same database and fails if any source fetch is attempted. `cleanup` then removes only the runtime scratch of
-that attempt (`$work/small/.runtime`, keeping its logs) and records `cleanup.json`. It refuses unrecognized attempts, symlinks and live process identities.
+that same database and fails if any source fetch is attempted. `cleanup` removes only the known kernel connection file of that stopped attempt and records `cleanup.json`.
+Other runtime files and directories, including unknown nested files, are retained because their ownership
+and contents cannot be inferred safely. It refuses unrecognized attempts, symlinks and live process identities.
 The launcher holds `stand.lock` and passes its descriptor to the producer for the writer lifetime; cleanup
 uses the same lock. It never deletes a database,
 quote, snapshot, archive or result.
@@ -71,6 +72,7 @@ done
 ```
 
 Open `full/executed.ipynb` with its saved outputs. `index.json` maps tagged cells to output PNGs, and
+`gallery.html` links every PNG from that run’s index and opens without a server.
 `contact-*.png` provides an overview; these sheets do not replace opening each chart individually. The index records
 checkout HEAD at execution, hashes of the launcher source, and the SHA-256 of the saved notebook. If generated
 outputs are committed afterwards, their containing commit can be verified by comparing its notebook and launcher

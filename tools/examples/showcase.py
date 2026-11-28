@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import importlib.metadata
 import os
 from pathlib import Path
-import shutil
+from html import escape
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -181,6 +181,18 @@ def export(output, expected):
                 draw.text((left + 15, top + 8), record["example"], fill="#233247", font_size=18)
                 sheet.paste(preview, (left + 15, top + 30))
             sheet.save(output / f"contact-{start // 8 + 1:02d}.png")
+    cards = "\n".join(
+        f'<section><h2>{escape(record["example"])}</h2>'
+        f'<a href="{escape(record["image"], quote=True)}">'
+        f'<img src="{escape(record["image"], quote=True)}" alt="{escape(record["example"], quote=True)}"></a>'
+        f'<p>SHA-256: <code>{record["sha256"]}</code></p></section>' for record in records)
+    (output / "gallery.html").write_text(
+        '<!doctype html><html lang="en"><meta charset="utf-8"><title>LTI showcase</title>'
+        '<style>body{font:16px sans-serif;max-width:1000px;margin:2em auto;padding:0 1em}'
+        'img{width:100%;height:auto}code{overflow-wrap:anywhere}section{margin-bottom:3em}</style>'
+        '<h1>LTI showcase</h1><p><a href="executed.ipynb">Executed notebook</a> · '
+        '<a href="index.json">Image index</a>. Click an image for its native PNG.</p>' + cards + '</html>',
+        encoding="utf-8")
     return index
 
 
@@ -301,17 +313,16 @@ def cleanup(output):
         if any(entry.name not in allowed for entry in runtime.iterdir()):
             raise ValueError("Cleanup refuses unknown runtime entries")
         removed = []
-        for entry in sorted(runtime.iterdir()):
-            if entry.name == "logs":
-                continue
-            if entry.is_dir():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-            removed.append(str(entry.relative_to(output)))
+        connection = runtime / "kernel-connection.json"
+        if connection.exists():
+            if not connection.is_file():
+                raise ValueError("Kernel connection must be a regular file")
+            connection.unlink()
+            removed.append(str(connection.relative_to(output)))
         write_json(output / "cleanup.json", {
             "status": "ok", "process": process_identity(), "completedAt": datetime.now(UTC).isoformat(),
-            "policy": "identified stopped attempt; runtime scratch only; all quotation data retained",
+            "policy": "identified stopped attempt; only kernel connection removed; all other runtime files retained",
+            "retainedRuntime": sorted(str(path.relative_to(output)) for path in runtime.rglob("*")),
             "removed": removed, "kept": sorted(path.name for path in output.iterdir()),
         })
 
