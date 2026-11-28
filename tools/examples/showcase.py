@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import importlib.metadata
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -16,6 +17,7 @@ from .verify import (
 
 
 ROOT = Path(__file__).resolve().parents[2]
+STAND = Path(os.environ.get("LTI_STAND_ROOT", "/home/t3agent/.local/share/live-trading-indicators/jupyter"))
 KERNEL = "lti-showcase"
 SMALL_EXAMPLES = ("OHLCV", "MACD", "VolumeClusters", "RangeBars")
 NOTES = {
@@ -33,6 +35,35 @@ NOTES = {
 }
 
 
+def hardware_markdown():
+    """Report the persistent stand machine facts, cross-checked live so a stale registry cannot leak in."""
+    hardware = read_json(STAND / "environment.json")["hardware"]
+    cpu_model = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                      if line.startswith("model name")), "unknown")
+    memory_bytes = int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
+                            if line.startswith("MemTotal:"))) * 1024
+    kernel = os.uname().release
+    recorded = (hardware["cpu"]["model"], hardware["memory"]["totalBytes"], hardware["operatingSystem"]["kernel"])
+    if (cpu_model, memory_bytes, kernel) != recorded:
+        raise RuntimeError(f"This machine differs from the stand hardware registry: {recorded} != "
+                           f"{(cpu_model, memory_bytes, kernel)}")
+
+    cpu, virtual = hardware["cpu"], hardware["virtualization"]
+    operating = hardware["operatingSystem"]
+    storage = "; ".join(f"{disk['name']} is {disk['bytes'] / 2**30:.0f} GiB, rotational={disk['rotational']}, "
+                        f"{disk['note']}" for disk in hardware["blockDevices"])
+    return (f"## Execution environment\n\n"
+            f"Executed on the persistent Jupyter stand machine on {datetime.now(UTC):%Y-%m-%d %H:%M} UTC. "
+            f"The values below come from the stand registry `environment.json` "
+            f"(collected {hardware['collectedAt']}) and were re-read live from this machine at launch; "
+            f"the run report repeats the same configuration.\n\n"
+            f"- CPU: {cpu['model']} — {cpu['logicalProcessors']} logical, {cpu['affinityProcessors']} usable vCPU\n"
+            f"- Memory: {hardware['memory']['totalBytes'] / 2**30:.1f} GiB\n"
+            f"- Storage: {storage}\n"
+            f"- Operating system: {operating['pretty']}, kernel {operating['kernel']} ({operating['machine']})\n"
+            f"- Virtualization: {virtual['detected']}. {virtual['note']}")
+
+
 def notebook_for(profile, snapshot, source, lti):
     from nbformat import v4
 
@@ -45,10 +76,11 @@ def notebook_for(profile, snapshot, source, lti):
         f"Hourly display window: **{window[0]} to {window[1]}**, end exclusive. "
         f"Calendar dates: {window[0][:10]} through {window[1][:10]} (end exclusive). "
         "All timestamps are UTC. The calculation uses earlier candles for warmup.\n\n"
-        "See [the showcase guide](docs/examples/showcase.md) for the isolated Jupyter environment, "
+        "See [the showcase guide](docs/examples/showcase.md) for the persistent Jupyter stand, "
         "snapshot and fresh-kernel replay commands. The launcher supplies the input and cache paths."
     )
     cells = [v4.new_markdown_cell(description, id="introduction"),
+             v4.new_markdown_cell(hardware_markdown(), id="execution-environment"),
              v4.new_code_cell("from tools.examples.render import Showcase\n\nshowcase = Showcase()", id="setup")]
 
     for example in names:
@@ -221,10 +253,34 @@ def run(output, path, profile):
     print(f"{profile}: {len(index['examples'])} images verified against saved notebook bytes", flush=True)
 
 
+def cleanup(output):
+    """Delete only this attempt's runtime scratch; every database, snapshot and result is retained."""
+    removed, runtime = [], output / ".runtime"
+    if runtime.is_dir():
+        for entry in sorted(runtime.iterdir()):
+            if entry.name == "logs":
+                continue
+            size = entry.stat().st_size if entry.is_file() else sum(
+                item.stat().st_size for item in entry.rglob("*") if item.is_file())
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+            removed.append({"path": str(entry.relative_to(output)), "bytes": size})
+    sidecars = sorted(str(path.relative_to(output)) for path in output.rglob("*")
+                      if path.suffix in {"-wal", "-shm"} or path.name.endswith("-journal"))
+    write_json(output / "cleanup.json",
+               {"status": "ok" if not sidecars else "attention", "process": process_identity(),
+                "completedAt": datetime.now(UTC).isoformat(),
+                "policy": "runtime scratch only; no database, quote, snapshot, archive or result file is deleted",
+                "removed": removed, "sqliteSidecars": sidecars,
+                "kept": sorted(str(path.relative_to(output)) for path in output.iterdir())})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["run", "read-db", "observe", "seal", "make-small", "acquire-binance",
-                                           "_produce"])
+    parser.add_argument("command", choices=["run", "read-db", "observe", "seal", "cleanup", "make-small",
+                                            "acquire-binance", "_produce"])
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile", choices=["small", "full"])
@@ -239,6 +295,9 @@ def main():
         if args.archives is None:
             parser.error("--archives is required to preserve archive provenance")
         acquire_binance(output, args.archives.resolve(), args.archive_host)
+        return
+    if args.command == "cleanup":
+        cleanup(output)
         return
     if args.snapshot is None:
         parser.error("--snapshot is required")
