@@ -14,8 +14,9 @@ and Linux process identities to verify shutdown, imports LTI from the checkout `
 output directory, so the personal `~/.lti` and the stand quotation database are never written.
 
 ```sh
-set -e
+set -eu
 stand=/home/t3agent/.local/share/live-trading-indicators/jupyter
+work=$(mktemp -d "$stand/runs/showcase-XXXXXXXX")
 showcase_python="$stand/venv/bin/python"   # Python 3.14, kernelspecs and installed LTI, see environment.json
 ```
 
@@ -41,7 +42,9 @@ Both profiles use nbclient with a new ipykernel, public LTI calculations and plo
 notebook/PNG readback. The post-exit reader checks SQLite integrity and decodes the six fields independently with
 network blocked and a query-only connection that must refuse writes. The observer makes a new public LTI pool over
 that same database and fails if any source fetch is attempted. `cleanup` then removes only the runtime scratch of
-that attempt (`$work/small/.runtime`, keeping its logs) and records `cleanup.json`; it never deletes a database,
+that attempt (`$work/small/.runtime`, keeping its logs) and records `cleanup.json`. It refuses unrecognized attempts, symlinks and live process identities.
+The launcher holds `stand.lock` and passes its descriptor to the producer for the writer lifetime; cleanup
+uses the same lock. It never deletes a database,
 quote, snapshot, archive or result.
 
 ## Market replay

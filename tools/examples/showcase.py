@@ -49,15 +49,16 @@ def hardware_markdown():
                            f"{(cpu_model, memory_bytes, kernel)}")
 
     cpu, virtual = hardware["cpu"], hardware["virtualization"]
+    logical, usable = os.cpu_count(), len(os.sched_getaffinity(0))
     operating = hardware["operatingSystem"]
     storage = "; ".join(f"{disk['name']} is {disk['bytes'] / 2**30:.0f} GiB, rotational={disk['rotational']}, "
                         f"{disk['note']}" for disk in hardware["blockDevices"])
     return (f"## Execution environment\n\n"
             f"Executed on the persistent Jupyter stand machine on {datetime.now(UTC):%Y-%m-%d %H:%M} UTC. "
             f"The values below come from the stand registry `environment.json` "
-            f"(collected {hardware['collectedAt']}) and were re-read live from this machine at launch; "
-            f"the run report repeats the same configuration.\n\n"
-            f"- CPU: {cpu['model']} — {cpu['logicalProcessors']} logical, {cpu['affinityProcessors']} usable vCPU\n"
+            f"(collected {hardware['collectedAt']}) with CPU model, total RAM and kernel checked live at launch. CPU counts and affinity are measured live; "
+            f"OS distribution, storage and virtualization below are registry observations, not live re-probes.\n\n"
+            f"- CPU: {cpu['model']} — {logical} logical, {usable} usable vCPU\n"
             f"- Memory: {hardware['memory']['totalBytes'] / 2**30:.1f} GiB\n"
             f"- Storage: {storage}\n"
             f"- Operating system: {operating['pretty']}, kernel {operating['kernel']} ({operating['machine']})\n"
@@ -199,6 +200,13 @@ def isolated_env(runtime):
 
 
 def run(output, path, profile):
+    from tools.notebooks.environment import stand_lock
+
+    with stand_lock(STAND) as lock:
+        return run_locked(output, path, profile, lock.fileno())
+
+
+def run_locked(output, path, profile, lock_fd):
     from nbformat import read
 
     snapshot = load_snapshot(path)
@@ -211,12 +219,13 @@ def run(output, path, profile):
     env, recorded = isolated_env(runtime)
     recorded.update(SHOWCASE_SNAPSHOT=str(path), SHOWCASE_OUTPUT=str(output), SHOWCASE_PROFILE=profile)
     env.update(recorded)
+    env["LTI_STAND_LOCK_FD"] = str(lock_fd)
     argv = [sys.executable, "-B", "-m", "tools.examples.showcase", "_produce",
             "--snapshot", str(path), "--output", str(output), "--profile", profile]
     parent = process_identity()
     with (output / "producer.log").open("wb") as log:
         child = subprocess.Popen(argv, env=env, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                                 start_new_session=True)
+                                 start_new_session=True, pass_fds=(lock_fd,))
         producer = process_identity(child.pid)
         write_json(output / "launch.json",
                    {"argv": argv, "cwd": str(ROOT), "env": recorded,
@@ -254,27 +263,57 @@ def run(output, path, profile):
 
 
 def cleanup(output):
-    """Delete only this attempt's runtime scratch; every database, snapshot and result is retained."""
-    removed, runtime = [], output / ".runtime"
-    if runtime.is_dir():
+    """Clean an identified, stopped attempt under the same lock used by its writer."""
+    from tools.notebooks.environment import stand_lock
+
+    if any(path.is_symlink() for path in (output, *output.parents)):
+        raise ValueError("Cleanup does not accept a symlink path")
+    output = output.resolve(strict=True)
+    with stand_lock(STAND):
+        launch = read_json(output / "launch.json")
+        if (launch["env"]["SHOWCASE_OUTPUT"] != str(output)
+                or launch["env"]["HOME"] != str(output / ".runtime" / "home")
+                or launch["argv"][2:5] != ["-m", "tools.examples.showcase", "_produce"]):
+            raise ValueError("Cleanup target does not belong to this launch")
+        for identity in (launch["parent"], launch["producer"]):
+            require_session_exited(identity)
+        for receipt in ("kernel.json", "producer.json", "run.json"):
+            path = output / receipt
+            if path.is_file():
+                data = read_json(path)
+                identities = ([data] if receipt == "kernel.json" else
+                              [data["process"]] if receipt == "producer.json" else
+                              [data[key] for key in ("parent", "producer", "kernel")])
+                for identity in identities:
+                    require_session_exited(identity)
+
+        runtime = output / ".runtime"
+        if runtime.is_symlink() or not runtime.is_dir():
+            raise ValueError("Cleanup requires the attempt's real runtime directory")
+        allowed = {"home", "matplotlib", "ipython", "jupyter-config", "jupyter-runtime", "jupyter-data",
+                   "cache", "config", "numba", "kernels", "kernel-connection.json", "logs"}
+        for path in runtime.rglob("*"):
+            if path.is_symlink():
+                raise ValueError(f"Cleanup refuses runtime symlinks: {path}")
+            if (path.suffix in {".db", ".sqlite3"}
+                    or path.name.endswith(("-wal", "-shm", "-journal"))):
+                raise ValueError(f"Cleanup refuses potential quotation data: {path}")
+        if any(entry.name not in allowed for entry in runtime.iterdir()):
+            raise ValueError("Cleanup refuses unknown runtime entries")
+        removed = []
         for entry in sorted(runtime.iterdir()):
             if entry.name == "logs":
                 continue
-            size = entry.stat().st_size if entry.is_file() else sum(
-                item.stat().st_size for item in entry.rglob("*") if item.is_file())
-            if entry.is_dir() and not entry.is_symlink():
+            if entry.is_dir():
                 shutil.rmtree(entry)
             else:
                 entry.unlink()
-            removed.append({"path": str(entry.relative_to(output)), "bytes": size})
-    sidecars = sorted(str(path.relative_to(output)) for path in output.rglob("*")
-                      if path.suffix in {"-wal", "-shm"} or path.name.endswith("-journal"))
-    write_json(output / "cleanup.json",
-               {"status": "ok" if not sidecars else "attention", "process": process_identity(),
-                "completedAt": datetime.now(UTC).isoformat(),
-                "policy": "runtime scratch only; no database, quote, snapshot, archive or result file is deleted",
-                "removed": removed, "sqliteSidecars": sidecars,
-                "kept": sorted(str(path.relative_to(output)) for path in output.iterdir())})
+            removed.append(str(entry.relative_to(output)))
+        write_json(output / "cleanup.json", {
+            "status": "ok", "process": process_identity(), "completedAt": datetime.now(UTC).isoformat(),
+            "policy": "identified stopped attempt; runtime scratch only; all quotation data retained",
+            "removed": removed, "kept": sorted(path.name for path in output.iterdir()),
+        })
 
 
 def main():
@@ -297,7 +336,7 @@ def main():
         acquire_binance(output, args.archives.resolve(), args.archive_host)
         return
     if args.command == "cleanup":
-        cleanup(output)
+        cleanup(args.output.absolute())
         return
     if args.snapshot is None:
         parser.error("--snapshot is required")
