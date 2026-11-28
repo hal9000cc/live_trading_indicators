@@ -1,0 +1,21 @@
+# Stand inputs for LTI notebooks: JupyterLab, kernel, notebook tooling and the library stack.
+# Preparation stage only: python -B -m tools.notebooks.environment setup --root ROOT
+# The resolved versions of a prepared stand live with the stand in requirements-lock.txt, not in Git.
+# Python 3.11 or later is required by pyproject.toml of the checked library revision.
+
+jupyterlab>=4.0
+ipykernel>=6.29
+jupyter-client>=8.6
+nbclient>=0.10
+nbconvert>=7.16
+nbformat>=5.10
+matplotlib-inline>=0.1.7
+matplotlib>=3.5.1
+numpy>=1.26
+pandas>=1.0.0
+Pillow>=10.0
+
+# Runtime dependencies of live_trading_indicators; the library itself is installed
+# from a locally built wheel of the recorded accepted revision, not from an index.
+numba>=0.60.0
+lz4>=4.4.3
