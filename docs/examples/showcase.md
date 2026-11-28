@@ -87,6 +87,9 @@ outline. These presentation changes preserve the calculated series.
 
 ## Retention
 
+Cleanup refuses a symlink at `cleanup.json` before removing runtime files. It publishes the report by atomic
+replacement, so a previous report's inode is never opened for truncation.
+
 Quote databases and inputs are not caches. Nothing in this pipeline may delete, truncate or recreate them: not
 cleanup, not an error, timeout or restart, not an environment refresh. After a successful seal retain and register:
 

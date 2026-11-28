@@ -3,12 +3,13 @@
 import argparse
 from datetime import UTC, datetime
 import importlib.metadata
+import json
 import os
 from pathlib import Path
 from html import escape
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkstemp
 
 from .snapshot import ARCHIVE_ORIGINS, acquire_binance, digest, load_snapshot, make_small, sha256, write_json
 from .verify import (
@@ -282,6 +283,9 @@ def cleanup(output):
         raise ValueError("Cleanup does not accept a symlink path")
     output = output.resolve(strict=True)
     with stand_lock(STAND):
+        report = output / "cleanup.json"
+        if report.is_symlink() or (report.exists() and not report.is_file()):
+            raise ValueError("Cleanup report must be a regular file, not a symlink")
         launch = read_json(output / "launch.json")
         if (launch["env"]["SHOWCASE_OUTPUT"] != str(output)
                 or launch["env"]["HOME"] != str(output / ".runtime" / "home")
@@ -319,12 +323,21 @@ def cleanup(output):
                 raise ValueError("Kernel connection must be a regular file")
             connection.unlink()
             removed.append(str(connection.relative_to(output)))
-        write_json(output / "cleanup.json", {
+        result = {
             "status": "ok", "process": process_identity(), "completedAt": datetime.now(UTC).isoformat(),
             "policy": "identified stopped attempt; only kernel connection removed; all other runtime files retained",
             "retainedRuntime": sorted(str(path.relative_to(output)) for path in runtime.rglob("*")),
             "removed": removed, "kept": sorted(path.name for path in output.iterdir()),
-        })
+        }
+        descriptor, temporary = mkstemp(prefix=".cleanup-", suffix=".json", dir=output)
+        temporary = Path(temporary)
+        try:
+            with os.fdopen(descriptor, "w") as file:
+                json.dump(result, file, indent=2)
+                file.write("\n")
+            os.replace(temporary, report)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def main():
