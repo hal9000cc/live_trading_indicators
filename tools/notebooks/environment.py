@@ -1193,7 +1193,7 @@ def _cleanup_run(root, output):
     if runtime.is_symlink() or any(path.is_symlink() for path in runtime.rglob("*")):
         raise RuntimeError("Cleanup refused: runtime contains a symbolic link")
     guarded = [str(path) for path in output.rglob("*")
-               if path.is_file() and (path.suffix in {".db", ".sqlite", ".sqlite3"}
+               if path.is_file() and (path.suffix in {".db", ".sqlite3"}
                                       or path.name.endswith(DATABASE_SIDECARS))]
     if guarded:
         raise RuntimeError(f"Cleanup refused: quotation data inside the run directory {output}: {guarded}")
