@@ -349,7 +349,8 @@ def database_summary(database, limit=5000, *, immutable=False):
                 groups.append({"source": source, "symbol": symbol, "timeframeMs": timeframe, "epochDay": day,
                                "compression": compression, "timeBytes": blob_bytes, "emptyDay": bool(empty)})
     stat_value = path.stat()
-    return {"path": str(path.resolve()), "bytes": stat_value.st_size, "mtimeNs": stat_value.st_mtime_ns,
+    return {"path": str(path.resolve()), "device": stat_value.st_dev, "inode": stat_value.st_ino,
+            "bytes": stat_value.st_size, "mtimeNs": stat_value.st_mtime_ns,
             "sha256": sha256_file(path), "integrity": integrity, "configVersion": version,
             "rowGroups": rows, "groups": groups, "groupsListed": len(groups),
             "sidecarFiles": {suffix: str(sidecar) for suffix, sidecar in database_sidecars(path).items()}}
@@ -382,6 +383,28 @@ def kernel_database(root, database):
     return resolved
 
 
+def same_database_file(first, second):
+    """Match canonical paths and existing hardlinks without opening SQLite."""
+    first, second = Path(first).resolve(), Path(second).resolve()
+    if first == second:
+        return True
+    try:
+        return first.samefile(second)
+    except FileNotFoundError:
+        return False
+
+
+def require_writer_database(database, recorded):
+    """Require the original path and inode recorded after the writer exited."""
+    database = Path(database).resolve(strict=True)
+    current = database.stat()
+    if (str(database) != recorded["path"]
+            or current.st_dev != recorded.get("device")
+            or current.st_ino != recorded.get("inode")):
+        raise ValueError("The reader target differs from the writer database identity")
+    return database
+
+
 def reject_synthetic_target(tape, database, root):
     """Refuse a synthetic tape against the main database before any writer, database or sidecar I/O.
 
@@ -391,7 +414,7 @@ def reject_synthetic_target(tape, database, root):
     """
     main = (Path(root).resolve() / MAIN_DATABASE).resolve()
     resolved = Path(database).resolve()
-    if tape.get("kind") == "synthetic" and resolved == main:
+    if tape.get("kind") == "synthetic" and same_database_file(resolved, main):
         raise ValueError(f"A synthetic tape may not write to the main quotation database {main}; "
                          f"use a separate control database under {Path(root).resolve() / 'data'} instead")
     return resolved
@@ -399,7 +422,7 @@ def reject_synthetic_target(tape, database, root):
 
 def check_writer_target(tape, database, root, crash_after_days):
     resolved = reject_synthetic_target(tape, database, root)
-    if crash_after_days is not None and resolved == (Path(root).resolve() / MAIN_DATABASE).resolve():
+    if crash_after_days is not None and same_database_file(resolved, Path(root).resolve() / MAIN_DATABASE):
         raise RuntimeError("A controlled abnormal exit must never target the main quotation database")
     return resolved
 
@@ -658,6 +681,7 @@ def observer_kernel():
     refuse_sidecars(database)
     tape = load_tape(os.environ["LTI_STAND_TAPE"])
     run = Path(os.environ["LTI_STAND_RUN"])
+    require_writer_database(database, read_json(run / "run.json")["database"])
     write_json(run / "observer-kernel.json", process_identity())
     before = database_summary(database)
     _, RefusingSource = local_source_classes()
@@ -824,8 +848,7 @@ def _read_database(root, tape, database, output):
     if digest(tape) != run["tapeSha256"]:
         raise ValueError("The tape changed since the writer run")
     database = Path(database).resolve()
-    if str(database) != run["database"]["path"]:
-        raise ValueError("The reader target differs from the writer database")
+    require_writer_database(database, run["database"])
     groups = tape_groups(tape_value)
     confirmed = {}
     progress = Path(output) / "progress.jsonl"
@@ -940,6 +963,7 @@ def _observe(root, tape, database, output, kernel, checkout, coverage, lock_fd):
     run = read_json(output / "run.json")
     tape = Path(tape).resolve(strict=True)
     database = Path(database).resolve()
+    require_writer_database(database, run["database"])
     if digest(tape) != run["tapeSha256"] or run["database"]["sha256"] != sha256_file(database):
         raise RuntimeError("Tape or database identity changed before the observer started")
     kernel_tape = tape
