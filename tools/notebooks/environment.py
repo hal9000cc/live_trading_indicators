@@ -1159,16 +1159,53 @@ def cleanup_run(root, output):
     """Remove only transient runtime of a run; databases and sidecars must never be inside."""
     root = Path(root).resolve()
     output = Path(output).resolve()
+    runs = root / "runs"
+    if not output.is_relative_to(runs) or output == runs or runs.is_symlink():
+        raise RuntimeError(f"Cleanup refused: the run must belong to {runs}: {output}")
+    with stand_lock(root):
+        return _cleanup_run(root, output)
+
+
+def _cleanup_run(root, output):
+    launch = output / "launch.json"
+    trial = output / "lab-trial.json"
+    if launch.is_file():
+        record = read_json(launch)
+        environment = record["env"]
+        if (environment["LTI_STAND_ROOT"] != str(root)
+                or environment["LTI_STAND_RUN"] != str(output)):
+            raise RuntimeError("Cleanup refused: the launch belongs to another stand or run")
+        for role in ("parent", "producer", "writer"):
+            if role in record:
+                require_session_exited(record[role])
+    elif trial.is_file():
+        record = read_json(trial)
+        if record["config"] != str(paths(root)["jupyterConfig"]):
+            raise RuntimeError("Cleanup refused: the trial belongs to another stand")
+        require_session_exited(record["process"])
+    else:
+        raise RuntimeError(f"Cleanup refused: no launch identifies this run: {output}")
+    for name in ("kernel.json", "observer-kernel.json"):
+        receipt = output / name
+        if receipt.is_file():
+            require_session_exited(read_json(receipt))
+    runtime = output / ".runtime"
+    if runtime.is_symlink() or any(path.is_symlink() for path in runtime.rglob("*")):
+        raise RuntimeError("Cleanup refused: runtime contains a symbolic link")
     guarded = [str(path) for path in output.rglob("*")
-               if path.is_file() and (path.suffix in {".db", ".sqlite3"}
+               if path.is_file() and (path.suffix in {".db", ".sqlite", ".sqlite3"}
                                       or path.name.endswith(DATABASE_SIDECARS))]
     if guarded:
         raise RuntimeError(f"Cleanup refused: quotation data inside the run directory {output}: {guarded}")
     removed, kept = [], []
-    for runtime in sorted((output / ".runtime").glob("*")) if (output / ".runtime").exists() else []:
-        size = sum(file.stat().st_size for file in runtime.rglob("*") if file.is_file())
-        shutil.rmtree(runtime)
-        removed.append({"path": str(runtime), "bytes": size})
+    for child in sorted(runtime.iterdir()) if runtime.exists() else []:
+        size = (sum(file.stat().st_size for file in child.rglob("*") if file.is_file())
+                if child.is_dir() else child.stat().st_size)
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+        removed.append({"path": str(child), "bytes": size})
     for path in sorted(output.iterdir()):
         kept.append(path.name)
     write_json(output / "cleanup.json", {"status": "ok", "cleanedAt": utc_now(), "process": process_identity(),

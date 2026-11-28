@@ -121,17 +121,17 @@ changes. Keep the run outputs under `runs/`.
 
 # Deterministic synthetic tape: the literal oracle for the six fields below.
 "$stand_python" -B -m tools.notebooks.environment make-tape \
-    --output "$stand/runs/small/tape.json" --table 1m:1 --table 1d:1
+    --output "$stand/runs/tapes/small.json" --table 1m:1 --table 1d:1
 
 # Managed writer into a separate control database, then independent reads after the processes exited.
 "$stand_python" -B -m tools.notebooks.environment load \
-    --root "$stand" --tape "$stand/runs/small/tape.json" \
+    --root "$stand" --tape "$stand/runs/tapes/small.json" \
     --database "$stand/data/control/small.db" --output "$stand/runs/small"
 "$stand_python" -B -m tools.notebooks.environment read-db \
-    --root "$stand" --tape "$stand/runs/small/tape.json" \
+    --root "$stand" --tape "$stand/runs/tapes/small.json" \
     --database "$stand/data/control/small.db" --output "$stand/runs/small"
 "$stand_python" -B -m tools.notebooks.environment observe \
-    --root "$stand" --tape "$stand/runs/small/tape.json" \
+    --root "$stand" --tape "$stand/runs/tapes/small.json" \
     --database "$stand/data/control/small.db" --output "$stand/runs/small"
 
 # Only the transient runtime goes away; the stand, the database and the results remain.
@@ -146,6 +146,10 @@ exit after a confirmed day (on a separate control database only); afterwards `ob
 confirmed` and `read-db` re-read exactly the confirmed days through the ordinary SQLite path.
 `--pause-after-days N --pause-seconds S` holds the writer at a confirmed day so the lock lifetime,
 including the manager's exit, can be checked with a second `load` attempt.
+
+`cleanup` accepts only an identified run below this stand's `runs/` directory after its recorded
+processes have exited. A busy writer lock, a different stand, an unidentified run or runtime symlinks
+cause refusal without removing files. Keep tapes separate from the new output directory passed to `load`.
 
 ## Boundaries
 
