@@ -15,7 +15,8 @@ environment for each new run.
 
 The [demonstration benchmark](benchmarks.ipynb) is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
 31,536,000 bars) and calculates the entire dynamic indicator catalogue with
-library defaults. It uses the standard LTI configuration and the user's regular
+library defaults, with explicit arguments for the nine indicators that require
+them. It uses the standard LTI configuration and the user's regular
 quotation database, releasing each indicator's memory before the next one.
 That annual profile is the demonstration and is run by the user on their own host:
 the committed notebook carries no outputs, so no annual measurement is claimed here.
