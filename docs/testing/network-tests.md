@@ -40,10 +40,12 @@ Collection не создаёт сетевых клиентов и не отпр�
 
 ```sh
 candidate_sha=$(git rev-parse HEAD)
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/network --run-network -m network -o junit_family=xunit2 --junitxml=.pytest_cache/network-report.xml
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/network/test_smoke.py --run-network -m network -o junit_family=xunit2 --junitxml=.pytest_cache/network-report.xml
 python tools/testing/check_network_report.py .pytest_cache/network-report.xml --expected-commit "$candidate_sha"
 ```
 
+Явный выбор файла ограничивает запуск восемью smoke-кейсами. Выбор всего
+каталога с `-m network` дополнительно включает проверки границ истории.
 Обе команды должны завершиться успешно. Проверяющий инструмент требует все
 источники, корректные свойства каждого testcase и совпадение исходной ревизии.
 Он отклоняет skip, failure/error, повреждённый или неполный XML. Коды завершения:
@@ -59,5 +61,7 @@ python tools/testing/check_network_report.py .pytest_cache/network-report.xml --
 [доказательства доступного диапазона](history-bounds.md). Для его запуска
 нужно явно выбрать файл, `-k history_bounds` или сетевую marker-селекцию.
 Обычная collection каталога `tests/network` сохраняет только smoke-набор.
-Перед широкими глобальными запросами сначала проверьте ограниченный диапазон
-и фиксируйте число запросов, время UTC и фактические ответы.
+Команды трёх ограниченных и пяти расширенных кейсов приведены отдельно в
+руководстве по границам истории. Перед широкими запросами сначала проверьте
+ограниченный диапазон. Расширенный запуск требует самостоятельного разрешения;
+фиксируйте число запросов, время UTC и фактические ответы.
