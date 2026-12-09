@@ -1,47 +1,30 @@
-# Checking the demonstration benchmark
+# Demonstration benchmark
 
-The root [benchmark notebook](../../benchmarks.ipynb) is prepared for Binance
-spot ETHUSDT one-second candles over 2021: an expected grid of **31,536,000**.
-It has no committed annual outputs. Run that profile on your own host when its
-network, storage and memory requirements are acceptable. A small run establishes
-correctness of the exercised path, not annual performance or memory fit.
+The root [benchmark notebook](../../benchmarks.ipynb) is a simple demonstration:
+one year of Binance spot ETHUSDT one-second candles (`2021-01-01` .. `2021-12-31`
+UTC, an expected grid of 31,536,000 bars) calculated through the whole dynamic
+`lti.indicators_list()` catalogue. It uses the standard LTI configuration and the
+user's regular quotation database. It sets no database, cache or folder paths,
+creates no private store and copies no data: candles already in the database are
+reused by LTI itself, and normal downloading of missing keys stays available.
 
-For a bounded check, use a separate copy with only `profile = "small"` changed.
-Execute it with **Restart & Run All** in a standard kernel using the package
-installation described in the notebook. Repeat with wheel and editable installs.
-Keep the executed notebooks separately; do not publish their timings as annual
-results. The small profile loads two days, measures the second day, and exercises
-the entire indicator catalogue, including the separate hourly group.
+Install the package, open the notebook and choose **Restart & Run All** in a
+standard kernel. No repository `tools`/`tests`, launcher, `PYTHONPATH` or extra
+dependencies are involved. The annual profile needs substantial network, storage
+and memory, so it is executed by the user on their own host. The committed
+notebook carries no outputs, so this repository claims no annual measurement;
+keep any executed copy outside the repository and never publish small-run
+timings as annual results.
 
-Each indicator uses its API defaults or the explicitly printed required
-parameters. Input preparation precedes calculation; the OHLCV baseline measures
-its cold load. After each calculation the notebook releases the result, calls
-`Indicators.reset()` and collects garbage. SQLite data remains available for the
-next preload. This permits memory reuse; it does not guarantee a lower RSS.
-Hardware reports CPU, storage type and RAM type when available, without requiring
-new dependencies or guessing physical details of a virtual machine.
-
-The stdlib-only checker reads saved outputs and never executes the notebook,
-imports LTI, opens SQLite, or changes the evidence. Run from the repository root:
-
-```sh
-python3 -B tools/notebooks/benchmark_check.py verify \
-  --evidence "$benchmark_evidence" --require-current-source
-```
-
-Set `benchmark_evidence` to a directory containing `manifest.json` with two run
-entries: `mode` (`wheel` or `editable`), `profile` (`small`), `case` (the run's
-subdirectory), and `output.path` (the executed notebook relative to that case).
-The checker reads `LTI_BENCH`, `LTI_INPUT`, `LTI_ROW` and `LTI_SUMMARY` lines from
-notebook stream outputs. It requires the complete built-in catalogue, successful
-rows, the small profile, consistent counts/timeframes, finite nonnegative timings
-and no error outputs. Warmup inputs may exceed the measured results: for this
-small, the hourly group loads 48 hours and returns 24 measured outputs.
-`--require-current-source` compares code cells with the root notebook, allowing
-only the explicit profile selector change; it does not require outputs to match
-an unexecuted annual notebook.
-
-For basic negative controls, copy just the manifest and executed notebooks to a
-scratch directory. Remove one catalogue row, add an error output, and change the
-profile, separately. Each modified copy must fail; the original must pass.
-Preserve databases, inputs and previous outputs independently of runtime cleanup.
+The notebook prints the hardware first (CPU model, RAM type and storage type on a
+best-effort basis; whatever the operating system cannot confirm stays `unknown`
+and is never guessed). Each row reports the indicator name, timeframe, actual
+output bar count, seconds and the explicitly passed parameters. Nine indicators
+receive the parameters their API requires; all others use library defaults.
+`OHLCVM` and `VolumeClusters` aggregate a `1m` lower timeframe, so they run as a
+separate honest `1h` group with their real defaults and actual input counts.
+Input candles are preloaded outside every calculation timer (for `OHLCV` itself
+the cold load is the measured operation). A failing indicator is printed as an
+error, not as a measurement. After each calculation, including a failed one, the
+result is released with `del`, `Indicators.reset()` and `gc.collect()`; the
+SQLite data stays available for the next preload.

@@ -10,16 +10,15 @@ The integrity of the data stored in the database is carefully monitored.
 Performance is one of the library's strengths. A historical benchmark with LTI 0.7.5
 loaded **31,536,000 one-second bars** from prepared local data in about **1.91 seconds**.
 This is a recorded result, not a timing guarantee for the current version or a fresh download.
-The [benchmark notebook](benchmarks.ipynb) reports the actual input size, profile and environment
-for each new run.
+The [benchmark notebook](benchmarks.ipynb) reports the actual input size and
+environment for each new run.
 
 The [demonstration benchmark](benchmarks.ipynb) is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
-31,536,000 bars) and calculates the entire indicator catalogue with library
-defaults, releasing each indicator's memory before the next one and reporting the
-real published candles separately from the bars restored for source gaps.
+31,536,000 bars) and calculates the entire dynamic indicator catalogue with
+library defaults. It uses the standard LTI configuration and the user's regular
+quotation database, releasing each indicator's memory before the next one.
 That annual profile is the demonstration and is run by the user on their own host:
-the committed notebook carries no outputs, so no annual measurement is claimed here,
-and the `small` two-day verification profile is never presented as an annual result.
+the committed notebook carries no outputs, so no annual measurement is claimed here.
 
 To calculate indicators, you can also use the Pandas Data Frame as a data source.
 
@@ -80,7 +79,7 @@ Python kernel. Each file obtains its own public market data over HTTPS.
 
 - [Examples](examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
 - [Indicator showcase](examples_show.ipynb) uses the `plotting` extra.
-- [Benchmark](benchmarks.ipynb) uses the base package and is prepared for a full year of one-second ETHUSDT candles over the whole catalogue; the annual run is performed by the user on their host, while a `small` two-day profile exercises the same lifecycle for verification.
+- [Benchmark](benchmarks.ipynb) uses the base package and the standard LTI quotation database and is prepared for a full year of one-second ETHUSDT candles over the whole catalogue; the annual run is performed by the user on their host.
 
 See [Published Jupyter notebooks](docs/examples/notebooks.md) for exact
 installation commands, sources and benchmark methodology.

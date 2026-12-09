@@ -13,34 +13,32 @@ Internet access to the named sources is required.
 | [Indicator showcase](../../examples_show.ipynb) | `python -m pip install "live_trading_indicators[plotting]"` | Binance USD-M Futures BTCUSDT klines |
 | [Benchmark](../../benchmarks.ipynb) | `python -m pip install live_trading_indicators` | Binance spot ETHUSDT klines |
 
-Each file creates its own data directory under the working directory.
-Historical requests can reuse its SQLite database on a rerun. The examples
-download the same dated ZIP and query the latest minutes again. Timestamps
-and the gallery display windows are in UTC.
+The examples and the showcase create their own data directory under the working
+directory, and historical requests can reuse its SQLite database on a rerun. The
+examples download the same dated ZIP and query the latest minutes again.
+Timestamps and the gallery display windows are in UTC. The benchmark uses the
+standard LTI configuration and the user's regular quotation database instead of
+its own folder.
 
-The benchmark is a demonstration: it is prepared for a full year of Binance spot
-ETHUSDT one-second candles (2021, an expected grid of 31 536 000 bars) and calculates
-the whole dynamic indicator catalogue with library defaults (only the arguments the API
-requires are passed). That annual profile is executed **by the user on their own host**;
-the committed notebook carries no outputs, so this repository claims no annual
-measurement, and the `small` profile (two one-second days plus the 1h group) is a
-separate verification run whose real executed artifact is kept outside this file.
-It reports actual published candles and restored gaps separately. `OHLCVM` and
-`VolumeClusters` run in a separate `1h` group with their default `1m` inputs and
-honest input/output counts. Nine indicators require explicit parameters, printed
-in the table; all others use API defaults. Each result is released before the
-next calculation using `del`, `Indicators.reset()` and `gc.collect()`. SQLite is
-retained and preloaded outside the next calculation timer. Cached lookup timings
-are labelled separately. The Hardware block reports the CPU model, storage type
-and RAM type when available, without reporting installed RAM capacity or guessing
-physical details in a virtual machine.
+The benchmark is a simple demonstration: it is prepared for a full year of
+Binance spot ETHUSDT one-second candles (2021, an expected grid of 31,536,000
+bars) and calculates the whole dynamic indicator catalogue with library defaults
+(only the parameters the API requires are passed, and they are printed). That
+annual run is performed **by the user on their own host**; the committed notebook
+carries no outputs, so this repository claims no annual measurement. It reports
+actual output bar counts and timeframes per row; `OHLCVM` and `VolumeClusters`
+aggregate a `1m` lower timeframe, so they run in a separate honest `1h` group
+with their real defaults and actual input counts. Each result is released before
+the next calculation using `del`, `Indicators.reset()` and `gc.collect()`, and
+inputs are preloaded outside the calculation timers. A hardware line reports the
+CPU model, RAM type and storage type on a best-effort basis without guessing
+physical details of a virtual machine.
 
-For a bounded verification run, select `profile = "small"` in a separate copy.
-The [small-output checker](../testing/demo-benchmark.md) accepts saved wheel and
-editable executions of the whole catalogue. The annual profile requires much
-more network, storage and memory; memory reuse between rows does not guarantee
-that the heaviest individual indicator will fit. Restored source gaps can still
-leave missing volume values that some indicators reject. Such failures are
-reported rather than counted as successful measurements.
+The [benchmark guide](../testing/demo-benchmark.md) describes how to run it with
+your existing LTI database. The annual profile requires much more network,
+storage and memory; memory release between rows does not guarantee that the
+heaviest individual indicator will fit. Restored source gaps can still leave
+missing volume values that some indicators reject. Such failures are reported
+rather than counted as successful measurements.
 
 The [showcase guide](showcase.md) describes the chart inputs and display windows.
