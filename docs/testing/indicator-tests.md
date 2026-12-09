@@ -109,14 +109,18 @@ stock-indicators и DOTNET_ROOT. Остальная конфигурация tox
 
 ## Запуск
 
-```bash
-export PATH=/home/t3agent/.t3/projects/live_trading_indicators/.venv/bin:$PATH
-export PYTHONPATH="$PWD/src:$PWD/tests:$PWD"
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-python -m pytest tests/indicators/test_rsi_smoke.py -q -s --junitxml=.pytest_cache/task-003-rsi.xml
-python -m pytest tests/indicators tests/test_ZigZag.py -q --junitxml=.pytest_cache/task-003.xml
-python -m pytest tests/indicators/deferred_zigzag.py -q --junitxml=.pytest_cache/task-003-deferred.xml
-git diff --check 46179ea8b9cb43b08c936c43d93ac2d6318a1313 HEAD
+Подготовьте и активируйте venv по [руководству разработки](../development.md).
+Команды выполняются из корня текущего checkout через `python` активного venv.
+Pytest добавляет `src` и `tests` через настройки `pyproject.toml`; вручную
+задавать `PATH` или `PYTHONPATH` для другого checkout не нужно.
+
+Сначала выполните малую проверку RSI. После её успешного завершения можно
+запустить обязательный набор и отдельно отложенные случаи ZigZag:
+
+```sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/indicators/test_rsi_smoke.py -q -s --junitxml=.pytest_cache/task-003-rsi.xml
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/indicators tests/test_ZigZag.py -q --junitxml=.pytest_cache/task-003.xml
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/indicators/deferred_zigzag.py -q --junitxml=.pytest_cache/task-003-deferred.xml
 ```
 
 Малый профиль RSI сначала проверяет настоящую архивную пару через тот же loader/API,
@@ -134,6 +138,11 @@ src, oracle, прогрева или допусков. Актуальное ра
 Нет skip/xfail. Этот результат исторический. Runtime одной версии не доказывает текущую матрицу
 CPython 3.11–3.15; её проверка принадлежит TASK-008.
 # Историческое повторение на принятом runtime 20 ноября 2026
+
+При историческом воспроизведении diff проверяли относительно базы
+`46179ea8b9cb43b08c936c43d93ac2d6318a1313` командой
+`git diff --check 46179ea8b9cb43b08c936c43d93ac2d6318a1313 HEAD`.
+Этот SHA относится к тому этапу, а не к текущему запуску тестов выше.
 
 Тестовый материал перенесён из точного `1c717ca7f124f492d5c4b5791cd59e03c3e5162d`
 на `8440c97459280e6a3aef24ee8608419372125025` patch от исторической базы
