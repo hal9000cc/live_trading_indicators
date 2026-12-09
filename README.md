@@ -144,7 +144,8 @@ import pandas as pd
 import live_trading_indicators as lti
 
 url = (
-    "https://data.binance.vision/data/spot/daily/klines/ETHUSDT/1m/"
+    "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision/"
+    "data/spot/daily/klines/ETHUSDT/1m/"
     "ETHUSDT-1m-2022-08-15.zip"
 )
 with urlopen(url, timeout=30) as response:
