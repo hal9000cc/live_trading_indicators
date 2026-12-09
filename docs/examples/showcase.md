@@ -15,8 +15,9 @@ the working directory.
 
 Every example calls the public LTI calculation and prints its UTC window,
 timeframe and effective parameters above the chart. The main hourly window is
-July 1 through July 5, 2022 inclusive, with hourly warmup from June 25. Pivot
-Points use daily candles, OHLCVM and Volume Clusters use one-minute inputs,
+July 1 through July 5, 2022 inclusive. The calculation uses June 25 through
+July 10 inclusive for warmup and for shifted or confirmed series. Pivot Points
+use daily candles, OHLCVM and Volume Clusters use one-minute inputs,
 and the separate Range Bars OHLCV chart uses July 4 minute candles in bar
 order. Volume Clusters displays July 2 so individual hourly columns and bins
 remain readable.
