@@ -7,6 +7,12 @@
 A package for obtaining quotation data from various sources and saving them to a database. Quotes can be quickly extracted and used for calculations and forecasts. It is possible to receive and process data in real time. There are a significant number of ready-to-use indicators.
 The integrity of the data stored in the database is carefully monitored.
 
+Performance is one of the library's strengths. A historical benchmark with LTI 0.7.5
+loaded **31,536,000 one-second bars** from prepared local data in about **1.91 seconds**.
+This is a recorded result, not a timing guarantee for the current version or a fresh download.
+The [benchmark notebook](benchmarks.ipynb) reports the actual input size, profile and environment
+for each new run.
+
 Speed is one advantage of the library: the [demonstration benchmark](benchmarks.ipynb)
 is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
 31,536,000 bars) and calculates the entire indicator catalogue with library
@@ -22,7 +28,7 @@ The current version allows you to receive exchange data from:
 - **Binance** (**spot**, **futures USD-M**, **futures COIN-M**).
 - Many different exchanges via **CCXT** ([CryptoCurrency eXchange Trading Library](https://github.com/ccxt/ccxt#readme))
 
-The data can be obtained in *numpy ndarray* and *Dataframe Pandas*..
+The data can be obtained as NumPy arrays and pandas DataFrames.
 
 Quotes obtained from online sources are stored in the SQLite database set by the
 [quotation_database](#quotation_database) setting; that database is the only persistent quotation cache.
@@ -31,7 +37,7 @@ directory. When a requested day is not in the database, the library follows its 
 it requests the missing days from the online source and saves complete closed days back to the database.
 Old per-day block files (`*.ltc`) are neither searched for, read, nor written any more; files already
 present on disk are left untouched and may be removed by the user.
-## What's new
+## Earlier releases
 ### 1.0.1
 - New timeframes: 1w, 1M, 3M, 1Y
 - New indicator: VolumeOsc (Volume Oscillator)
@@ -56,9 +62,13 @@ present on disk are left untouched and may be removed by the user.
 
 [previous releases...](https://github.com/hal9000cc/live_trading_indicators/releases)
 ## Installing
-```python
-pip install live_trading_indicators
+Requires Python 3.11 or newer.
+
+```sh
+python -m pip install live_trading_indicators
 ```
+See the [documentation index](docs/README.md) for user guides and development instructions.
+
 ## Feedback
 - [Discussions](https://github.com/hal9000cc/live_trading_indicators/discussions)
 - [Issues](https://github.com/hal9000cc/live_trading_indicators/issues)
@@ -178,7 +188,7 @@ print(macd[40:].pandas().head())
 ```
 ### Plotting indicators charts
 Plotting uses matplotlib. These are optional features, so matplotlib must be installed separately.
-There are two methods for plotting: plot() and show(). plot() returns the drawn figure, show() returns None. For jupyter notepad, it is better to use show(), since plot() can draw a figure twice.
+There are two methods for plotting: plot() and show(). plot() returns the drawn figure, show() returns None. For a Jupyter notebook, use show(), since plot() can display a figure twice.
 ```python
 indicators = lti.Indicators('binance', '2022-07-01', '2022-07-15')
 bb = indicators.BollingerBands('btcusdt', '4h', '2022-07-05', '2022-07-15', period=14)

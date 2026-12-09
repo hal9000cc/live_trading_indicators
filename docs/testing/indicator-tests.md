@@ -1,8 +1,10 @@
 # Автономные проверки индикаторов (TASK-003)
 
-Нормативная основа: [спецификация](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/architecture/spec.md),
-[архитектура](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/architecture/architecture.md), `TASK-003.json` (уточнение 20 ноября: 663 обязательных + 58 отложенных).
-Это описание реализации helper и процедуры, а не подтверждение READY или приёмки.
+Документ описывает загрузчик эталонов и процедуру автономной проверки.
+Историческое разделение корпуса от 20 ноября: 663 обязательных случая и 58
+отложенных. Команды для текущего checkout приведены ниже; полная процедура —
+в [итоговой проверке](final-validation.md). Исторические результаты не подтверждают
+успех текущего запуска.
 
 `tests/support/reference.py` экспортирует `load_case(case_id, *, manifest_path=None)`
 и `assert_case(actual, case)`. Default —
@@ -107,14 +109,18 @@ stock-indicators и DOTNET_ROOT. Остальная конфигурация tox
 
 ## Запуск
 
-```bash
-export PATH=/home/t3agent/.t3/projects/live_trading_indicators/.venv/bin:$PATH
-export PYTHONPATH="$PWD/src:$PWD/tests:$PWD"
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-python -m pytest tests/indicators/test_rsi_smoke.py -q -s --junitxml=.pytest_cache/task-003-rsi.xml
-python -m pytest tests/indicators tests/test_ZigZag.py -q --junitxml=.pytest_cache/task-003.xml
-python -m pytest tests/indicators/deferred_zigzag.py -q --junitxml=.pytest_cache/task-003-deferred.xml
-git diff --check 46179ea8b9cb43b08c936c43d93ac2d6318a1313 HEAD
+Подготовьте и активируйте venv по [руководству разработки](../development.md).
+Команды выполняются из корня текущего checkout через `python` активного venv.
+Pytest добавляет `src` и `tests` через настройки `pyproject.toml`; вручную
+задавать `PATH` или `PYTHONPATH` для другого checkout не нужно.
+
+Сначала выполните малую проверку RSI. После её успешного завершения можно
+запустить обязательный набор и отдельно отложенные случаи ZigZag:
+
+```sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/indicators/test_rsi_smoke.py -q -s --junitxml=.pytest_cache/task-003-rsi.xml
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/indicators tests/test_ZigZag.py -q --junitxml=.pytest_cache/task-003.xml
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/indicators/deferred_zigzag.py -q --junitxml=.pytest_cache/task-003-deferred.xml
 ```
 
 Малый профиль RSI сначала проверяет настоящую архивную пару через тот же loader/API,
@@ -133,6 +139,11 @@ src, oracle, прогрева или допусков. Актуальное ра
 CPython 3.11–3.15; её проверка принадлежит TASK-008.
 # Историческое повторение на принятом runtime 20 ноября 2026
 
+При историческом воспроизведении diff проверяли относительно базы
+`46179ea8b9cb43b08c936c43d93ac2d6318a1313` командой
+`git diff --check 46179ea8b9cb43b08c936c43d93ac2d6318a1313 HEAD`.
+Этот SHA относится к тому этапу, а не к текущему запуску тестов выше.
+
 Тестовый материал перенесён из точного `1c717ca7f124f492d5c4b5791cd59e03c3e5162d`
 на `8440c97459280e6a3aef24ee8608419372125025` patch от исторической базы
 `a7aab18dcd34443f9a0fc2040785ca7c9c4f1119`. Утверждения, негативные controls,
@@ -149,8 +160,8 @@ runtime. Новый replay и его raw evidence находятся вне Git 
 
 ## Разделение TASK-003 / отложенной TASK-024 (20 ноября)
 
-Основание — уточнение [M2](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/tasks/stages/M2.md)
-и [TASK-024](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/tasks/zigzag-archive.md).
+Историческое уточнение выделило 58 случаев ZigZag в отдельную отложенную группу.
+Её состав хранится в [archive_partition.py](../../tests/indicators/archive_partition.py).
 Operational base TASK-003 — `46179ea8b9cb43b08c936c43d93ac2d6318a1313`;
 подготовленный HEAD до разделения — `37353ef3153a631f23e1b5f451eeb9688396e8ac`.
 Из исходных 721 pytest ID ровно 663 остаются обязательными и 58 переданы в отдельный

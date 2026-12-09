@@ -6,10 +6,10 @@
 Это разные назначения SHA; интеграционный HEAD инструментов не является processing SHA.
 Это отчёт реализации инструментов,
 не приёмка задачи и не подтверждение численного совпадения текущей LTI с архивом.
-Нормативная основа: [спецификация](../architecture/spec.md),
-[интерфейсы schema v1](../architecture/architecture.md),
-[постановка M1](../tasks/stages/M1.md). Эти документы опубликованы отдельно
-в архитектурной ветке `428ecbc`; их отсутствие в этой изолированной ветке ожидаемо.
+Ниже сохранён исторический отчёт подготовки корпуса. Схема проверяется
+[tools/testdata/schema.py](../../tools/testdata/schema.py), использование корпуса
+описано в [проверках индикаторов](indicator-tests.md). Исторические постановки
+и разрешения не являются инструкциями запуска текущего checkout.
 
 ## Источники и полнота
 
@@ -51,12 +51,12 @@ AC-04 не объявляется закрытым до независимого
 ## Полный current-processing артефакт и воспроизведение аудита
 
 Source evidence VM:
-[/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/report.md](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/report.md).
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-ccxt-small-page-resume-20261116/report.md`.
 Независимые scripts, hashes и команды текущего versioning:
-[/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/report.md](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/report.md).
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-versioned-full-corpus-20261116/report.md`.
 Архитектурное основание существующего контракта и root boundary:
-[design report](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-remaining-reconstruction-design-20261116/report.md),
-[reconstruction boundary](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-integration-20261116/reconstruction-boundary.json).
+design report (ресурс VM: `/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-remaining-reconstruction-design-20261116/report.md`),
+reconstruction boundary (ресурс VM: `/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-current-processing-integration-20261116/reconstruction-boundary.json`).
 
 Ichimoku использует новый явный full-day request `2024-10-24..2025-01-31`,
 100 последовательных UTC daily opens. Это independently audited реконструкция,
@@ -398,7 +398,7 @@ NaN/signed zero/nullable bool/H-L-None, неоднозначный ключ, о�
 ## Исторические evidence и проверки legacy подготовки
 
 Ресурс VM (в Git не переносится):
-[/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-coder-preparation-20261116/](/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-coder-preparation-20261116/).
+`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-coder-preparation-20261116/`.
 
 В нём inventory с SHA-256 каждого исходного файла, полный import-report,
 независимый от процедуры encode аудит чисел/масок/категорий, отчёты отрицательных

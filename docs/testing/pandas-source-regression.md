@@ -1,11 +1,9 @@
-# Регрессии snapshot pandas-source (TASK-009)
+# Регрессии входных данных pandas
 
-Набор `tests/pandas_source_regression/` проверяет публичные `Indicators(DataFrame)`
-и `Indicators.OHLCV()` по утверждённому контракту TASK-009. Канонический контракт
-на VM: `/home/t3agent/task-contracts/live-trading-indicators/TASK-009.json`.
-Исходная база тестировщика: `8b0287ec427898abead5a15e6c5042e019ab3b75`.
-Тесты самостоятельны: production, корневой conftest, конфигурация проекта,
-TASK002/004 и их helpers не изменяются и не импортируются.
+Набор `tests/pandas_source_regression/` проверяет, что `Indicators(DataFrame)`
+копирует time и пять числовых OHLCV-массивов перед проверкой и восстановлением
+пропусков. Изменения исходного DataFrame и внутреннего snapshot не должны
+влиять друг на друга. Проверяются публичные `Indicators` и `OHLCV`.
 
 ## Ручной oracle
 
@@ -41,7 +39,6 @@ time имеет dtype `datetime64[ms]`, остальные пять полей �
 | AC-04 | `test_dataframe_mutation_cannot_change_snapshot`: отдельная мутация каждого столбца через `.loc`; `test_direct_backing_mutation_cannot_change_snapshot`: отдельная мутация каждого внешнего NumPy-буфера, два режима views |
 | AC-05 | Fraction 0.24 и consecutive 1 дают `LTIExceptionTooManyEmptyBars`; оба endpoints дают `LTIExceptionQuotationDataNotFound` раньше проверки заведомо нарушенных лимитов; вход неизменен; restore=False сохраняет NaN |
 | AC-06 | Полные значения и dtype без пропусков, с restore=False и после restore; read_only источника и публичного результата, фактический отказ записи для каждого поля |
-| AC-07 (часть tester) | Проверки scope/diff, синтаксиса и изоляции; результаты запуска и точные SHA в evidence. Интеграционный запуск и независимое ревью организуются отдельно |
 
 Всего 36 случаев после параметризации. Обязательных skip/xfail нет.
 `InputState` сохраняет глубокую копию DataFrame, включая index/columns с именами,
@@ -85,57 +82,32 @@ OHLCV и повторного OHLCV. Для этой проверки не ме�
 
 ## Изоляция и воспроизведение
 
-Проверенное окружение: Python 3.14.4, pandas 3.1.1, NumPy 2.5.5, pytest 9.2.0;
-интерпретатор `/home/t3agent/.t3/projects/live_trading_indicators/.venv/bin/python`.
-Подготовка окружения отделена от checks. Выполнять команды из своего worktree;
-никаких исходников другого checkout в PYTHONPATH.
+Подготовьте активный venv с extra `test` по [инструкции разработки](../development.md).
+Из корня checkout выполните:
 
-До первого импорта LTI или pytest сверить внешний guard:
-
-```bash
-sha256sum /tmp/lti-task001-independent-guard/sitecustomize.py \
-  /home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-001-independent-tests-20261116/run-guard.py
+```sh
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/pandas_source_regression -q
 ```
 
-Ожидаемый SHA-256 обоих файлов:
-`663bd0fad5f4616649ab06ec42d345aafde665591c6f628598e3fac78169de5f`.
-Если временный guard отсутствует или hash отличается, передать это оркестратору
-до запуска. Guard не включается в Git.
+На Windows задайте `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` средствами своей оболочки.
+Общая [инфраструктура pytest](test-environment.md) включает блокировку сети и
+изоляцию пользовательской конфигурации. Персональный `PYTHONPATH` и внешний
+`sitecustomize.py` из прежнего временного каталога для текущего checkout не нужны.
 
-```bash
-export PATH=/home/t3agent/.t3/projects/live_trading_indicators/.venv/bin:$PATH
-export PYTHONPATH=/tmp/lti-task001-independent-guard:$PWD/src:$PWD
-export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-export PYTHONDONTWRITEBYTECODE=1
-TASK009_TMP=$(mktemp -d /tmp/lti-task009-tester-XXXXXX)
-export NUMBA_CACHE_DIR="$TASK009_TMP/numba"
-export XDG_CACHE_HOME="$TASK009_TMP/xdg"
-export PYTEST_ADDOPTS="--basetemp=$TASK009_TMP/pytest -o cache_dir=$TASK009_TMP/pytestcache --junitxml=$TASK009_TMP/result.xml -o junit_family=legacy"
-python -m pytest tests/pandas_source_regression -q
-git diff --check 8b0287ec427898abead5a15e6c5042e019ab3b75 HEAD
-```
+Локальная autouse fixture до первого `Indicators` перенаправляет настоящий
+`config.get_home_folder` в `tmp_path`, создаёт JSON config и проверяет его чтение
+через `config_load`. Все пути cache/sources/log/database лежат внутри `tmp_path`.
+JUnit properties фиксируют HOME и пути каждого случая; teardown проверяет
+неизменность HOME. Сеть и пользовательская база котировок набору не нужны.
 
-HOME не меняется. Autouse fixture до первого Indicators перенаправляет реальный
-`config.get_home_folder` в tmp_path, создаёт там настоящий JSON config и проверяет
-его чтение через `config_load`. Все четыре пути cache/sources/log/database лежат
-в tmp_path; применённые пути дополнительно проверяются в публичном value-тесте.
-JUnit properties фиксируют HOME и все пути для каждого случая, teardown требует
-неизменности HOME. Пользовательский `~/.lti`, сеть и архивы котировок не нужны.
-Корневой conftest загружается pytest, но его fixtures не используются.
+При воспроизведении фиксируйте фактические версии Python, pandas, NumPy и pytest.
+Историческая проверка использовала Python 3.14.4, pandas 3.1.1, NumPy 2.5.5 и
+pytest 9.2.0. Это сведения о том запуске, а не требование иметь конкретный
+интерпретатор или файлы прежней рабочей машины.
 
-## Evidence и ограничения
+## Что подтверждает набор
 
-Результаты конкретных прогонов, exit codes, версии, env, hash guard, проверка
-Python 3.9 syntax через `ast.parse(feature_version=(3, 9))` и файлы/коммиты
-сохраняются вне Git, в ресурсе VM:
-`/home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-009-tester-20261116/`.
-JUnit позволяет проверить, что все записанные пути относятся к временному запуску.
-
-На исходной реализации ожидаются настоящие падения: запись восстановления в
-read-only view, изменение входа в writable-ветке, общая память и изменение
-snapshot вслед за входом. Ожидания не ослабляются до интеграции исправления.
-Этот набор не подтверждает прохождение будущего интеграционного SHA.
-Дополнительная pandas2 необязательна; основной запуск использует pandas3.1.1.
-Проверка syntax 3.9 не заменяет запуск под Python 3.9. Внешний Python guard
-ограничивает Python-доступ к сети/`~/.lti`, но не является абсолютным OS sandbox.
-Независимое ревью, приёмка пользователем и merge не входят в результат tester.
+Проверки обнаруживают попытку восстановления в read-only view, изменение
+пользовательского writable backing, разделяемую память и изменение snapshot
+вслед за входом. Успех набора относится к запущенной версии LTI и не заменяет
+[полную проверку проекта](final-validation.md).

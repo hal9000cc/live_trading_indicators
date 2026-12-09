@@ -183,8 +183,8 @@ TASK-006; их полнота, включая calendar update, проверяе�
 
 Исходный SHA: `8b0287ec427898abead5a15e6c5042e019ab3b75`. Карта сохраняет все
 исходные определения; миграция тестов в этой задаче не выполняется.
-Нормативная основа: [стратегия независимой проверки](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/testing/offline-tests.md),
-[спецификация](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/architecture/spec.md). [Корпус и API подготовки](/home/t3agent/.t3/worktrees/live_trading_indicators/t3-614f6584-61d10665a23e12dd/docs/testing/reference-inventory.md).
+Методика текущей проверки: [инструкция разработки](../development.md).
+[Корпус и API подготовки](reference-inventory.md) описаны в этом репозитории.
 Точные декораторы, assertions, fixtures и hash каждого файла также сохранены в inventory JSON evidence.
 
 ### Правила переноса
@@ -425,8 +425,8 @@ operational base. Raw evidence и актуальные результаты пе
 
 ## TASK-003: точное разделение 721 ID (20 ноября)
 
-Уточнение пользователя передаёт ровно 58 ID в
-[отложенную TASK-024](/home/t3agent/worktrees/live-trading-indicators/architecture/docs/tasks/zigzag-archive.md).
+Историческое уточнение выделило ровно 58 ID в отложенную TASK-024.
+Текущий список находится в [archive_partition.py](../../tests/indicators/archive_partition.py).
 Основание — каноническое поле `TASK-024.caseIds`, отдельно сверенное с архитектурным
 `docs/tasks/zigzag-archive-cases.txt`; это фиксированное членство, не выбор по результату.
 В Git список хранится как `DEFERRED_CASE_IDS` в `tests/indicators/archive_partition.py`,
