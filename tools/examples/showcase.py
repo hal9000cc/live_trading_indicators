@@ -1,4 +1,7 @@
-"""Execute and export the LTI showcase using a fresh nbclient kernel."""
+"""Run the internal snapshot replay and write its artifacts to a run directory.
+
+The standalone examples_show.ipynb is executed and published separately.
+"""
 
 import argparse
 from datetime import UTC, datetime
@@ -66,12 +69,12 @@ def hardware_markdown():
             f"- Virtualization: {virtual['detected']}. {virtual['note']}")
 
 
-def notebook_for(profile, snapshot, source, lti):
+def replay_notebook(profile, snapshot, source, lti):
     from nbformat import v4
 
     names = SMALL_EXAMPLES if profile == "small" else (*lti.indicators_list(), "RangeBars")
     window = snapshot["windows"]["display"]
-    title = "Live Trading Indicators showcase" if profile == "full" else "Live Trading Indicators small profile"
+    title = f"Live Trading Indicators internal snapshot replay ({profile})"
     description = (
         f"# {title}\n\n"
         f'{snapshot["source"]} · **{snapshot["symbol"]}** · {snapshot["kind"]} input\n\n'
@@ -79,7 +82,8 @@ def notebook_for(profile, snapshot, source, lti):
         f"Calendar dates: {window[0][:10]} through {window[1][:10]} (end exclusive). "
         "All timestamps are UTC. The calculation uses earlier candles for warmup.\n\n"
         "See [the showcase guide](docs/examples/showcase.md) for the persistent Jupyter stand, "
-        "snapshot and fresh-kernel replay commands. The launcher supplies the input and cache paths."
+        "snapshot and fresh-kernel replay commands. The launcher supplies the input and cache paths. "
+        "Use the separately published examples_show.ipynb for a standalone Jupyter session."
     )
     cells = [v4.new_markdown_cell(description, id="introduction"),
              v4.new_markdown_cell(hardware_markdown(), id="execution-environment"),
@@ -121,7 +125,7 @@ def produce(output, path, profile):
 
     snapshot = load_snapshot(path)
     provenance = {"profile": profile, "snapshotSha256": digest(path), "sourceIdentity": source_identity()}
-    notebook = notebook_for(profile, snapshot, provenance, lti)
+    notebook = replay_notebook(profile, snapshot, provenance, lti)
     kernel_dir = output / ".runtime" / "kernels" / KERNEL
     kernel_dir.mkdir(parents=True)
     write_json(kernel_dir / "kernel.json", {

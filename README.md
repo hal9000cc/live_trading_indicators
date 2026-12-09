@@ -56,7 +56,19 @@ pip install live_trading_indicators
 - [Discussions](https://github.com/hal9000cc/live_trading_indicators/discussions)
 - [Issues](https://github.com/hal9000cc/live_trading_indicators/issues)
 ## Quick start
-All the examples given here can be found in [jupyter notebook examples](https://github.com/hal9000cc/live_trading_indicators/blob/stable/examples.ipynb).
+### Published Jupyter notebooks
+
+Download an individual notebook, install its listed extras into your Python
+3.11+ Jupyter environment, and choose **Restart & Run All** in a standard
+Python kernel. Each file obtains its own public market data over HTTPS.
+
+- [Examples](examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
+- [Indicator showcase](examples_show.ipynb) uses the `plotting` extra.
+- [Benchmark](benchmarks.ipynb) uses the base package and defaults to a bounded one-day profile.
+
+See [Published Jupyter notebooks](docs/examples/notebooks.md) for exact
+installation commands, sources and benchmark methodology.
+
 ### Getting quotes (online / cache)
 ```python
 import live_trading_indicators as lti
@@ -110,8 +122,8 @@ print(dataframe.head())
 ```python
 import live_trading_indicators as lti
 
-indicators = lti.Indicators('ccxt.bybit')
-macd = indicators.MACD('ETHUSDT', '1h', '2022-07-01', '2022-07-30', period_short=15, period_long=26, period_signal=9)
+indicators = lti.Indicators('ccxt.bybit', '2022-07-01', '2022-07-03')
+macd = indicators.MACD('ETH/USDT', '1h', period_short=15, period_long=26, period_signal=9)
 print(macd[40:].pandas().head())
 ```
 ###### Result:
@@ -125,12 +137,25 @@ print(macd[40:].pandas().head())
 ```
 ### Example of getting indicator data from Pandas quotes
 ```python
-import pandas
+from io import BytesIO
+from urllib.request import urlopen
+
+import pandas as pd
 import live_trading_indicators as lti
 
-dataframe = pandas.read_csv('tests/data/ETHUSDT-1m-2022-08-15.zip', header=None)
-dataframe.rename(columns={0: 'time', 1: 'open', 2: 'high', 3: 'low', 4: 'close', 5: 'volume', }, inplace=True)
-indicators = lti.Indicators(dataframe)
+url = (
+    "https://data.binance.vision/data/spot/daily/klines/ETHUSDT/1m/"
+    "ETHUSDT-1m-2022-08-15.zip"
+)
+with urlopen(url, timeout=30) as response:
+    payload = response.read(2_000_001)
+if len(payload) > 2_000_000:
+    raise ValueError("The daily Binance archive exceeds 2 MB")
+
+columns = ["time", "open", "high", "low", "close", "volume"]
+frame = pd.read_csv(BytesIO(payload), compression="zip", header=None, usecols=range(6), names=columns)
+frame["time"] = pd.to_datetime(frame["time"], unit="ms", utc=True).dt.tz_localize(None)
+indicators = lti.Indicators(frame, symbol="ETH/USDT")
 macd = indicators.MACD(period_short=15, period_long=26, period_signal=9)
 print(macd[40:].pandas().head())
 ```

@@ -1,12 +1,35 @@
-# Replay the indicator showcase
+# Indicator showcase
 
-[Open the executed notebook](../../examples_show.ipynb) to see the current public indicator catalog and a standalone
-Range Bars OHLCV chart. Each example prints its selected UTC window, input timeframe, and effective parameters.
-The VolumeClusters chart uses a one-day window so the hourly candles, price bins, peak and total volume remain
-visible. The Range Bars chart uses one-minute input and shows the output in bar order. The notebook carries the
-hardware of the persistent stand machine under "Execution environment"; the run report repeats the same values.
+Download [examples_show.ipynb](../../examples_show.ipynb) and open it in a
+standard Python 3.11+ Jupyter kernel. Install the existing `plotting` extra in
+the kernel's environment.
 
-## Environment
+```sh
+python -m pip install "live_trading_indicators[plotting]"
+```
+
+Choose **Restart & Run All**. The notebook reads public Binance USD-M Futures
+BTCUSDT klines over HTTPS. It needs internet access to `fapi.binance.com` and
+uses public requests without credentials. It creates `lti-gallery-data/` in
+the working directory.
+
+Every example calls the public LTI calculation and prints its UTC window,
+timeframe and effective parameters above the chart. The main hourly window is
+July 1 through July 5, 2022 inclusive, with hourly warmup from June 25. Pivot
+Points use daily candles, OHLCVM and Volume Clusters use one-minute inputs,
+and the separate Range Bars OHLCV chart uses July 4 minute candles in bar
+order. Volume Clusters displays July 2 so individual hourly columns and bins
+remain readable.
+
+See [Published Jupyter notebooks](notebooks.md) for all three notebooks.
+
+## Internal snapshot replay for developers
+
+The replay command generates `executed.ipynb` inside the run directory. That
+artifact imports a checkout module and requires the isolated replay launcher.
+Publish the executed standalone `examples_show.ipynb` from its own Jupyter run.
+
+### Environment
 
 Run the commands from the repository root on Linux with the persistent Jupyter stand created by TASK-057. Do not
 create temporary virtual environments or reinstall Jupyter for a replay. The launcher uses an isolated fresh kernel
@@ -23,10 +46,10 @@ showcase_python="$stand/venv/bin/python"   # Python 3.14, kernelspecs and instal
 Use `python -B` as shown to avoid writing bytecode. The `lti.__file__` import path is asserted against the checkout
 on every run; `LTI_STAND_ROOT` may override the stand location used for the hardware description.
 
-## Small profile
+### Small replay profile
 
 The synthetic fixture covers OHLCV, MACD, VolumeClusters and Range Bars. Keep small results in a directory of
-their own so they can never overwrite the market notebook.
+their own separate from market replay results.
 
 ```sh
 "$showcase_python" -B -m tools.examples.showcase make-small --output "$work/small.json"
@@ -48,9 +71,9 @@ The launcher holds `stand.lock` and passes its descriptor to the producer for th
 uses the same lock. It never deletes a database,
 quote, snapshot, archive or result.
 
-## Market replay
+### Market replay
 
-The displayed notebook uses Binance public USD-M Futures BTCUSDT minute klines for June 25 through July 10, 2022
+The historical market replay uses Binance public USD-M Futures BTCUSDT minute klines for June 25 through July 10, 2022
 inclusive. The snapshot aggregates each complete consecutive hour by first open, maximum high, minimum low, last
 close and summed volume. The full profile also derives daily candles for PivotPoints. The main display is July 1
 through July 5 inclusive, with July 2 for VolumeClusters and July 4 for Range Bars. The additional earlier data
@@ -85,7 +108,7 @@ The Fibonacci chart retains an overview of all eleven levels and adds a price de
 Figure artists. The StochRSI panel leaves space beyond 0 and 100, and Supertrend's middle line has a contrasting
 outline. These presentation changes preserve the calculated series.
 
-## Retention
+### Retention
 
 Cleanup refuses a symlink at `cleanup.json` before removing runtime files. It publishes the report by atomic
 replacement, so a previous report's inode is never opened for truncation.
