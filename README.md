@@ -8,10 +8,13 @@ A package for obtaining quotation data from various sources and saving them to a
 The integrity of the data stored in the database is carefully monitored.
 
 Speed is one advantage of the library: the [demonstration benchmark](benchmarks.ipynb)
-loads a full year of Binance spot ETHUSDT one-second candles (an expected grid of
+is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
 31,536,000 bars) and calculates the entire indicator catalogue with library
 defaults, releasing each indicator's memory before the next one and reporting the
 real published candles separately from the bars restored for source gaps.
+That annual profile is the demonstration and is run by the user on their own host:
+the committed notebook carries no outputs, so no annual measurement is claimed here,
+and the `small` two-day verification profile is never presented as an annual result.
 
 To calculate indicators, you can also use the Pandas Data Frame as a data source.
 
@@ -68,7 +71,7 @@ Python kernel. Each file obtains its own public market data over HTTPS.
 
 - [Examples](examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
 - [Indicator showcase](examples_show.ipynb) uses the `plotting` extra.
-- [Benchmark](benchmarks.ipynb) uses the base package and demonstrates a full year of one-second ETHUSDT candles over the whole catalogue; a `small` two-day profile is provided for verification.
+- [Benchmark](benchmarks.ipynb) uses the base package and is prepared for a full year of one-second ETHUSDT candles over the whole catalogue; the annual run is performed by the user on their host, while a `small` two-day profile exercises the same lifecycle for verification.
 
 See [Published Jupyter notebooks](docs/examples/notebooks.md) for exact
 installation commands, sources and benchmark methodology.
