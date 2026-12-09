@@ -305,10 +305,98 @@ def utc(value):
 
 def check_process(record, code=0):
     require(type(record["pid"]) is int and record["pid"] > 1
-            and record["exitCode"] == code and record["waited"] is True
+            and type(record["exitCode"]) is int and record["exitCode"] == code and record["waited"] is True
             and utc(record["startedUtc"]) <= utc(record["endedUtc"])
             and Path(record["cwd"]).is_absolute() and bool(record["argv"]),
             "invalid process lifecycle record")
+
+
+def check_identity(identity, executable):
+    require(type(identity["pid"]) is int and identity["pid"] > 1
+            and type(identity["startTicks"]) is int and identity["startTicks"] > 0
+            and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", identity["bootId"])
+            and identity["session"] == identity["pgid"] == identity["pid"]
+            and identity["exe"] == str(executable), "invalid observed process identity")
+
+
+def check_launch(case, command, name, argv, cwd, env, run, install, executable, not_before):
+    check_process(command)
+    artifact(case, command["log"])
+    require(command["log"]["path"] == f"{name}.log" and command["argv"] == argv
+            and command["cwd"] == str(cwd) and command["env"] == env, f"{name}: command mismatch")
+    require(command["launch"]["path"] == f"{name}-launch.json", f"{name}: foreign launch snapshot")
+    launch = load(case, command["launch"])
+    require(launch["driver"] == run["driver"], f"{name}: driver differs from pre-launch snapshot")
+    require(launch["installEnvironment"] == install["environment"]
+            and launch["python"] == install["python"]
+            and launch["pth"] == install["pth"] and launch["kernelSpec"] == install["kernelSpec"]
+            and not_before <= utc(launch["capturedUtc"]) <= utc(command["startedUtc"])
+            and all(launch[key] == command[key] for key in ("argv", "cwd", "env")),
+            f"{name}: launch snapshot mismatch")
+    identity = command["identity"]
+    check_identity(identity, executable)
+    require(all(identity[key] == command[key] for key in ("pid", "argv", "cwd", "env")),
+            f"{name}: observed process differs from launch")
+
+
+def check_record(case, site, record, installed_file):
+    with inside(case, str(record.relative_to(case))).open(newline="") as stream:
+        rows = [row for row in csv.reader(stream)
+                if Path(os.path.normpath(site / row[0])) == installed_file]
+    checksum = base64.urlsafe_b64encode(bytes.fromhex(file_digest(installed_file))).decode().rstrip("=")
+    require(len(rows) == 1 and rows[0][1:] == [f"sha256={checksum}", str(installed_file.stat().st_size)],
+            f"pip RECORD does not identify installed {installed_file.name}")
+
+
+def check_installed_environment(case, run, install, command, probe, metadata, origin):
+    record = install["environment"]
+    require(record["path"] == "install-environment.json", "foreign installation snapshot")
+    snapshot = load(case, record)
+    site = metadata.parent.parent
+    require(site.parent.parent == case / "venv/lib"
+            and re.fullmatch(r"python3\.\d+", site.parent.name)
+            and site.name == "site-packages"
+            and site.resolve() == site
+            and str(origin / site.relative_to(case)) in probe["sysPath"]
+            and snapshot["sitePackages"] == str(site.relative_to(case))
+            and snapshot["installCommand"] == install["command"]
+            and snapshot["installReport"] == install["report"]
+            and utc(command["endedUtc"]) <= utc(snapshot["capturedUtc"]),
+            "install snapshot differs from installation")
+
+    pth = [artifact(case, entry) for entry in snapshot["pth"]]
+    require(pth == sorted(site.glob("*.pth")), "installed .pth inventory differs from install snapshot")
+    if run["mode"] == "editable":
+        expected = origin / "source/src"
+        src = case / "source/src"
+        require(len(pth) == 1 and pth[0].name == f'__editable__.{PACKAGE}-{probe["ltiVersion"]}.pth'
+                and not pth[0].is_symlink() and pth[0].read_text().splitlines() == [str(expected)]
+                and probe["sysPath"].count(str(expected)) == 1 and src.resolve() == src
+                and not any((src / name).exists() for name in ("tools", "tools.py", "tests", "tests.py")),
+                "editable .pth must map exclusively to the installed source/src")
+        check_record(case, site, metadata.with_name("RECORD"), pth[0])
+    else:
+        require(not pth, "wheel environment contains an unexpected .pth mapping")
+
+    python = snapshot["python"]
+    require(python == {"path": "venv/bin/python", "sha256": probe["interpreterSha256"]},
+            "interpreter differs from installation snapshot")
+    spec_ref = snapshot["kernelSpec"]
+    require(spec_ref["path"] == "venv/share/jupyter/kernels/python3/kernel.json",
+            "expected the installed standard python3 kernelspec")
+    spec_path = artifact(case, spec_ref)
+    spec = read_json(spec_path)
+    spec_argv = spec["argv"]
+    require(not spec_path.is_symlink() and spec["language"] == "python"
+            and spec.get("env", {}) == {} and "kernel_provisioner" not in spec.get("metadata", {})
+            and spec_argv in (["python", "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+                              [str(origin / python["path"]), "-m", "ipykernel_launcher", "-f", "{connection_file}"]),
+            "installed python3 kernelspec is not the standard interpreter command")
+    ipykernel_record = site / f'ipykernel-{probe["versions"]["ipykernel"]}.dist-info/RECORD'
+    check_record(case, site, ipykernel_record, spec_path)
+    return {**snapshot, "environment": record,
+            "kernelspec": {"name": "python3", "resourceDir": str((origin / spec_ref["path"]).parent),
+                           "argv": spec_argv, "env": {}}}
 
 
 def check_install(case, run, probe, files, setup, interpreter, origin):
@@ -375,77 +463,137 @@ def check_install(case, run, probe, files, setup, interpreter, origin):
             and distribution["Version"] == probe["ltiVersion"]
             and read_json(metadata.with_name("direct_url.json")) == probe["directUrl"],
             "installed metadata changed")
+    return check_installed_environment(case, run, install, command, probe, metadata, origin)
 
 
-def check_runtime(case, run, probe, setup, output):
-    record = load(case, run["execution"])
-    parent, kernel = record["parent"], record["kernel"]
-    check_process(parent)
-    artifact(case, parent["log"])
-    readback = load(case, run["readback"])
-    check_process(readback["command"])
-    artifact(case, readback["command"]["log"])
-    receipt = load(case, run["receipt"])
-    cwd = Path(parent["cwd"])
-    origin = cwd.parent
-    interpreter = origin / "venv/bin/python"
-    home = origin / "data"
-    require(cwd == origin / "cwd" and not origin.is_relative_to(ROOT)
-            and not ROOT.is_relative_to(origin)
-            and set(parent["env"]) <= ENV and parent["env"] == setup["env"]
-            and parent["env"]["HOME"] == str(home)
-            and parent["env"]["PATH"] == f"{interpreter.parent}:/usr/bin:/bin"
-            and parent["env"]["JUPYTER_RUNTIME_DIR"] == str(origin / "runtime")
-            and parent["env"]["TMPDIR"] == str(origin / "runtime")
-            and parent["argv"][2] == str(origin / run["driver"]["path"])
-            and parent["argv"][:2] == [str(interpreter), "-IB"]
-            and parent["argv"][-4:] == ["_execute", str(cwd / run["notebook"]),
-                                       str(origin / run["output"]["path"]), str(origin / "kernel.json")]
-            and setup["initialEntries"] == [run["notebook"]] and setup["initialHome"] == []
-            and file_digest(case / "cwd" / run["notebook"]) == run["input"]["sha256"],
-            "external single-notebook cwd or command/environment mismatch")
-    require(kernel["cwd"] == str(cwd) and type(kernel["pid"]) is int and kernel["pid"] > 1
-            and type(kernel["startTicks"]) is int and kernel["startTicks"] > 0
-            and kernel["pid"] != parent["pid"] and kernel["exited"] is True
-            and kernel["exitCode"] == 0
-            and Path(kernel["argv"][0]) == interpreter
-            and kernel["argv"][1:4] == ["-m", "ipykernel_launcher", "-f"]
+def check_kernel(case, kernel, parent, install, executable, interpreter, origin):
+    check_identity(kernel, executable)
+    require(kernel["cwd"] == parent["cwd"] and kernel["pid"] != parent["pid"]
+            and kernel["exited"] is True and type(kernel["exitCode"]) is int and kernel["exitCode"] == 0
+            and kernel["argv"][:4] == [str(interpreter), "-m", "ipykernel_launcher", "-f"]
             and Path(kernel["argv"][4]).parent == origin / "runtime"
             and kernel["argv"][5:] in ([], ["--HistoryManager.hist_file=:memory:"])
             and kernel["env"].get("JPY_PARENT_PID") == str(parent["pid"])
             and set(kernel["env"]) - set(parent["env"]) <= {"JPY_PARENT_PID", "JPY_SESSION_NAME"}
-            and all(kernel["env"].get(k) == v for k, v in parent["env"].items())
-            and utc(parent["startedUtc"]) <= utc(kernel["startedUtc"]) <= utc(kernel["endedUtc"])
-            <= utc(parent["endedUtc"]) <= utc(readback["command"]["startedUtc"]),
+            and all(kernel["env"].get(k) == v for k, v in parent["env"].items()),
             "standard kernel process identity, environment or completion mismatch")
+    require(kernel["launch"]["path"] == "kernel-launch.json", "foreign kernel launch snapshot")
+    launch = load(case, kernel["launch"])
+    require(launch["kernelSpec"] == install["kernelSpec"]
+            and launch["kernelspec"] == kernel["kernelspec"] == install["kernelspec"]
+            and utc(parent["startedUtc"]) <= utc(launch["capturedUtc"]) <= utc(kernel["startedUtc"])
+            <= utc(kernel["endedUtc"]) <= utc(parent["endedUtc"]),
+            "kernel launch differs from installed python3 kernelspec")
+
+
+def check_post_cleanup(case, receipt, run, readback, parent, kernel, origin, install, executable):
+    require("postCleanup" in receipt and "postCleanupCommand" in receipt and "cleanupUtc" in receipt,
+            "missing mandatory post-cleanup process evidence")
+    require(receipt["postCleanup"]["path"] == "post-cleanup-result.json"
+            and receipt["postCleanupCommand"]["path"] == "post-cleanup-command.json",
+            "foreign post-cleanup process evidence")
+    command = load(case, receipt["postCleanupCommand"])
+    result = load(case, receipt["postCleanup"])
+    cwd = origin / "cwd"
+    argv = [str(origin / "venv/bin/python"), "-IB", str(origin / run["driver"]["path"]),
+            "_post_cleanup", str(origin), run["notebook"], str(origin / "readback-result.json"),
+            str(origin / receipt["postCleanup"]["path"])]
+    cleanup = utc(receipt["cleanupUtc"])
+    check_launch(case, command, "post-cleanup-command", argv, cwd, parent["env"],
+                 run, install, executable, cleanup)
+    previous = readback["command"]
+    require(utc(previous["endedUtc"]) <= cleanup
+            and utc(command["startedUtc"]) <= utc(result["endedUtc"]) <= utc(command["endedUtc"])
+            <= utc(receipt["endedUtc"]), "invalid post-cleanup chronology")
+
+    observed = readback["result"]
+    require(result["readback"]["path"] == "readback-result.json"
+            and load(case, result["readback"]) == observed
+            and result["pid"] == command["pid"]
+            and result["sessions"] == sorted({parent["identity"]["session"], kernel["session"]})
+            and result["liveSessionMembers"] == []
+            and result["outputSha256"] == observed["outputSha256"] == run["output"]["sha256"]
+            and result["data"] == observed["data"] and result["cwdData"] == observed["cwdData"]
+            and result["dataUnchanged"] is True and result["cwdDataUnchanged"] is True,
+            "post-cleanup result differs from saved execution/readback")
+    databases = {f"cwd/{name}" for name in observed["cwdData"] if name.endswith(".sqlite3")}
+    require(bool(databases) and result["sqlite"] == dict.fromkeys(databases, [["ok"]]),
+            "missing or failed post-cleanup SQLite integrity results")
+    return command["identity"]
+
+
+def check_runtime(case, run, probe_record, setup, output, files):
+    record = load(case, run["execution"])
+    parent, kernel = record["parent"], record["kernel"]
+    readback = load(case, run["readback"])
+    receipt = load(case, run["receipt"])
+    probe, probe_command = probe_record["result"], probe_record["command"]
+    cwd = Path(parent["cwd"])
+    origin = cwd.parent
+    interpreter = origin / "venv/bin/python"
+    retained_python = case / "venv/bin/python"
+    executable = retained_python.resolve()
+    home = origin / "data"
+    env = setup["env"]
+    command_prefix = [str(interpreter), "-IB", str(origin / run["driver"]["path"])]
+    require(cwd == origin / "cwd" and not origin.is_relative_to(ROOT)
+            and not ROOT.is_relative_to(origin)
+            and set(env) <= ENV and env["HOME"] == str(home)
+            and env["PATH"] == f"{interpreter.parent}:/usr/bin:/bin"
+            and env["JUPYTER_RUNTIME_DIR"] == str(origin / "runtime")
+            and env["TMPDIR"] == str(origin / "runtime")
+            and setup["initialEntries"] == [run["notebook"]] and setup["initialHome"] == []
+            and file_digest(case / "cwd" / run["notebook"]) == run["input"]["sha256"],
+            "external single-notebook cwd or command/environment mismatch")
     require(probe["interpreter"] == str(interpreter) and probe["prefix"] == str(interpreter.parent.parent)
-            and Path(kernel["exe"]).is_absolute()
-            and (case / "venv/bin/python").resolve() == Path(kernel["exe"])
-            and file_digest(case / "venv/bin/python") == probe["interpreterSha256"]
+            and file_digest(retained_python) == probe["interpreterSha256"]
             and re.search(r"(?m)^include-system-site-packages = false$", (case / "venv/pyvenv.cfg").read_text())
             and probe["findSpec"] == {"tools": False, "tests": False}
             and all(path and not Path(path).is_relative_to(ROOT)
                     and (not Path(path).is_relative_to(origin) or Path(path).is_relative_to(origin / "venv")
                          or (run["mode"] == "editable" and path == str(origin / "source/src")))
                     for path in probe["sysPath"]), "interpreter/import isolation mismatch")
-    require(readback["command"]["argv"][:2] == [str(interpreter), "-IB"]
-            and readback["command"]["argv"][2] == str(origin / run["driver"]["path"])
-            and readback["command"]["argv"][-5:] == ["_readback", str(origin / run["output"]["path"]),
-                                                      str(origin / "readback-result.json"), str(origin),
-                                                      run["notebook"]]
-            and readback["command"]["env"] == parent["env"]
-            and readback["command"]["cwd"] == str(cwd)
-            and readback["result"]["pid"] == readback["command"]["pid"]
-            and readback["result"]["pid"] not in {kernel["pid"], parent["pid"]}
+    install = check_install(case, run, probe, files, setup, interpreter, origin)
+    check_launch(case, probe_command, "probe-command",
+                 [*command_prefix, "_probe", str(origin / "probe-result.json")],
+                 cwd, env, run, install, executable, utc(install["capturedUtc"]))
+    check_launch(case, parent, "execution-command",
+                 [*command_prefix, "_execute", str(cwd / run["notebook"]),
+                  str(origin / run["output"]["path"]), str(origin / "kernel.json")],
+                 cwd, env, run, install, executable, utc(probe_command["endedUtc"]))
+    check_kernel(case, kernel, parent, install, executable, interpreter, origin)
+    reader = readback["command"]
+    check_launch(case, reader, "readback-command",
+                 [*command_prefix, "_readback", str(origin / run["output"]["path"]),
+                  str(origin / "readback-result.json"), str(origin), run["notebook"]],
+                 cwd, env, run, install, executable, utc(parent["endedUtc"]))
+    require(probe["pid"] == probe_command["pid"] and readback["result"]["pid"] == reader["pid"]
             and readback["result"]["outputSha256"] == file_digest(output)
-            and utc(receipt["endedUtc"]) >= utc(readback["command"]["endedUtc"])
             and all(receipt[key] is True for key in ("parentExited", "kernelExited", "runtimeRemoved"))
-            and not (case / "runtime").exists(), "post-exit readback or cleanup receipt invalid")
+            and not (case / "runtime").exists() and not (case / "runtime").is_symlink(),
+            "post-exit readback or cleanup receipt invalid")
     binding = {key: run[key] for key in ("input", "output", "install", "probe", "execution", "readback", "setup", "driver")}
     require(receipt["artifacts"] == binding and receipt["data"] == run["data"]
             and receipt["retainedData"] == readback["result"]["data"]
             and receipt["sourceCommit"] == run["sourceCommit"], "receipt artifact binding mismatch")
-    return readback["result"], interpreter, origin
+    post = check_post_cleanup(case, receipt, run, readback, parent, kernel, origin, install, executable)
+    identities = [probe_command["identity"], parent["identity"], kernel, reader["identity"], post]
+    ticks = [identity["startTicks"] for identity in identities]
+    require(len({identity["pid"] for identity in identities}) == len(identities)
+            and len({identity["bootId"] for identity in identities}) == 1 and ticks == sorted(ticks),
+            "probe, execution, kernel, readback and cleanup identities or order differ")
+    return readback["result"], origin
+
+
+def check_raw_records(case, run):
+    probe = load(case, run["probe"])
+    execution = load(case, run["execution"])
+    readback = load(case, run["readback"])
+    expected = {"probe-command": probe["command"], "probe-result": probe["result"],
+                "execution-command": execution["parent"], "kernel": execution["kernel"],
+                "readback-command": readback["command"], "readback-result": readback["result"]}
+    for name, record in expected.items():
+        require(read_json(inside(case, f"{name}.json")) == record, f"retained {name} differs from wrapper")
 
 
 def output_events(cells, prefix):
@@ -573,18 +721,8 @@ def verify_run(root, run, name, current, head):
     require(all(setup[key] == run[key] for key in ("sourceCommit", "sourceTree", "mode", "profile", "extras", "input"))
             and setup["executedModel"] is None, "foreign preparation record")
     probe_record = load(case, run["probe"])
-    probe, probe_command = probe_record["result"], probe_record["command"]
-    check_process(probe_command)
-    artifact(case, probe_command["log"])
-    readback, interpreter, origin = check_runtime(case, run, probe, setup, output_path)
-    require(probe["pid"] == probe_command["pid"]
-            and probe_command["cwd"] == str(origin / "cwd") and probe_command["env"] == setup["env"]
-            and probe_command["argv"][:2] == [str(interpreter), "-IB"]
-            and probe_command["argv"][2] == str(origin / run["driver"]["path"])
-            and probe_command["argv"][-2:] == ["_probe", str(origin / "probe-result.json")]
-            and utc(probe_command["endedUtc"]) <= utc(load(case, run["execution"])["parent"]["startedUtc"]),
-            "foreign interpreter probe")
-    check_install(case, run, probe, files, setup, interpreter, origin)
+    probe = probe_record["result"]
+    readback, origin = check_runtime(case, run, probe_record, setup, output_path, files)
     counts, outputs = zip(*published_outputs(output))
     code_hash = json_digest([source(cell) for cell in code_cells(output)])
     outputs_hash = json_digest(outputs)
@@ -598,12 +736,13 @@ def verify_run(root, run, name, current, head):
             "public catalogue probe differs from installed source")
     if name == "examples_show.ipynb":
         check_gallery(case, output, probe["catalogue"], readback["plots"], probe["ltiVersion"])
-    return origin, published_outputs(output)
+    check_raw_records(case, run)
+    return origin, file_digest(output_path)
 
 
 def verify(root):
     manifest = read_json(root / "manifest.json")
-    require(type(manifest["schemaVersion"]) is int and manifest["schemaVersion"] == 1
+    require(type(manifest["schemaVersion"]) is int and manifest["schemaVersion"] == 2
             and manifest["taskId"] == "TASK-060" and manifest["contractSha256"] == CONTRACT
             and manifest["executedModel"] is None, "foreign task, schema or unattested executedModel")
     expected = Counter((notebook, mode) for notebook in EXTRAS for mode in MODES)
@@ -621,15 +760,16 @@ def verify(root):
         committed = json.loads(git("show", f"{head}:{name}"), object_pairs_hook=unique_object)
         require(current[name] == committed, f"working notebook differs from HEAD: {name}")
         check_executed(current[name])
+    current_hashes = {name: file_digest(ROOT / name) for name in EXTRAS}
     published = set()
     seen = set()
     for run in runs:
         name, mode = run["notebook"], run["mode"]
         try:
-            origin, outputs = verify_run(root, run, name, current[name], head)
+            origin, output_hash = verify_run(root, run, name, current[name], head)
             require(origin not in seen, "a runtime case was reused")
             seen.add(origin)
-            if outputs == published_outputs(current[name]):
+            if output_hash == current_hashes[name]:
                 published.add(name)
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zlib.error, SyntaxError,
                 struct.error, IndexError, AttributeError, StopIteration, BadZipFile) as error:
@@ -643,7 +783,7 @@ def main():
     check = commands.add_parser("verify")
     check.add_argument("--evidence", required=True, type=Path)
     check.add_argument("--require-current-source", action="store_true",
-                       help="all v1 verification is bound to the current source")
+                       help="all v2 verification is bound to the current source")
     args = parser.parse_args()
     try:
         verify(args.evidence.resolve())
