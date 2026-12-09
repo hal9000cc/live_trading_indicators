@@ -1,213 +1,48 @@
-# Независимая проверка демонстрационного benchmark (TASK-061, FIX2)
+# Checking the demonstration benchmark
 
-Проверка выполняется вне pytest: внешний read-only verifier, сквозные прогоны
-стандартного Jupyter в приватном root и приватные controls. Единственный
-исходный SHA — база `f8dff31aa675384888fd260bbf4df9f33f8f39f0`; канонический
-контракт — `TASK-061.json` с SHA-256
-`fd5af98b85a29de6d84bf7a8e01aa9c73759b58ab9078825a95d021c033bd1c1`; одобренная
-ревизия спецификации — коммит `497ea90fa036754e2b91dcec90b6d22a06ced5bc`
-(`docs/tasks/demo-benchmark.md`). Проверяемый артефакт — root `benchmarks.ipynb`;
-verifier — `tools/notebooks/benchmark_check.py` (evidence schema v3). Роль TEST
-не меняет notebook и `src/`. Событийный контракт notebook (префиксы, поля,
-алгоритм дайджеста) принадлежит CODE-роли: события
-`LTI_BENCH`/`LTI_INPUT`/`LTI_ROW`/`LTI_SUMMARY`, id `TASK-061-FIX1-v1`; verifier
-больше не держит этот id константой, а выводит его из исходника проверяемого
-notebook и сверяет с исходником каждого прогона.
+The root [benchmark notebook](../../benchmarks.ipynb) is prepared for Binance
+spot ETHUSDT one-second candles over 2021: an expected grid of **31,536,000**.
+It has no committed annual outputs. Run that profile on your own host when its
+network, storage and memory requirements are acceptable. A small run establishes
+correctness of the exercised path, not annual performance or memory fit.
 
-## Интерфейс verifier
+For a bounded check, use a separate copy with only `profile = "small"` changed.
+Execute it with **Restart & Run All** in a standard kernel using the package
+installation described in the notebook. Repeat with wheel and editable installs.
+Keep the executed notebooks separately; do not publish their timings as annual
+results. The small profile loads two days, measures the second day, and exercises
+the entire indicator catalogue, including the separate hourly group.
 
-Команда приёмки выполняется из корня репозитория:
+Each indicator uses its API defaults or the explicitly printed required
+parameters. Input preparation precedes calculation; the OHLCV baseline measures
+its cold load. After each calculation the notebook releases the result, calls
+`Indicators.reset()` and collects garbage. SQLite data remains available for the
+next preload. This permits memory reuse; it does not guarantee a lower RSS.
+Hardware reports CPU, storage type and RAM type when available, without requiring
+new dependencies or guessing physical details of a virtual machine.
+
+The stdlib-only checker reads saved outputs and never executes the notebook,
+imports LTI, opens SQLite, or changes the evidence. Run from the repository root:
 
 ```sh
 python3 -B tools/notebooks/benchmark_check.py verify \
-  --evidence /home/t3agent/task-contracts/live-trading-indicators/evidence/TASK-061-demo \
-  --require-current-source
+  --evidence "$benchmark_evidence" --require-current-source
 ```
 
-Код 0 — только при полном малом комплекте: два сквозных small (wheel и
-editable) с ровно одним объявленным profile-delta, привязанные к HEAD,
-опубликованному notebook и рабочим исходникам. Годовой main в этом комплекте
-отсутствует по прямому указанию пользователя («Давай ограничимся малым прогоном.
-Большой я сделаю на хосте.») и проверяется статически; отсутствие годовых
-артефактов — НЕ FAIL, а подмена годового прогона малым — всегда FAIL. Проверка
-читает файлы, Git-объекты и сохранённую SQLite строго read-only (`mode=ro`), не
-запускает ядра, установку и сеть, ничего не пишет и не удаляет. Python-
-зависимость verifier — только stdlib; наличие пакета `lz4` ускоряет
-декодирование, но не требуется (встроенный pure-Python LZ4-frame декодер
-проверен побайтовым совпадением с эталонным `lz4.frame` на реальных базах).
+Set `benchmark_evidence` to a directory containing `manifest.json` with two run
+entries: `mode` (`wheel` or `editable`), `profile` (`small`), `case` (the run's
+subdirectory), and `output.path` (the executed notebook relative to that case).
+The checker reads `LTI_BENCH`, `LTI_INPUT`, `LTI_ROW` and `LTI_SUMMARY` lines from
+notebook stream outputs. It requires the complete built-in catalogue, successful
+rows, the small profile, consistent counts/timeframes, finite nonnegative timings
+and no error outputs. Warmup inputs may exceed the measured results: for this
+small, the hourly group loads 48 hours and returns 24 measured outputs.
+`--require-current-source` compares code cells with the root notebook, allowing
+only the explicit profile selector change; it does not require outputs to match
+an unexecuted annual notebook.
 
-## Формат evidence v3
-
-Корневой `manifest.json`: `schemaVersion: 3`, `taskId: "TASK-061"`,
-`contractSha256`, `specificationCommit`, `executedModel: null`,
-`runtime` (`mode: "small-only"`, `annualExecutedHere: false`,
-`annualStatus: "NOTRUN"`, `annualReason` — цитата директивы), `annual`
-(статический блок готовности: окно `2021-01-01..2021-12-31`, `1s`, ожидаемая
-сетка `31536000`, `status: "PREPARED-NOT-RUN"`, индекс и строка селектора
-профиля), `runs[]`.
-
-Запись прогона: уникальный `runId` (32-hex uuid4, его печатает сам notebook в
-`LTI_BENCH.runId`), `profile`, `mode` (`wheel`/`editable`), `case` — отдельный
-каталог прогона; `sourceCommit`/`sourceTree` — коммит вычислительного исходника
-ДО реального запуска; `codeCellsSha256` — дайджест code-ячеек входа (`NBc`:
-sha256 канонического JSON списка `{"id","cell_type","source"}`, `sort_keys`,
-compact separators); `profileDelta` для малых прогонов — `cellIndex`, полные
-`before`/`after` с хешами, `selectorLine`, `effectiveProfile`,
-`effectiveWindow`, `assertedBeforeLaunch` (путь к квитанции pre-launch
-проверки); артефакты `{"path","sha256"}` относительно `case`:
-`input`/`output`/`stdout`/`run`/`install`/`hardware`/`kernelMemory`/`readback`/
-`postCleanup` и `sqlite` с реальным ключом LTI (`binance`, `ethusdt`, `1000`).
-`extraEvidence` дополнительно содержит `guard`, `kernelGuard`, `dataGuard`,
-`launch`, `kernelExit`, `parentWait`, `cleanup` — machine-доказательства того,
-что малый профиль был подтверждён до запуска, что ядро и родитель завершены, и
-что база за пределами малого окна не трогалась.
-
-`run.json`: `runId`/`profile`/`mode`/`executionCommit` и записи процессов
-`parent`/`kernel`: `pid`, `parentPid`, `startTicks`, `bootId`, `argv`, `cwd`,
-границы UTC, `exitCode`, `waited`, у ядра — `exited`. `install.json`: режим,
-`packageFiles` (хеши каждого файла установленного пакета LTI), `indicatorsList`,
-`ltiVersion`, `ltiFile`, `kernelspec`, для wheel — `wheelSha256`, для editable —
-`editableSourceCommit`. `hardware.json` — сырой снимок источников/статусов
-полей Hardware, сверяемый с `LTI_BENCH.hardware`. `kernel-memory.jsonl` —
-семплы `VmHWMKiB`/`VmRSSKiB` строго своего ядра (pid+startTicks+bootId);
-терминальные наблюдения мёртвого pid (без RSS-строк в `/proc`) считаются
-трассой процесса, а не измерением памяти. `readback.json` — новый процесс после
-выхода ядра и parent: `kernelGone`, `parentGone`, режим `ro`, `integrity`,
-`sqliteSha256`, `path`/`device`/`inode`/`sizeBytes`, `databaseFd` (идентичность
-открытого файловым дескриптором), `perDay` и `additionalPerDay` (шесть
-полей-дайджестов на день), `groups`/`additionalGroups` (дайджесты §3.5 CODE
-API, отдельно `sha256` сырого ряда и `filledSha256` ряда после
-`restore_bar_data`), `maximumVmHWMKiB`, `memorySamples`, `network` (как читавший
-процесс исключил сеть). `post-cleanup.json` — повторное чтение после cleanup:
-те же дайджесты групп, тот же SHA базы, `mode` содержит `ro`.
-
-Публикация outputs: коммит с результатами обязан менять только outputs/тексты
-`benchmarks.ipynb` — дайджест code-ячеек не должен меняться между
-`sourceCommit` и HEAD; пакет, каталог индикаторов и `pyproject.toml` обязаны
-совходить побайтово.
-
-## Правила verifier и критерии приёмки
-
-| Критерий | Что проверяет verifier | Статус этого комплекта |
-| --- | --- | --- |
-| DB-01 | Годовая конфигурация опубликованного notebook выводится из Git-blob: селектор `annual` эффективен, окно `2021-01-01..2021-12-31`, `1s`, ожидаемая сетка 31 536 000, малый профиль ограничен (`≤ 7` дней, `1s`), сам notebook честно не содержит годовых результатов | проверено статически; годовой прогон NOTRUN по директиве |
-| DB-02 | Каталог `LTI_ROW` обязан равняться снимку `indicators_list()` прогона и каталогу исходника; `FAILED`, `status="error"`, пропуск строки и молчаливое удаление строки отвергаются; `COMPLETE` требует `rowsOk == rowsTotal`; девять обязательных параметров закреплены, `api-defaults`-строки не могут нести overrides | 46/46 строк OK в обоих прогонах |
-| DB-03 | GC/weakref controls и `namespaceRetained == []` берутся из событий прогона; память прогона привязана к его ядру | пройдено в обоих прогонах |
-| DB-04 | `preloadSeconds` отделён от таймера (базовая `OHLCV` — холодная загрузка с `preloadNote`); профиль/ТФ/число строк рядом с каждым результатом; пик RSS — максимум собственного `VmHWM`, квитанция readback обязана совпасть с ним | пик 346 860 KiB (wheel) и 346 840 KiB (editable), readback совпадает |
-| DB-05 | Сквозной small всего каталога и 1h-группы, portability wheel+editable, сохранение/readback/cleanup с несчётной базой; годовой проверяется статически и не блокирует READY отсутствием | пройдено: два сквозных small, данные сохранены |
-| DB-06 | Хеш-привязка notebook/evidence/source/data, независимое перепроверение рядов, происхождения памяти и сохранности данных; неполные, чужие и подменённые доказательства отвергаются | пройдено (см.Controls) |
-| DB-07 | Hardware: CPU — модель либо явное unknown с указанием источника; Storage — только тип, и заведомо виртуальное устройство (`vd*`, `xvd*`, `dm-*`, `nbd*`, `drbd*`, `loop*`) или виртуальная площадка не могут быть поданы как SSD/HDD; RAM — только DDR-тип, ключи и значения объёма отвергаются; declared-поля — только с declared-источником; каждый канал сверяется с `hardware.json` | пройдено: честный снимок `virtual (physical media not reported)` |
-
-Отдельно закрыты конкретные замечания ревью DB-06/DB-07:
-
-- **Окно каждого ряда своё.** `LTI_INPUT` для `1h` проверяется по собственному
-  окну (в реальном прогоне `2021-01-02..2021-01-02`, 24 бара), а не по окну
-  прогрева минутного ряда; дни вне проверяемого окна, но сохранённые в базе,
-  толерируются как легитимная история (`additionalPerDay`/`additionalGroups`) и
-  не входят в дайджест ряда.
-- **Наблюдение ≠ политика.** Наблюдаемый `emptyConsecutiveMax` обязан равняться
-  longest-gap, пересчитанному verifier'ом по хранимым значениям, и никогда не
-  подменяется политикой источника `max_empty_bars_consecutive = -1`. Реальные,
-  отсутствующие и восстановленные бары выводятся из значений (`close` конечен и
-  `!= 0` — реальный бар, иначе пустой), longest-gap считается по порядку окна
-  через границы дней.
-- **Дайджесты обязательны.** verifier сам декодирует `quotes` (кодек по
-  `compression_type`, правило auto по ТФ) и заново считает шесть полей-мажорных
-  дайджестов по дням и по группам (§3.5); дайджест события обязан совпасть либо
-  с сырым рядом, либо с рядом после восстановления библиотеки, причём эти два
-  дайджеста различаются и не могут быть выданы друг за друга.
-- **Идентичность файла, а не имя.** Все свидетели базы (`LTI_BENCH.database`,
-  `LTI_INPUT.sqlite`, `readback`, `databaseFd`, `post-cleanup`) обязаны называть
-  один путь и совпадать по `device`/`inode`; подмена файла байт-в-байт копией с
-  новым inode отвергается.
-- **Delta = ровно строка селектора.** Малая копия принимается, только если
-  отличается от blob исходника одной строкой `profile = "annual"` →
-  `profile = "small"`; вторая инструкция на той же строке, изменённый `options`
-  и «однолинейная» delta не про селектор отвергаются.
-- **Год никогда не подделывается.** CLI не требует годовых манифестов, прогонов
-  и баз, но отвергает малый прогон, поданный как `annual`, заявленный
-  годовой `expectedGrid`, и манифест, утверждающий `annualExecutedHere`.
-
-## Подготовка окружения и запуск (сторона runner)
-
-Внешний cwd со штатным ядром `python3`; wheel из экспорта исполняемого коммита
-либо editable (PEP 660). Единственное различие малых копий — объявленная строка
-`profile = "annual"` → `"small"`. Перед запуском драйвер проверяет эффективный
-профиль копии (AST-разбор ячейки селектора) и ведёт watchdog по базе: появление
-дня вне малого окна или рост файла более 2 MiB убивает ядро. Квитанции
-процессов/памяти/readback/post-cleanup собираются драйвером по схеме выше;
-readback-процесс читает базу только на чтение (seccomp-подтверждение отсутствия
-сети) после выхода ядра и parent и снова после cleanup. Годовой main
-выполняется только на хосте пользователя.
-
-База прогона — собственная приватная копия; общая quotation-база
-`/home/t3agent/.local/share/live-trading-indicators/jupyter/data/quotation.db`
-(`9929832be47f477242ca945f2bc03bcf35ffe666e386b692a4ea0ee548dfc004`, 3 ключевые
-группы на 20 пар ключ/день, `integrity ok`)
-в этой сессии не открывалась на запись, не пересоздавалась и проверена
-постфактум-квитанцией `preservation.json`. Перезасев базы, в которой уже есть
-собранные данные, запрещён: именно этот шаг предыдущей попытки повредил
-рабочую приватную базу (инцидент зафиксирован отдельно, TASK-059 остаётся
-WAITING_USER).
-
-## Ролевые доказательства TEST (попытка FIX2)
-
-Приватный runtime-root:
-`…/jupyter/verification/task061-fix2-test-20261209/` (wheel-venv,
-editable-venv, `package-export` коммита `766a13f`, `manifest.json`
-`42c6fd0bb8596ad5…`, `preservation.json`, каталог `controls/`); скрипты
-драйвера, readback, compose и controls — в
-`evidence/TASK-061-fix2-test-20261209/`. Прогоны: small/wheel `runId
-e101d10ecebd4b588a5ccb34e3de0a66` и small/editable `runId
-12268857b41346ae8f134f169103abed`, оба `COMPLETE` на 46/46 строках, 172 800
-реальных секундных / 2 880 минутных / 24 часовых бара, входной дайджест
-`9f57fd18f97b…`, база прогона `8ce036b0126ffcba…`, hardware — честный VM-снимок.
-
-- `controls.py` (+`controls.log`, `controls-summary.json`) — 33 контроля на
-  копиях НАСТОЯЩЕГО комплекта: три положительных (подлинный малый комплект,
-  он же без `--require-current-source`, толерантность к сохранённым дням вне
-  окна) и 28 отрицательных — расширенное часовое окно, `-1` вместо наблюдаемого
-  gap, разреженная сетка под полным гридом и перелицованные счётчики,
-  `FAILED`, ошибка строки, пропажа строки, неверный период, override на
-  defaults, подменный ТФ, часовой ряд «годового» размера, readback без per-day
-  дайджестов и с подменённым групповым дайджестом, подмена базы файлом с новым
-  inode, чужая идентичность readback, инъекция второй инструкции в delta,
-  посторонняя опция в дельте, delta не про селектор, малый под `annual`,
-  заявленный годовой прогон, годовая сетка у малого прогона, чужие семплы
-  памяти, невозможный пик RSS, прогон на чужом коммите, неверный
-  `codeCellsSha256`, чужой executed-notebook, правка `bootId`, исполнение
-  годового файла как «малого» без дельты; плюс два компонентных контроля —
-  `component-sparse-grid` (сетка 2880, 3 пустых бара из значений, стык дней как
-  один прогон из двух, разные сырой и восстановленный дайджесты) и
-  `component-hardware` (12 кейсов правил Hardware).
-- `hardware_controls.py` (+`hardware-controls.log`,
-  `controls/component-notebook-hardware/notebook-hardware-cases.json`) — 10
-  кейсов, исполняющих САМ Hardware-код опубликованного notebook против
-  подставных OS-источников: воспроизведён дефект DB-07 (`/sys/block/vda` с
-  `rotational=0` при недоступных virt-источниках → «SSD», и verifier такой
-  заголовок отвергает), честный VM-снимок, bare metal NVMe, полное отсутствие
-  `/proc`/`/sys`/утилит, `PermissionError`, пустой `platform.processor()`,
-  EDAC как источник DDR-типа, declared-override и попытка пронести объём RAM.
-  Ни один кейс не роняет код; объём RAM появляется в заголовке только там, где
-  пользователь явно ввёл его через override, и именно такой заголовок verifier
-  отвергает. Правка
-  самого notebook (не подавать SSD/HDD с виртуального устройства) — зона CODE.
-- `baseline/`, `oracle/` FIX1 — воспроизведение семи дефектов checker'а
-  предыдущей попытки и независимое декодирование пяти реальных баз; в FIX2
-  используется как эталон ожиданий (pure-Python декодер даёт те же дайджесты,
-  что и `lz4.frame`).
-
-## Границы и остаточные риски
-
-- Годовая сетка 31 536 000 и весь годовой профиль проверены статически;
-  фактический годовой прогон — NOTRUN на хосте пользователя (directives
-  канонического контракта). Малый прогон не выдаётся за годовой ни в одном
-  документе и ни в одном манифесте.
-- Комплект в этом root — приватный и полный по схеме v3; канонический
-  `evidence/TASK-061-demo/manifest.json` не перезаписывался. Его сборка
-  (перенос путей и пересборка хешей под канонический root) — шаг root-роли.
-- Повторный прогон команды контракта по составленному кандидату (точные коммиты
-  CODE и TEST вместе) остаётся за root-интеграцией; локально verifier гоняется
-  по blob `766a13f`, который мои коммиты не меняют.
-- Официальный гейт `t3-task-check` и новое независимое ревью Sol остаются за
-  оркестратором; `executedModel` сознательно остаётся `null`.
+For basic negative controls, copy just the manifest and executed notebooks to a
+scratch directory. Remove one catalogue row, add an error output, and change the
+profile, separately. Each modified copy must fail; the original must pass.
+This is a smoke check, not an attestation system for processes, receipts or files.
+Preserve databases, inputs and previous outputs independently of runtime cleanup.

@@ -13,8 +13,7 @@ This is a recorded result, not a timing guarantee for the current version or a f
 The [benchmark notebook](benchmarks.ipynb) reports the actual input size, profile and environment
 for each new run.
 
-Speed is one advantage of the library: the [demonstration benchmark](benchmarks.ipynb)
-is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
+The [demonstration benchmark](benchmarks.ipynb) is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
 31,536,000 bars) and calculates the entire indicator catalogue with library
 defaults, releasing each indicator's memory before the next one and reporting the
 real published candles separately from the bars restored for source gaps.
