@@ -7,7 +7,11 @@
 A package for obtaining quotation data from various sources and saving them to a database. Quotes can be quickly extracted and used for calculations and forecasts. It is possible to receive and process data in real time. There are a significant number of ready-to-use indicators.
 The integrity of the data stored in the database is carefully monitored.
 
-One of the advantages of the live_trading_indicators library is the speed of work. Extracting 31 million quotes in one year on the 1s timeframe takes less than two seconds: [performance test](https://github.com/hal9000cc/live_trading_indicators/blob/stable/benchmarks.ipynb).
+Speed is one advantage of the library: the [demonstration benchmark](benchmarks.ipynb)
+loads a full year of Binance spot ETHUSDT one-second candles (an expected grid of
+31,536,000 bars) and calculates the entire indicator catalogue with library
+defaults, releasing each indicator's memory before the next one and reporting the
+real published candles separately from the bars restored for source gaps.
 
 To calculate indicators, you can also use the Pandas Data Frame as a data source.
 
@@ -64,7 +68,7 @@ Python kernel. Each file obtains its own public market data over HTTPS.
 
 - [Examples](examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
 - [Indicator showcase](examples_show.ipynb) uses the `plotting` extra.
-- [Benchmark](benchmarks.ipynb) uses the base package and defaults to a bounded one-day profile.
+- [Benchmark](benchmarks.ipynb) uses the base package and demonstrates a full year of one-second ETHUSDT candles over the whole catalogue; a `small` two-day profile is provided for verification.
 
 See [Published Jupyter notebooks](docs/examples/notebooks.md) for exact
 installation commands, sources and benchmark methodology.

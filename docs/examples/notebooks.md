@@ -17,14 +17,19 @@ Historical requests can reuse its SQLite database on a rerun. The examples
 download the same dated ZIP and query the latest minutes again. Timestamps
 and the gallery display windows are in UTC.
 
-The benchmark measures July 1, 2022 minute candles with June 30 for warmup.
-It prints actual counts and versions, separates loading from computation,
-and compares the first call, recomputation after resetting LTI's result
-cache, and a call that can reuse the cached result. Use a fresh directory
-and restart the kernel for a cold benchmark. The `annual` profile is an
-explicit opt-in for one-second candles over 2021 plus a preceding warmup day.
-Expect substantially higher network, storage and memory usage for that
-profile.
+The benchmark is a demonstration: by default it loads a full year of Binance spot
+ETHUSDT one-second candles (2021, an expected grid of 31 536 000 bars) and
+calculates the whole dynamic indicator catalogue with library defaults (only the
+arguments the API requires are passed). It prints the real published candles
+separately from the bars restored for source gaps, adds a signed 1h group for
+`OHLCVM` and `VolumeClusters` (their `1m` lower timeframe is not defined on a `1s`
+output), and frees each indicator between calculations on a single reused pool
+(`del`, `Indicators.reset()`, `gc.collect()`), proving release with weak references.
+Restart the kernel and use a fresh directory for a cold run; the SQLite database is
+reused on a rerun. A `small` profile (two one-second days) runs the identical
+lifecycle across the catalogue for verification only and does not replace the
+annual outputs. The annual profile needs substantially more network, storage and
+memory; the peak is set by the heaviest single indicator, not the whole catalogue.
 
 The [showcase guide](showcase.md) describes the chart inputs and the separate
 developer workflow for snapshot replay.
