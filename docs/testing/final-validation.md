@@ -60,11 +60,10 @@ the larger run. For an offline check, use this procedure:
    after cleanup. An error, remaining process, network request or data mismatch
    fails the profile.
 
-The repository does not ship a standalone runner for this procedure. An
-operator-provided runner must explicitly accept the selected Python, checkout
-and run directory and retain the observations above. A successful runner label
-alone does not replace these checks. A small profile is not a full baseline
-and does not authorize new collection or a long run.
+Use a runner that explicitly accepts the selected Python, checkout and run
+directory and retains the observations above. A successful process exit does
+not replace the data checks. This small profile verifies process boundaries;
+run the full suite separately.
 
 ### Historical generator
 

@@ -28,8 +28,7 @@ error. See [reference data](reference-inventory.md) for the corpus structure.
 Manual examples test formulas on small, understandable inputs. Plot tests use
 Matplotlib without a graphical interface and inspect series, labels and Figure
 artists. Individual indicator suites supply explicit expectations and boundary
-cases. Archive membership is defined in `tests/indicators/archive_partition.py`;
-the original endpoint regressions remain in `tests/test_ZigZag.py`.
+cases. Archive membership is defined in `tests/indicators/archive_partition.py`.
 
 Range, flex and live tests belong to the [scenario suite](scenario-tests.md).
 Overall completeness is checked against

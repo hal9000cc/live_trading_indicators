@@ -44,5 +44,4 @@ an unexecuted annual notebook.
 For basic negative controls, copy just the manifest and executed notebooks to a
 scratch directory. Remove one catalogue row, add an error output, and change the
 profile, separately. Each modified copy must fail; the original must pass.
-This is a smoke check, not an attestation system for processes, receipts or files.
 Preserve databases, inputs and previous outputs independently of runtime cleanup.
