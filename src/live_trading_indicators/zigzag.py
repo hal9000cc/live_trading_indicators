@@ -1,4 +1,4 @@
-"""Shared pivot confirmation core extracted from the accepted TASK-051 ZigZag.
+"""Shared ZigZag pivot confirmation core.
 
 The corner and move tests below implement the TradingView/ZigZag confirmation order for the
 window k = max(2, pivot_legs // 2): a corner at bar `j` is confirmed on bar `j + k`, the high

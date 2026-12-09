@@ -1,7 +1,7 @@
 """FibonacciRetracement(deviation=3.0, pivot_legs=10, reverse=False)
-Auto Fib Retracement levels drawn from the last two pivots confirmed by the shared TASK-051
+Auto Fib Retracement levels drawn from the last two pivots confirmed by the shared
 ZigZag core. `deviation` is a finite non-negative ATR multiplier (0 allowed); `pivot_legs`
-follows the TASK-051 contract and sets the confirmation window k = max(2, pivot_legs // 2);
+sets the confirmation window k = max(2, pivot_legs // 2);
 `reverse` is a logical parameter. The eleven TradingView default levels are separate float64
 rows on the OHLCV axis: level_0, level_0_236, level_0_382, level_0_5, level_0_618, level_0_786,
 level_1, level_1_618, level_2_618, level_3_618, level_4_236.
@@ -44,7 +44,7 @@ no_cached = True
 
 ATR_LENGTH = 10
 
-# The first delivery uses the TradingView default levels, in this fixed order.
+# The indicator uses the TradingView default levels, in this fixed order.
 LEVEL_RATIOS = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618, 2.618, 3.618, 4.236)
 LEVEL_FIELDS = ('level_0', 'level_0_236', 'level_0_382', 'level_0_5', 'level_0_618', 'level_0_786',
                 'level_1', 'level_1_618', 'level_2_618', 'level_3_618', 'level_4_236')
