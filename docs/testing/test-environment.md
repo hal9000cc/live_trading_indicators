@@ -13,7 +13,9 @@ its own paths through the `lti_environment` fixture.
 
 Settings are restored and resources closed after each test. When pytest exits,
 the temporary environment is removed and the guard is restored. The `clear_data`
-fixture only clears test data. The personal quotation database is not a fixture.
+fixture resets configuration and returns the isolated environment settings;
+`TestEnvironment` removes temporary directories. The personal quotation database
+is not a fixture.
 
 ## Network access
 
