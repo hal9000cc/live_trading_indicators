@@ -468,7 +468,7 @@ kept, and rows already issued are never recomputed from future data.
 
 `deviation` is a finite non-negative ATR multiplier (0 allowed) and `reverse` is a logical parameter.
 With `reverse=False` a level `r` is `B + r * (A - B)`; with `reverse=True` it is `A + r * (B - A)`. The
-first delivery uses the TradingView default levels `0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618,
+indicator uses the TradingView default levels `0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618,
 2.618, 3.618, 4.236`, exposed as the eleven float64 price rows `level_0`, `level_0_236`, `level_0_382`,
 `level_0_5`, `level_0_618`, `level_0_786`, `level_1`, `level_1_618`, `level_2_618`, `level_3_618`,
 `level_4_236` on the OHLCV time axis. For example, with `A = 100` and `B = 110` the levels `0, 0.5,
