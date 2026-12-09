@@ -49,5 +49,4 @@ for verification only and does not replace the annual outputs. The annual profil
 substantially more network, storage and memory; the peak is set by the heaviest single
 indicator, not the whole catalogue.
 
-The [showcase guide](showcase.md) describes the chart inputs and the separate
-developer workflow for snapshot replay.
+The [showcase guide](showcase.md) describes the chart inputs and display windows.

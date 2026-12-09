@@ -31,16 +31,15 @@ time имеет dtype `datetime64[ms]`, остальные пять полей �
 
 ## Содержание проверок
 
-| Критерий | Проверки в `test_snapshot.py` |
+| Поведение | Проверки в `test_snapshot.py` |
 | --- | --- |
-| AC-01 | `test_public_restore_twice_from_same_dataframe`: настоящий DataFrame без адаптера, допустимое равенство лимитам 0.25/2, полный OHLC/time/volume/dtype |
-| AC-02 | Два последовательных Indicators от одного DataFrame; глубокое точное сравнение всего входа сразу после каждого конструктора и после OHLCV; сравнение обоих результатов с oracle |
-| AC-03 | `test_restore_keeps_backing_and_exported_views_unchanged` и `test_six_fields_have_no_shared_memory`: два состояния backing, флаги реальных views/owners, отсутствие shared memory для всех шести полей |
-| AC-04 | `test_dataframe_mutation_cannot_change_snapshot`: отдельная мутация каждого столбца через `.loc`; `test_direct_backing_mutation_cannot_change_snapshot`: отдельная мутация каждого внешнего NumPy-буфера, два режима views |
-| AC-05 | Fraction 0.24 и consecutive 1 дают `LTIExceptionTooManyEmptyBars`; оба endpoints дают `LTIExceptionQuotationDataNotFound` раньше проверки заведомо нарушенных лимитов; вход неизменен; restore=False сохраняет NaN |
-| AC-06 | Полные значения и dtype без пропусков, с restore=False и после restore; read_only источника и публичного результата, фактический отказ записи для каждого поля |
+| Восстановление | `test_public_restore_twice_from_same_dataframe`: настоящий DataFrame без адаптера, допустимое равенство лимитам 0.25/2, полный OHLC/time/volume/dtype |
+| Повторное использование входа | Два последовательных Indicators от одного DataFrame; глубокое точное сравнение всего входа сразу после каждого конструктора и после OHLCV; сравнение обоих результатов с oracle |
+| Владение памятью | `test_restore_keeps_backing_and_exported_views_unchanged` и `test_six_fields_have_no_shared_memory`: два состояния backing, флаги реальных views/owners, отсутствие shared memory для всех шести полей |
+| Независимость snapshot | `test_dataframe_mutation_cannot_change_snapshot`: отдельная мутация каждого столбца через `.loc`; `test_direct_backing_mutation_cannot_change_snapshot`: отдельная мутация каждого внешнего NumPy-буфера, два режима views |
+| Ошибки и ограничения | Fraction 0.24 и consecutive 1 дают `LTIExceptionTooManyEmptyBars`; оба endpoints дают `LTIExceptionQuotationDataNotFound` раньше проверки заведомо нарушенных лимитов; вход неизменен; restore=False сохраняет NaN |
+| Типы и защита записи | Полные значения и dtype без пропусков, с restore=False и после restore; read_only источника и публичного результата, фактический отказ записи для каждого поля |
 
-Всего 36 случаев после параметризации. Обязательных skip/xfail нет.
 `InputState` сохраняет глубокую копию DataFrame, включая index/columns с именами,
 dtype и pandas flags; дополнительно удерживает NumPy views и цепочки их owners,
 копии значений и исходные writeable-флаги. Проверки выполняются и в `finally`
@@ -54,7 +53,7 @@ dtype и pandas flags; дополнительно удерживает NumPy vie
 В read-only сценарии флаги выставляются на собственных входных буферах **до**
 создания DataFrame; заимствованная память не разблокируется.
 
-Pandas 3.1.1 экспортирует read-only views даже поверх writable backing.
+Pandas с Copy-on-Write может экспортировать read-only views даже поверх writable backing.
 Запрос `copy=True` остаётся настоящим копированием pandas: fixture не требует
 общей памяти после копирования. Она отдельно наблюдает поля и writable-состояние
 каждого результата `to_numpy`, а неизменность флагов проверяет только для views,
@@ -91,8 +90,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/pandas_source_regression
 
 На Windows задайте `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` средствами своей оболочки.
 Общая [инфраструктура pytest](test-environment.md) включает блокировку сети и
-изоляцию пользовательской конфигурации. Персональный `PYTHONPATH` и внешний
-`sitecustomize.py` из прежнего временного каталога для текущего checkout не нужны.
+изоляцию пользовательской конфигурации.
 
 Локальная autouse fixture до первого `Indicators` перенаправляет настоящий
 `config.get_home_folder` в `tmp_path`, создаёт JSON config и проверяет его чтение
@@ -101,9 +99,6 @@ JUnit properties фиксируют HOME и пути каждого случая
 неизменность HOME. Сеть и пользовательская база котировок набору не нужны.
 
 При воспроизведении фиксируйте фактические версии Python, pandas, NumPy и pytest.
-Историческая проверка использовала Python 3.14.4, pandas 3.1.1, NumPy 2.5.5 и
-pytest 9.2.0. Это сведения о том запуске, а не требование иметь конкретный
-интерпретатор или файлы прежней рабочей машины.
 
 ## Что подтверждает набор
 

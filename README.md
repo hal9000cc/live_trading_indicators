@@ -315,7 +315,11 @@ The specific supported timeframes for the source depend on the source.
 ### Сhecking quotes
 **live-trading-indicators** check the integrity of quotes when they are loaded.
 The fraction of lost quotes should not exceed max_empty_bars_fraction. The number of lost quotes in a row should not exceed max_empty_bars_consecutive.
-The values of max_empty_bars_fraction and max_empty_bars_consecutive are set to 0 by default. That is, if there is at least one lost quote, LTIExceptionTooManyEmptyBars will be raised:
+Fresh installations allow missing bars by default: max_empty_bars_fraction is 1 and max_empty_bars_consecutive is -1. To reject any missing bar, set both limits to 0:
+```python
+lti.config(max_empty_bars_fraction=0, max_empty_bars_consecutive=0)
+```
+With strict limits, missing quotes raise LTIExceptionTooManyEmptyBars, for example:
 ```
 live_trading_indicators.exceptions.LTIExceptionTooManyEmptyBars: Too many empty bars: fraction 0.014076769406392695, consecutive 79200. Source binance, symbol ethusdt, timeframe 1s, date 2021-01-01T00:00:00.000 - 2021-12-31T23:59:59.000.
 ```
@@ -329,7 +333,7 @@ If you don't need integrity control at all, do:
 import live_trading_indicators as lti
 lti.config(max_empty_bars_fraction=-1, max_empty_bars_consecutive=-1)
 ```
-The presence of the first and last bars in the date range is also checked. For more details, see [Settings](https://github.com/hal9000cc/live_trading_indicators/blob/stable/README.md#live_trading_indicators-library-settings).
+Set `endpoints_required=True` to require the first and last bars in the date range. For more details, see [Settings](#live_trading_indicators-library-settings).
 ### Informational messages
 By default, log messages are output to the console, and you will see similar messages:
 ```
@@ -650,10 +654,10 @@ The settings can be obtained as dict using *config()*:
 import live_trading_indicators as lti
 print(lti.config())
 ```
-Result:
-```
-{'cache_folder': '/home/user/.lti/data/timeframe_data', 'sources_folder': '/home/user/.lti/data/sources', 'log_folder': '/home/hal/.lti/logs', 'endpoints_required': True, 'max_empty_bars_fraction': 0.0, 'max_empty_bars_consecutive': 0, 'restore_empty_bars': True, 'print_log': True, 'log_level': 'INFO', 'request_timeout': 10, 'request_trys': 3, 'request_retry_delay': 1}
-```
+The dictionary contains the effective settings, including any saved overrides.
+By default, paths are created under `.lti` in the current user's home directory;
+their absolute values depend on the machine. The defaults for each setting are
+listed below.
 *config()* is also used to change the settings:
 ```python
 import live_trading_indicators as lti
@@ -661,7 +665,10 @@ lti.config(request_timeout=15)
 ```
 When creating Indicators, you can specify the settings that will be used instead of the saved ones:
 ```python
-    indicators = lti.Indicators(test_source, time_begin, time_end, timeout=15, request_trys=5)
+indicators = lti.Indicators(
+    'binance', '2022-07-01', '2022-07-02',
+    request_timeout=15, request_trys=5,
+)
 ```
 ### Settings
 #### cache_folder
