@@ -26,5 +26,4 @@ explicit opt-in for one-second candles over 2021 plus a preceding warmup day.
 Expect substantially higher network, storage and memory usage for that
 profile.
 
-The [showcase guide](showcase.md) describes the chart inputs and the separate
-developer workflow for snapshot replay.
+The [showcase guide](showcase.md) describes the chart inputs and display windows.
