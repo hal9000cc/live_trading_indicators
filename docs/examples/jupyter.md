@@ -1,9 +1,12 @@
-# Permanent Jupyter stand for the LTI notebooks
+# Persistent Jupyter environment for developers
 
-This guide prepares and uses one persistent user-level stand that keeps JupyterLab, an installed
+This optional developer guide describes a persistent environment. Published notebooks
+also run in ordinary Jupyter; start with the [notebook guide](notebooks.md).
+
+The environment keeps JupyterLab, an installed
 `live_trading_indicators`, project kernelspecs and the quotation database between tasks. The database is
 created once and stays in the stand directory; the next launch opens the same file and reuses the
-confirmations it already holds. Per the approved simplification of 2026-11-28 the tool has no backup,
+confirmations it already holds. The tool has no backup,
 restore, archive or recovery commands: SQLite transactions are the only durability mechanism, and the
 files that earlier revisions left on disk stay where they are. Installation is a separate preparation
 stage, the readiness command never installs anything, and no pytest fixtures or CI jobs are involved.
