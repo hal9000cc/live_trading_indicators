@@ -1,44 +1,37 @@
-# Проверки индикаторов
+# Indicator tests
 
-Набор сравнивает результаты публичного API с сохранёнными эталонами и
-независимыми ручными примерами. Для запуска используется активное окружение
-с extra `test` из [руководства разработки](../development.md).
+The suite compares public API results with stored references and independent
+manual examples. Use an active environment with the `test` extra, as described
+in the [development guide](../development.md).
 
 ```sh
 python -m pytest tests/indicators -q
 ```
 
-## Эталонные сравнения
+## Reference comparisons
 
-Корпус описан в `tests/data/reference/current-processing/manifest.json`.
-Загрузчик `tests/support/reference.py` проверяет файлы и метаданные, затем
-предоставляет неизменяемые входные данные и ожидаемые результаты.
-Сравниваются:
+The corpus is described by `tests/data/reference/current-processing/manifest.json`.
+The loader in `tests/support/reference.py` validates files and metadata, then
+provides immutable input data and expected results. Comparisons cover:
 
-- временная ось, размерность и dtype;
-- расположение NaN, включая прогрев;
-- конечные значения с допусками конкретного поля из manifest;
-- все объявленные выходные серии индикатора.
+- the time axis, shape and dtype;
+- NaN positions, including warmup;
+- finite values with each field's tolerances from the manifest;
+- all declared output series of the indicator.
 
-Ожидания не пересчитываются текущей LTI при запуске теста. Проверки мутаций
-намеренно меняют копии результата и убеждаются, что сравнение обнаруживает
-ошибку. Подробности устройства корпуса — в
-[описании эталонных данных](reference-inventory.md).
+Tests do not regenerate expectations with the current LTI. Mutation checks
+alter copies of a result deliberately and verify that comparisons detect the
+error. See [reference data](reference-inventory.md) for the corpus structure.
 
-## Дополнительные проверки
+## Additional checks
 
-Ручные примеры проверяют формулы на небольших понятных данных. Проверки
-графиков используют Matplotlib без графического интерфейса и наблюдают
-серии, подписи и элементы Figure. Для добавленных индикаторов предусмотрены
-собственные наборы с явными ожиданиями и граничными случаями.
+Manual examples test formulas on small, understandable inputs. Plot tests use
+Matplotlib without a graphical interface and inspect series, labels and Figure
+artists. Individual indicator suites supply explicit expectations and boundary
+cases. Archive membership is defined in `tests/indicators/archive_partition.py`;
+the original endpoint regressions remain in `tests/test_ZigZag.py`.
 
-Файл `tests/indicators/archive_partition.py` разделяет архивные сравнения
-на обязательные и отложенные случаи ZigZag. Обязательные сравнения ZigZag
-и исходные endpoint-регрессии `tests/test_ZigZag.py` остаются в обычном наборе.
-Отложенные случаи находятся в отдельном файле, который pytest по умолчанию
-не собирает. Успех обычного набора не подтверждает их численную корректность;
-проверки целостности самого разделения остаются обязательными.
-
-Тесты диапазонов, flex и live находятся в [сценарном наборе](scenario-tests.md).
-Полнота общего запуска проверяется отдельно по
-[JUnit и текущей collection](final-validation.md), а не по историческому числу тестов.
+Range, flex and live tests belong to the [scenario suite](scenario-tests.md).
+Overall completeness is checked against
+[JUnit and the current collection](final-validation.md), rather than a historical
+test count.

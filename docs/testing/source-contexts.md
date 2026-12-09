@@ -1,46 +1,46 @@
-# Проверка генератора в исходном Git-контексте
+# Checking the generator in its original Git context
 
-Эталонные данные имеют собственную историю подготовки. Этот набор раздельно
-проверяет исторический генератор в его исходном окружении и публичные
-сценарии на текущем `src`. Успех исторического генератора сам по себе
-не подтверждает корректность текущих индикаторов.
+Reference data has its own preparation history. This suite checks the historical
+generator in its original environment separately from public scenarios on the
+current `src`. A successful historical generator run does not by itself establish
+correctness of the current indicators.
 
-## Требования
+## Requirements
 
-Нужны Git checkout, зависимости тестов и локальные исторические Git-объекты,
-закреплённые в `tests/source_contexts/`. Shallow clone или архив исходников
-может их не содержать. Runner не выполняет fetch: отсутствие объекта приводит
-к явной ошибке. Установленной из wheel библиотеке эти объекты не нужны.
+A Git checkout, test dependencies and the local historical Git objects pinned
+in `tests/source_contexts/` are required. A shallow clone or source archive may
+not contain them. The runner does not fetch objects: a missing object produces
+an explicit error. The library installed from a wheel does not need these objects.
 
-Рабочий checkout должен быть чистым. Пока проверка выполняется, не меняйте
-файлы и не создавайте коммиты: runner сверяет состояние родительского репозитория.
+Keep the working checkout clean. Do not edit files or create commits while the
+check is running: the runner verifies the parent repository's state.
 
-## Запуск
+## Commands
 
 ```sh
 python -B tests/source_contexts/run_contexts.py --runtime-ref HEAD
 python -B tests/source_contexts/run_contexts.py --runtime-ref HEAD --reverse
 ```
 
-`--runtime-ref` обязателен и разрешается один раз. `--reverse` меняет порядок
-контекстов для проверки независимости. Необязательный `--report-dir` задаёт
-внешний родительский каталог отчётов; каждый запуск создаёт новый уникальный
-подкаталог. Без него используется системный временный каталог. Путь итогового
-`report.json` печатается в консоль.
+`--runtime-ref` is required and resolved once. `--reverse` changes the order of
+contexts to check their independence. Optional `--report-dir` sets an external
+parent directory for reports; each invocation creates a new unique subdirectory.
+Without it, the system temporary directory is used. The final `report.json`
+path is printed to the console.
 
-## Что проверяется
+## Coverage
 
-Исторический контекст запускает исходные тесты генератора без подмены его
-исходного `src`. Полнота сверяется с независимым списком producer ID.
-Текущий контекст использует выбранную ревизию runtime и независимые проверки
-публичного API. Отчёт сохраняет отдельные результаты, исходные файлы,
-интерпретатор, импорты, логи и exit codes обоих контекстов.
+The historical context runs the original generator tests with their original
+`src`. Completeness is checked against an independent list of producer IDs.
+The current context uses the selected runtime revision and independent public
+API checks. The report retains separate outcomes, source files, interpreter,
+imports, logs and exit codes for both contexts.
 
-Временные Git-репозитории, кэши и конфигурация изолированы от рабочей копии.
-Сеть запрещена. После исполнения проверяются сохранность родительского
-репозитория и удаление временных fixtures; результаты остаются в каталоге
-отчёта. Старый XML не переиспользуется как результат нового запуска.
+Temporary Git repositories, caches and configuration are isolated from the
+working checkout. Network access is blocked. After execution, the parent
+repository is checked for changes and temporary fixtures for removal;
+results remain in the report directory. An old XML is not reused as a new result.
 
-В [полном pytest-прогоне](final-validation.md) исходные producer-тесты
-маршрутизируются через ту же проверку. JUnit связан с sidecar и сырыми
-дочерними отчётами; их необходимо хранить вместе.
+In the [full pytest run](final-validation.md), original producer tests are
+routed through the same check. JUnit is linked to a sidecar and raw child
+reports; keep them together.

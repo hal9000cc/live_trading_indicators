@@ -1,47 +1,47 @@
-# Эталонные данные тестов
+# Test reference data
 
-Основной корпус хранится в `tests/data/reference/current-processing/`.
-Его `manifest.json` связывает входные котировки, ожидаемые результаты,
-параметры расчёта и правила сравнения. Массивы сохранены в NPZ, поэтому
-обычному тесту не нужны загрузка рыночных данных или внешний генератор.
+The main corpus is stored in `tests/data/reference/current-processing/`.
+Its `manifest.json` links input quotes, expected results, calculation parameters
+and comparison policies. Arrays are stored in NPZ, so ordinary tests need
+neither a market-data download nor an external generator.
 
-## Состав
+## Contents
 
-| Данные | Назначение |
+| Data | Purpose |
 | --- | --- |
-| `datasets` в manifest | Файлы входных OHLCV, диапазоны, таймфреймы и происхождение |
-| `cases` в manifest | Индикатор, параметры, выходные поля, файл ожидаемых значений и допуски |
-| Контрольные суммы | Проверка неизменности входов и ожидаемых массивов |
-| Метаданные происхождения | Связь с исходными данными и версией подготовки корпуса |
+| `datasets` in the manifest | Input OHLCV files, ranges, timeframes and provenance |
+| `cases` in the manifest | Indicator, parameters, output fields, expected-value file and tolerances |
+| Checksums | Validation that inputs and expected arrays have not changed |
+| Provenance metadata | Links to source data and the corpus preparation version |
 
-Точные идентификаторы и контрольные суммы находятся в manifest и проверяются
-инструментами. Их не требуется переносить в команды из документации.
+Exact identifiers and checksums are stored in the manifest and validated by
+the tools. They do not need to be copied into commands in this guide.
 
-## Проверка и использование
+## Validation and use
 
-Из корня checkout с установленными зависимостями тестов:
+From the checkout root with test dependencies installed:
 
 ```sh
 python -m tools.testdata validate tests/data/reference/current-processing/manifest.json
 python -m pytest tests/indicators/test_reference_contract.py tests/indicators/test_reference_mutation.py -q
 ```
 
-`tests/support/reference.py` валидирует ссылки, схему, контрольные суммы,
-форму и типы массивов. Загрузчик возвращает неизменяемые входы и ожидания;
-сравнение отдельно проверяет время, NaN и конечные значения согласно
-политике конкретного поля.
+`tests/support/reference.py` validates references, schema, checksums, array
+shapes and types. The loader returns immutable inputs and expectations;
+comparisons check time, NaN and finite values separately, following each field's
+policy.
 
-Тесты не должны пересчитывать ожидания текущей библиотекой или переписывать
-корпус после несовпадения. Мутационные проверки изменяют только копии и
-подтверждают, что сравнение обнаруживает повреждение.
+Tests must not recalculate expectations with the current library or rewrite
+the corpus after a mismatch. Mutation checks modify only copies and confirm
+that comparisons detect corruption.
 
-## Подготовка новых данных
+## Preparing new data
 
-CLI `python -m tools.testdata --help` описывает отдельные стадии подготовки.
-Получение данных из внешнего источника выполняется явно и отдельно от
-автономных тестов. При добавлении корпуса сохраняйте вход, происхождение,
-параметры, независимые ожидания и политику сравнения. Воспроизведение
-исторического генератора описано в [source-contexts.md](source-contexts.md).
+`python -m tools.testdata --help` describes the separate preparation stages.
+External data acquisition is explicit and separate from offline tests.
+When adding a corpus, retain its inputs, provenance, parameters, independent
+expectations and comparison policy. Reproducing the historical generator is
+described in [source-contexts.md](source-contexts.md).
 
-Карта групп находится в [test-migration-map.md](test-migration-map.md),
-правила архивных сравнений — в [indicator-tests.md](indicator-tests.md).
+See [test-migration-map.md](test-migration-map.md) for test locations and
+[indicator-tests.md](indicator-tests.md) for archive comparisons.

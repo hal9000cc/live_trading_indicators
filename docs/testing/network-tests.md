@@ -1,10 +1,10 @@
-# Проверки адаптеров и публичных API
+# Adapter and public API tests
 
-## Без сети
+## Offline checks
 
-Адаптерные тесты подменяют HTTP-ответы и клиент CCXT на внешней границе.
-Параметры запросов, пагинация, повторы, декодирование, агрегация и SQLite-кэш
-обрабатываются настоящими компонентами LTI. Ожидаемые OHLCV заданы независимо.
+Adapter tests replace HTTP responses and the CCXT client at the external
+boundary. Real LTI components handle request parameters, pagination, retries,
+decoding, aggregation and SQLite caching. Expected OHLCV values are independent.
 
 ```sh
 python -m pytest tests/adapters -q
@@ -12,14 +12,14 @@ python -m pytest tests/network --collect-only -q
 python -m pytest tests/network -q -rs
 ```
 
-Последняя команда пропускает реальные сетевые тесты с явной причиной.
-Collection не создаёт сетевых клиентов и не отправляет запросов.
-[Общий guard](test-environment.md) действует с начала pytest; флаг
-`--run-network` открывает сеть только помеченным тестам во время исполнения.
+The last command skips real network tests with an explicit reason.
+Collection neither creates network clients nor sends requests. The
+[shared guard](test-environment.md) is active from pytest startup;
+`--run-network` enables access only for marked tests during execution.
 
-## Реальные источники
+## Real sources
 
-| Source ID | Источник LTI | Инструмент |
+| Source ID | LTI source | Instrument |
 | --- | --- | --- |
 | binance_spot | binance | ethusdt |
 | binance_usdm | binance | um/ethusdt |
@@ -30,13 +30,12 @@ Collection не создаёт сетевых клиентов и не отпр�
 | ccxt_bybit | ccxt.bybit | ETH/USDT:USDT |
 | ccxt_bitget | ccxt.bitget | ETH/USDT |
 
-На каждый источник приходится небольшой smoke-кейс с шестью закрытыми
-часовыми барами за вчера по UTC. Проверяются времена, границы, float64,
-конечность значений, положительные цены, неотрицательный объём и OHLC-инварианты.
-Пустые бары не восстанавливаются. Недоступность источника считается ошибкой
-реального запуска, а не успешным пропуском.
+Each source has a small smoke case using six closed hourly bars from yesterday
+in UTC. Checks cover time, boundaries, float64, finite values, positive prices,
+nonnegative volume and OHLC invariants. Empty bars are not restored. An
+unavailable source fails the real run rather than becoming a successful skip.
 
-В чистом checkout кандидата выпуска выполните отдельно:
+Run the following separately in a clean checkout of the release candidate:
 
 ```sh
 candidate_sha=$(git rev-parse HEAD)
@@ -44,24 +43,23 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/network/test_smoke.py --
 python tools/testing/check_network_report.py .pytest_cache/network-report.xml --expected-commit "$candidate_sha"
 ```
 
-Явный выбор файла ограничивает запуск восемью smoke-кейсами. Выбор всего
-каталога с `-m network` дополнительно включает проверки границ истории.
-Обе команды должны завершиться успешно. Проверяющий инструмент требует все
-источники, корректные свойства каждого testcase и совпадение исходной ревизии.
-Он отклоняет skip, failure/error, повреждённый или неполный XML. Коды завершения:
-0 — успешный отчёт, 1 — отклонение, 2 — неверные аргументы.
+Selecting the file explicitly limits the run to eight smoke cases. Selecting
+the entire directory with `-m network` also includes history-bound checks.
+Both commands must succeed. The checker requires every source, valid properties
+on each testcase and the matching source revision. It rejects skips,
+failures/errors and damaged or incomplete XML. Exit codes are 0 for a valid
+report, 1 for rejection and 2 for invalid arguments.
 
-Сохраните JUnit, логи, версии зависимостей и exit codes. После изменения
-кандидата нужен новый запуск. Offline-тесты адаптеров и искусственные XML
-проверяют инфраструктуру, но не подтверждают доступность бирж.
+Retain JUnit, logs, dependency versions and exit codes. A changed candidate
+needs a new run. Offline adapter tests and synthetic XML check infrastructure,
+not exchange availability.
 
-## Границы истории
+## History bounds
 
-Отдельный набор `tests/network/test_history_bounds.py` проверяет
-[доказательства доступного диапазона](history-bounds.md). Для его запуска
-нужно явно выбрать файл, `-k history_bounds` или сетевую marker-селекцию.
-Обычная collection каталога `tests/network` сохраняет только smoke-набор.
-Команды трёх ограниченных и пяти расширенных кейсов приведены отдельно в
-руководстве по границам истории. Перед широкими запросами сначала проверьте
-ограниченный диапазон. Расширенный запуск требует самостоятельного разрешения;
-фиксируйте число запросов, время UTC и фактические ответы.
+The separate `tests/network/test_history_bounds.py` suite checks
+[evidence of the available range](history-bounds.md). Select its file,
+`-k history_bounds` or an explicit network marker expression to run it.
+Ordinary collection of `tests/network` retains only the smoke suite.
+The history-bound guide lists commands for three bounded and five broader
+cases separately. Start with the bounded range before wider requests, and
+record request counts, UTC observation times and actual responses.

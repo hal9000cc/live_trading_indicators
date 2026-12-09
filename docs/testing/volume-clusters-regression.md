@@ -1,39 +1,39 @@
-# Регрессии VolumeClusters
+# VolumeClusters regressions
 
-Для обычного таймфрейма `mv_price` выбирает середину ценового bin с наибольшим
-объёмом **в каждой строке** гистограммы. Выход имеет форму `(n,)` и dtype
-`float64`. При равных максимумах выбирается первый bin, то есть меньшая цена.
+For an ordinary timeframe, `mv_price` selects the midpoint of the price bin with
+the largest volume **in each histogram row**. Output shape is `(n,)`, with dtype
+`float64`. Ties select the first bin, corresponding to the lower price.
 
-## Независимый пример
+## Independent example
 
-| Границы bin | Объёмы | Ожидаемый midpoint |
+| Bin edges | Volumes | Expected midpoint |
 | --- | --- | --- |
 | 10, 14, 18, 22 | 3, 0, 15 | 20 |
 | 50, 54, 58, 62 | 15, 0, 3 | 52 |
 | 100, 104, 108, 112 | 3, 12, 3 | 106 |
 | 200, 204, 208, 212 | 6, 6, 6 | 202 |
 
-Каждая строка имеет собственный ценовой диапазон и максимум. Такой пример
-обнаруживает выбор границ из чужой строки, ошибку размерности и неверное
-разрешение равного максимума. Независимый NumPy histogram проверяет ручные
-ожидания из входных H/L/C и volume до сравнения с LTI.
+Each row has its own price range and maximum. This example detects selection
+of edges from another row, shape errors and incorrect tie handling. An
+independent NumPy histogram verifies the manual expectations from the input
+H/L/C and volume before comparison with LTI.
 
-## Запуск
+## Commands
 
 ```sh
 python -m pytest tests/volume_clusters_regression/test_small_path.py -q
 python -m pytest tests/volume_clusters_regression -q
 ```
 
-Набор использует публичный `Indicators` и локальные ответы источника.
-Расчёты, гистограммы, `SourceData` и SQLite остаются настоящими. Малый путь
-проверяет запись и повторное чтение котировок без новой загрузки источника.
+The suite uses public `Indicators` and local source responses. Calculations,
+histograms, `SourceData` and SQLite remain real. The small path checks writing
+and rereading quotes without another source download.
 
-Дополнительно проверяются короткие выборки, разные индексы bin, первый и
-последний bin, точное равенство объёмов, календарные интервалы и неполный
-live-час. Управляемое время позволяет проверить настоящий короткий live-бар,
-который нельзя заменить историческим запросом, расширяющим данные до суток.
+Additional cases cover short selections, different bin indices, first and last
+bins, exact volume ties, calendar intervals and an incomplete live hour.
+A controlled clock makes it possible to test a genuinely short live bar;
+a historical request that expands data to a full day cannot replace it.
 
-Сравнения сохраняют OHLCV, временную ось, histogram и edges, согласованность
-с OHLCVM и неизменность входной памяти. Окружение изолируется общим
-[pytest bootstrap](test-environment.md).
+Comparisons preserve OHLCV, the time axis, histogram and edges, consistency
+with OHLCVM and input memory. The shared
+[pytest bootstrap](test-environment.md) isolates the environment.

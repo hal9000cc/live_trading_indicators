@@ -1,37 +1,36 @@
-# Сценарные проверки
+# Scenario tests
 
-Набор `tests/scenarios/` проверяет публичный API на локальных котировках.
-Сначала выполните небольшой сквозной сценарий:
+The `tests/scenarios/` suite exercises the public API with local quotes.
+Start with the small end-to-end scenario:
 
 ```sh
 python -m pytest tests/scenarios/test_small_path.py -q
 python -m pytest tests/scenarios -q
 ```
 
-## Устройство
+## Structure
 
-`tests/support/source.py` предоставляет локальный источник, а
-`tests/support/clock.py` — управляемое время. Подменяется внешняя граница
-получения котировок. Обработка LTI, агрегация, восстановление, расчёты
-индикаторов и SQLite выполняются настоящими компонентами библиотеки.
+`tests/support/source.py` provides a local source, and
+`tests/support/clock.py` provides a controlled clock. Only the external quote
+retrieval boundary is replaced. LTI processing, aggregation, restoration,
+indicator calculations and SQLite use the real library components.
 
-| Группа | Проверяемое поведение |
+| Group | Behavior |
 | --- | --- |
-| Интервалы | Фиксированные даты, flex и live, включение неполного бара |
-| Календарь | Границы дня, недели, месяца, квартала и года |
-| Пропуски | Ограничения на пустые бары, восстановление и отсутствие данных |
-| Диапазоны | Расширение входа для прогрева и точный выходной интервал |
-| Обновления | Повторный live-вызов, бюджет запросов, стабильность закрытых баров |
-| Кэш | Совместимость чтения и записи, независимость экземпляров и ключей |
-| Кластеры | Согласованность агрегации OHLCVM и VolumeClusters |
+| Intervals | Fixed dates, flex and live modes, inclusion of an incomplete bar |
+| Calendar | Day, week, month, quarter and year boundaries |
+| Gaps | Empty-bar limits, restoration and missing data |
+| Ranges | Input expansion for warmup and the exact output interval |
+| Updates | Repeated live calls, request budgets and closed-bar stability |
+| Cache | Read/write compatibility and independence of instances and keys |
+| Clusters | Consistent OHLCVM and VolumeClusters aggregation |
 
-Тесты сравнивают значения с ручными ожиданиями и проверяют границы времён,
-форму, dtype и NaN. Файл `tests/scenarios/legacy_indicator_cases.json`
-сохраняет входные параметры исходных временных сценариев; новые ожидания
-не извлекаются из фактического результата LTI.
+Tests compare values with manual expectations and check time boundaries,
+shape, dtype and NaN. `tests/scenarios/legacy_indicator_cases.json` retains
+the input parameters of the original temporal scenarios; expectations are
+not derived from LTI's actual output.
 
-`tests/scenarios/test_small_path.py` подходит для быстрой проверки рабочего
-пути перед более широким запуском. Он не заменяет полный набор и не измеряет
-производительность на большом объёме. Правила изоляции описаны в
-[test-environment.md](test-environment.md), итоговая проверка — в
-[final-validation.md](final-validation.md).
+`tests/scenarios/test_small_path.py` is a quick check of the working path
+before a wider run. It does not replace the full suite or measure performance
+at scale. See [test-environment.md](test-environment.md) for isolation and
+[final-validation.md](final-validation.md) for full validation.

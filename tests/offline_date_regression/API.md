@@ -1,20 +1,20 @@
-# Регрессии дат для DataFrame-источника
+# Date regressions for DataFrame sources
 
 ```sh
 python -m pytest tests/offline_date_regression -q
 ```
 
-Набор использует публичные `Indicators(dataframe)` и `SMA`, общую изоляцию
-pytest и ручные ожидания. Проверяются positional- и keyword-вызовы, строки,
-числовые даты YYYYMMDD, pandas datetime и epoch ms во входной колонке time.
+The suite uses public `Indicators(dataframe)` and `SMA`, shared pytest isolation
+and manual expectations. It checks positional and keyword calls, strings,
+numeric YYYYMMDD dates, pandas datetime and epoch ms in the input time column.
 
-NaN, timestamps, dtype, shape и конечные значения сравниваются отдельно
-с нулевыми допусками. После успешных и ошибочных вызовов проверяются исходный
-DataFrame, экспортированные буферы и их writeable-флаги.
+NaN, timestamps, dtype, shape and finite values are compared separately with
+zero tolerances. After successful and failing calls, tests check the original
+DataFrame, exported buffers and their writeable flags.
 
-Типизированные и строковые границы должны давать согласованные результаты
-и исключения. Отрицательные проверки меняют копии настоящего результата SMA:
-маску NaN, конечное значение на один ULP и последний timestamp на 1 ms.
-Каждая мутация должна быть отвергнута тем же сравнением.
+Typed and string boundaries must produce consistent results and exceptions.
+Negative checks mutate copies of a real SMA result: the NaN mask, a finite
+value by one ULP and the last timestamp by 1 ms. The same comparison must
+reject every mutation.
 
-Подготовка окружения описана в [руководстве разработки](../../docs/development.md).
+See the [development guide](../../docs/development.md) for environment setup.

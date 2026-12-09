@@ -1,91 +1,89 @@
-# Полная автономная проверка
+# Full offline validation
 
-Команды выполняются из корня чистого Git checkout с подготовленными
-[зависимостями тестов](../development.md). После установки обычный набор
-не использует публичные API и личный кэш котировок.
+Run commands from the root of a clean Git checkout with
+[test dependencies](../development.md) installed. After setup, the ordinary
+suite uses neither public APIs nor the personal quotation cache.
 
-## Небольшой прогон
+## Small runs
 
-Быстрая сценарная проверка текущего API:
+For a quick scenario check of the current API:
 
 ```sh
 python -m pytest tests/scenarios/test_small_path.py -q
 ```
 
-Здесь второй pool открывается в том же процессе с зарегистрированным локальным
-источником. Это полезная проверка сценария, но она не доказывает чтение SQLite
-после выхода процесса записи.
+This opens a second pool in the same process with a registered local source.
+It is a useful scenario check, but does not establish SQLite readability
+after the writer process exits.
 
-### SQLite между процессами
+### SQLite across processes
 
-Перед длительным запуском и после изменения затронутого пути выполните малый
-сквозной профиль с теми же границами процессов и рабочими путями, что у большого
-запуска. Для автономной проверки используйте такую процедуру:
+Before a long run, and after changing the relevant path, exercise a small
+end-to-end profile using the same process boundaries and working paths as
+the larger run. For an offline check, use this procedure:
 
-1. Выберите интерпретатор с [зависимостями тестов](../development.md), проверяемый
-   checkout и новый каталог прогона. Разделите сохраняемые данные и отчёты
-   с временным runtime. Явно задайте путь новой SQLite-БД, отдельные пути
-   конфигурации, логов и кэша, source ID, symbol, timeframe и малый UTC-диапазон
-   полных закрытых суток. Личную базу котировок не используйте. Подготовьте
-   независимую таблицу ожидаемых `time/open/high/low/close/volume`: фиксированные
-   метки времени и явно заданные значения, а не результат расчёта LTI.
-2. Запустите настоящий writer. Только в нём зарегистрируйте локальный источник,
-   возвращающий заданные строки на внешней границе источника. Вызовите публичные
-   `Indicators(...)` и `OHLCV(symbol, timeframe)` с выбранной SQLite-БД;
-   обработку, агрегацию и сохранение выполняет LTI. Подтвердите совпадение всех
-   шести полей с ожиданиями и наличие ожидаемых суточных записей в SQLite.
-   Запретите внешним механизмом сетевой транспорт всему дереву процессов,
-   включая дочерние, и сохраните отрицательный сетевой probe.
-3. Дождитесь фактического завершения writer и его parent/manager, если такой
-   процесс есть в проверяемом пути. Сохраните коды выхода и подтвердите отсутствие
-   оставшихся членов их сессий. После закрытия БД зафиксируйте её разрешённый
-   путь, файловую identity (device/inode там, где они доступны) и SHA-256.
-4. Запустите новый процесс reader, который не импортирует и не регистрирует
-   адаптер источника, не использует pool writer и работает без сети. Откройте
-   тот же файл через `sqlite3` с URI `mode=ro` и `PRAGMA query_only=ON`.
-   Потребуйте результат `ok` от `PRAGMA integrity_check` и отказ записи.
-   Независимо от загрузчика LTI декодируйте все шесть колонок `quotes` согласно
-   `compression_type`; сверяйте ключи `source/symbol/timeframe/day`, порядок,
-   типы, число и точные значения каждой строки с исходной таблицей. Пример
-   границы такого SQL-чтения — `raw_probe` в `tests/core/test_cache_utc.py`;
-   сам этот тест не является готовым внешним процессным runner.
-5. Дождитесь выхода reader и его parent, подтвердите завершение сессий.
-   Сверьте identity и SHA-256 той же БД до и после чтения. Сохраните команды,
-   cwd, существенное окружение, версии, фактические пути импортов и исходную
-   ревизию/блобы, PID и identity процессов, порядок запуска и выхода,
-   stdout/stderr, ожидаемые и прочитанные строки, инвентарь файлов и хеши.
-   Если протокол пути предусматривает receipt или seal, проверьте их связь
-   с этим запуском и передайте весь комплект следующей проверяющей стадии.
-6. После подтверждённого выхода всех процессов уберите только временный runtime
-   своего прогона. Сохраните исходный файл БД, входы, логи и результаты.
-   Ещё одним новым процессом повторите чтение всех шести полей, проверку
-   integrity, identity и SHA-256 после cleanup. Ошибка, оставшийся процесс,
-   сетевой запрос или расхождение данных означают провал профиля.
+1. Select an interpreter with [test dependencies](../development.md), a checkout
+   and a new run directory. Separate retained data and reports from temporary
+   runtime files. Set a new SQLite database path, separate configuration/log/cache
+   paths, a source ID, symbol, timeframe and a small UTC range of complete closed
+   days. Do not use the personal quotation database. Prepare an independent
+   table of expected `time/open/high/low/close/volume`: fixed timestamps and
+   explicit values, not results calculated by LTI.
+2. Start a real writer. Register a local source only in that process, returning
+   the specified rows at the external source boundary. Call public
+   `Indicators(...)` and `OHLCV(symbol, timeframe)` with the selected database;
+   LTI performs processing, aggregation and storage. Check all six fields
+   against expectations and confirm the expected daily records in SQLite.
+   Block network transport externally for the entire process tree, including
+   children, and retain a negative network probe.
+3. Wait for the writer and its parent/manager, if present, to exit. Record exit
+   codes and confirm no members of their sessions remain. After database closure,
+   record its resolved path, file identity (device/inode where available)
+   and SHA-256.
+4. Start a new offline reader process that neither imports nor registers the
+   source adapter and does not reuse the writer's pool. Open the same file with
+   `sqlite3` using URI `mode=ro` and `PRAGMA query_only=ON`. Require `ok` from
+   `PRAGMA integrity_check` and rejection of writes. Independently of LTI's
+   loader, decode all six `quotes` columns according to `compression_type`.
+   Compare `source/symbol/timeframe/day` keys, order, types, row counts and exact
+   values with the original table. `raw_probe` in `tests/core/test_cache_utc.py`
+   illustrates this SQL-reading boundary; that test is not a standalone
+   process runner.
+5. Wait for the reader and its parent to exit and confirm session termination.
+   Compare the same database's identity and SHA-256 before and after reading.
+   Retain commands, cwd, relevant environment settings, versions, actual import
+   paths, source revision/blobs, process IDs and identities, start/exit order,
+   stdout/stderr, expected/read rows, a file inventory and hashes.
+6. After all processes have exited, remove only that run's temporary runtime.
+   Preserve the original database, inputs, logs and results. In another new
+   process, reread all six fields and recheck integrity, identity and SHA-256
+   after cleanup. An error, remaining process, network request or data mismatch
+   fails the profile.
 
-Готовый внешний runner этой процедуры в репозитории не поставляется. Если его
-предоставляет оператор, он должен явно принимать выбранные Python, checkout
-и каталог прогона и сохранять перечисленные наблюдения. Наличие только
-успешной отметки runner не заменяет их проверки. Малый профиль не является
-полным baseline и не разрешает новый сбор или длительный запуск.
+The repository does not ship a standalone runner for this procedure. An
+operator-provided runner must explicitly accept the selected Python, checkout
+and run directory and retain the observations above. A successful runner label
+alone does not replace these checks. A small profile is not a full baseline
+and does not authorize new collection or a long run.
 
-### Исторический генератор
+### Historical generator
 
-Для пути исторического генератора предусмотрен отдельный процессный профиль:
+The historical generator has a separate process profile:
 
 ```sh
 python -m pytest tests/testdata -q -p no:cacheprovider --junitxml=.pytest_cache/producer-smoke.xml
 python tools/testing/check_offline_run.py .pytest_cache/producer-smoke.xml --profile producer-smoke
 ```
 
-Этот профиль действительно выполняет генератор в историческом Git-контексте
-и проверяет текущий runtime. Он требует локальных Git-объектов, описанных в
-[source-contexts.md](source-contexts.md), и не заменяет ни описанную выше
-межпроцессную проверку SQLite, ни полный набор.
-Collection без исполнения также не заменяет такой прогон.
+This actually executes the generator in its historical Git context and checks
+the current runtime. It requires the local Git objects described in
+[source-contexts.md](source-contexts.md). It replaces neither the cross-process
+SQLite check above nor the full suite. Collection without execution is not
+a substitute either.
 
-## Полный набор
+## Full suite
 
-В POSIX shell можно сохранить оба статуса завершения:
+In a POSIX shell, retain both exit statuses:
 
 ```sh
 pytest_status=0
@@ -95,44 +93,42 @@ python tools/testing/check_offline_run.py .pytest_cache/offline-report.xml || re
 test "$pytest_status" -eq 0 && test "$report_status" -eq 0
 ```
 
-В другой оболочке выполните обе команды и проверьте оба exit code.
-Для всей поддерживаемой матрицы CPython используется `python -m tox`.
-Отсутствующий интерпретатор или ошибка pytest не считаются успешной проверкой.
+In another shell, run both commands and check both exit codes.
+Use `python -m tox` for the supported CPython matrix. A missing interpreter
+or pytest error does not count as a successful check.
 
-## Проверка отчёта
+## Report validation
 
-`tools/testing/check_offline_run.py` делает свежую collection тем же Python
-из своего checkout. Он сверяет каждый JUnit identity, обязательные группы,
-уникальность, XML counters и фактические маркеры. Частичный отчёт, неизвестный
-или повторный ID, failure/error и неожиданный skip/xfail отклоняются.
-Штатное исключение сетевых тестов и benchmark допускается только по настоящим
-маркерам и правилам обычного набора.
+`tools/testing/check_offline_run.py` performs a fresh collection with the same
+Python from its own checkout. It checks every JUnit identity, required group,
+uniqueness, XML counter and actual marker. Partial reports, unknown or duplicate
+IDs, failures/errors and unexpected skips/xfails are rejected. Standard network
+and benchmark exclusions are allowed only under the ordinary suite's actual
+markers and rules.
 
-Пустые файлы-указатели исходных тестов учитываются через
-[карту расположения тестов](test-migration-map.md). Отложенные архивные
-сравнения ZigZag описаны в [руководстве по индикаторам](indicator-tests.md);
-обычный успешный отчёт не означает их выполнения.
+Empty original pointer files are tracked in the
+[test location map](test-migration-map.md).
 
-## Исторический генератор
+## Historical generator
 
-Исходные проверки генератора маршрутизируются через
-`tests/infrastructure/producer_routing.py`. В одной pytest session запускаются
-исторический генератор и проверки текущего runtime. Результат каждого исходного
-теста связан с его фактическим выполнением в дочернем контексте.
+Original generator checks are routed through
+`tests/infrastructure/producer_routing.py`. Each pytest session runs the
+historical generator and current runtime checks. Each original test result
+is linked to its actual execution in the child context.
 
-Рядом с JUnit сохраняется `REPORT.xml.producer.json`, а сырые дочерние отчёты
-и логи находятся в отдельном каталоге, указанном в нём. Сохраняйте XML,
-sidecar и этот каталог вместе. Проверяющий инструмент сверяет их связь,
-исходные файлы, интерпретатор, импорты, exit codes и завершение временных
-контекстов. Не меняйте checkout и не создавайте коммиты во время запуска:
-контроль исходного состояния отклоняет параллельные изменения.
+A `REPORT.xml.producer.json` sidecar is saved beside JUnit; raw child reports
+and logs are in the separate directory it identifies. Retain the XML,
+sidecar and directory together. The checker validates their linkage,
+source files, interpreter, imports, exit codes and temporary context shutdown.
+Do not edit the checkout or create commits during a run: the parent-state
+check rejects concurrent changes.
 
-## Воспроизводимость
+## Reproducibility
 
-Для результата сохраняйте исходную ревизию, версии Python и зависимостей,
-точные команды, stdout/stderr, exit codes и сформированные отчёты. Эталонные
-manifest и массивы не должны изменяться от запуска тестов. Изоляция Python
-и её границы описаны в [test-environment.md](test-environment.md).
+Retain the source revision, Python and dependency versions, exact commands,
+stdout/stderr, exit codes and reports. Running tests must not modify reference
+manifests or arrays. Python isolation and its limits are described in
+[test-environment.md](test-environment.md).
 
-Успех автономного набора не подтверждает доступность реальных бирж:
-[сетевая проверка](network-tests.md) выполняется отдельно на кандидате выпуска.
+A successful offline suite does not establish real exchange availability:
+[network checks](network-tests.md) run separately on the release candidate.

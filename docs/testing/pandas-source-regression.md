@@ -1,22 +1,23 @@
-# Регрессии входных данных pandas
+# pandas input regressions
 
-Набор `tests/pandas_source_regression/` проверяет, что `Indicators(DataFrame)`
-копирует time и пять числовых OHLCV-массивов перед проверкой и восстановлением
-пропусков. Изменения исходного DataFrame и внутреннего snapshot не должны
-влиять друг на друга. Проверяются публичные `Indicators` и `OHLCV`.
+The `tests/pandas_source_regression/` suite checks that `Indicators(DataFrame)`
+copies time and the five numeric OHLCV arrays before validating and restoring
+gaps. Changes to the original DataFrame and the internal snapshot must not
+affect each other. Tests exercise public `Indicators` and `OHLCV`.
 
-## Ручной oracle
+## Manual oracle
 
-Восемь часовых баров от `2022-07-01T00:00` до `2022-07-01T07:00` включительно;
-time имеет dtype `datetime64[ms]`, остальные пять полей — `float64`.
-Входной open равен `100 + i`, close отличается от open на `-0.5` для чётного
-и `+0.5` для нечётного i; high/low отстоят на 2 от максимума/минимума open/close.
-Только close в позициях 2 и 3 заменяется на NaN, остальные входные OHLC остаются
-числами. Это позволяет обнаружить восстановление одного close вместо всех OHLC.
+The input contains eight hourly bars from `2022-07-01T00:00` through
+`2022-07-01T07:00`, inclusive. Time has dtype `datetime64[ms]`; the other five
+fields are `float64`. Input open is `100 + i`; close differs by `-0.5` for even
+i and `+0.5` for odd i. High/low are 2 above/below the maximum/minimum of
+open and close. Only close at positions 2 and 3 is replaced with NaN; other
+input OHLC values remain numeric. This detects restoration of close alone
+instead of all OHLC fields.
 
-Полный ожидаемый результат восстановления задан литералами в `helpers.py`:
+The complete expected restoration result is specified literally in `helpers.py`:
 
-| Поле | Значения позиций 0…7 |
+| Field | Values at positions 0…7 |
 | --- | --- |
 | open | 100, 101, 101.5, 101.5, 104, 105, 106, 107 |
 | high | 102, 103.5, 101.5, 101.5, 106, 107.5, 108, 109.5 |
@@ -24,85 +25,86 @@ time имеет dtype `datetime64[ms]`, остальные пять полей �
 | close | 99.5, 101.5, 101.5, 101.5, 103.5, 105.5, 105.5, 107.5 |
 | volume | 10, 11, 12, 13, 14, 15, 16, 10 |
 
-Предыдущий close перед пропусками — 101.5. Time и volume не восстанавливаются
-и должны полностью совпасть с входом. Oracle не вычисляется функциями LTI;
-сравнения точные, без допуска. Для no-gaps и restore=False также заданы полные
-входные литералы, включая NaN в последнем случае.
+The close before the gaps is 101.5. Time and volume are not restored and must
+match the input exactly. LTI does not calculate the oracle; comparisons are
+exact, without tolerances. Complete input literals are also supplied for
+no-gap and restore=False cases, including NaN in the latter.
 
-## Содержание проверок
+## Coverage
 
-| Поведение | Проверки в `test_snapshot.py` |
+| Behavior | Checks in `test_snapshot.py` |
 | --- | --- |
-| Восстановление | `test_public_restore_twice_from_same_dataframe`: настоящий DataFrame без адаптера, допустимое равенство лимитам 0.25/2, полный OHLC/time/volume/dtype |
-| Повторное использование входа | Два последовательных Indicators от одного DataFrame; глубокое точное сравнение всего входа сразу после каждого конструктора и после OHLCV; сравнение обоих результатов с oracle |
-| Владение памятью | `test_restore_keeps_backing_and_exported_views_unchanged` и `test_six_fields_have_no_shared_memory`: два состояния backing, флаги реальных views/owners, отсутствие shared memory для всех шести полей |
-| Независимость snapshot | `test_dataframe_mutation_cannot_change_snapshot`: отдельная мутация каждого столбца через `.loc`; `test_direct_backing_mutation_cannot_change_snapshot`: отдельная мутация каждого внешнего NumPy-буфера, два режима views |
-| Ошибки и ограничения | Fraction 0.24 и consecutive 1 дают `LTIExceptionTooManyEmptyBars`; оба endpoints дают `LTIExceptionQuotationDataNotFound` раньше проверки заведомо нарушенных лимитов; вход неизменен; restore=False сохраняет NaN |
-| Типы и защита записи | Полные значения и dtype без пропусков, с restore=False и после restore; read_only источника и публичного результата, фактический отказ записи для каждого поля |
+| Restoration | `test_public_restore_twice_from_same_dataframe`: a real DataFrame without an adapter, equality at limits 0.25/2, complete OHLC/time/volume/dtype checks |
+| Input reuse | Two successive Indicators instances from one DataFrame; deep exact input comparison after each constructor and OHLCV call; both results compared with the oracle |
+| Memory ownership | `test_restore_keeps_backing_and_exported_views_unchanged` and `test_six_fields_have_no_shared_memory`: two backing states, actual view/owner flags, no shared memory for all six fields |
+| Snapshot independence | `test_dataframe_mutation_cannot_change_snapshot`: each column mutated separately through `.loc`; `test_direct_backing_mutation_cannot_change_snapshot`: each external NumPy buffer mutated separately, with two view modes |
+| Errors and limits | Fraction 0.24 and consecutive 1 raise `LTIExceptionTooManyEmptyBars`; both endpoints raise `LTIExceptionQuotationDataNotFound` before deliberately violated limits are checked; input stays unchanged; restore=False preserves NaN |
+| Types and write protection | Complete values and dtype without gaps, with restore=False and after restoration; read_only source and public result; actual write rejection for each field |
 
-`InputState` сохраняет глубокую копию DataFrame, включая index/columns с именами,
-dtype и pandas flags; дополнительно удерживает NumPy views и цепочки их owners,
-копии значений и исходные writeable-флаги. Проверки выполняются и в `finally`
-после конструктора, чтобы исключение не скрывало частичную мутацию входа.
+`InputState` retains a deep DataFrame copy, including named index/columns,
+dtypes and pandas flags. It also retains NumPy views, their owner chains,
+value copies and original writeable flags. Checks run in `finally` after the
+constructor too, so an exception cannot hide a partial input mutation.
 
-### Почему тесты не полагаются на Copy-on-Write
+### Why the tests do not rely on Copy-on-Write
 
-Для backing-сценариев создаётся настоящий DataFrame через
-`pd.DataFrame(dict_of_numpy_arrays, copy=False)`. До передачи в LTI тесты
-проверяют `np.shares_memory` и реальный writeable-флаг каждого внешнего массива.
-В read-only сценарии флаги выставляются на собственных входных буферах **до**
-создания DataFrame; заимствованная память не разблокируется.
+Backing scenarios use a real DataFrame created with
+`pd.DataFrame(dict_of_numpy_arrays, copy=False)`. Before passing it to LTI,
+tests check `np.shares_memory` and the actual writeable flag of each external
+array. Read-only scenarios set flags on their own input buffers **before**
+creating the DataFrame; borrowed memory is never unlocked.
 
-Pandas с Copy-on-Write может экспортировать read-only views даже поверх writable backing.
-Запрос `copy=True` остаётся настоящим копированием pandas: fixture не требует
-общей памяти после копирования. Она отдельно наблюдает поля и writable-состояние
-каждого результата `to_numpy`, а неизменность флагов проверяет только для views,
-которые действительно принадлежат входу. Внутреннее восстановление и последующий
-read-only переход собственного snapshot не считаются изменением DataFrame.
-Локальный fixture `writable_exports` адаптирует только `Series.to_numpy` для
-массивов, реально разделяющих память с шестью буферами конкретного теста:
-вызывает настоящий pandas, создаёт новый view без копирования и делает только
-этот собственный view writable. Он сохраняет все выданные views и их исходные
-значения/флаги. В success-сценарии отдельно проверяется, что именно вызов
-конструктора LTI извлёк все шесть полей с writable-массивами на границе экспорта,
-а не только предварительное наблюдение теста. При явном копировании эти массивы
-уже принадлежат snapshot. Fixture автоматически снимается после теста.
-LTI restore/check/copy не подменяются. Основной pandas3 success-сценарий вообще
-не использует адаптер.
+Pandas with Copy-on-Write can export read-only views even over writable backing.
+`copy=True` still performs a real pandas copy: the fixture does not require
+shared memory after copying. It observes the fields and writable state of
+each `to_numpy` result separately, and checks flag preservation only for views
+that actually belong to the input. Internal restoration and subsequent
+read-only protection of an owned snapshot are not changes to the DataFrame.
 
-Одно успешное присваивание через DataFrame не доказывает независимость snapshot:
-CoW может отделить память. Поэтому дополнительно проверяются все шесть полей
-через `np.shares_memory` с каждым наблюдаемым входным буфером, а затем каждый
-внешний writable-буфер изменяется напрямую. Тест подтверждает, что DataFrame
-увидел новое значение, и требует неизменности source_data, уже полученного
-OHLCV и повторного OHLCV. Для этой проверки не меняются флаги после конструктора;
-строгое сохранение флагов проверяется отдельными тестами, чтобы его раннее
-падение не мешало обнаружить aliasing.
+The local `writable_exports` fixture adapts only `Series.to_numpy` for arrays
+that actually share memory with the six buffers of that test. It calls real
+pandas, creates a new view without copying and makes only that owned view
+writable. It retains all exported views, their original values and flags.
+The success case separately checks that the LTI constructor itself extracted
+all six fields as writable arrays at the export boundary, rather than only
+observing them beforehand. An explicit copy makes these arrays part of the
+snapshot. The fixture is removed automatically after the test. LTI restoration,
+validation and copying are not replaced. The main pandas 3 success case uses
+no adapter.
 
-## Изоляция и воспроизведение
+A successful DataFrame assignment alone does not establish snapshot independence:
+CoW may detach memory. Tests therefore also check all six fields against every
+observed input buffer with `np.shares_memory`, then mutate each external
+writable buffer directly. The test confirms that the DataFrame sees the new
+value while source_data, existing OHLCV and repeated OHLCV stay unchanged.
+Flags are not changed after the constructor in this check. Separate tests
+verify strict flag preservation so an early flag failure cannot hide aliasing.
 
-Подготовьте активный venv с extra `test` по [инструкции разработки](../development.md).
-Из корня checkout выполните:
+## Isolation and reproduction
+
+Prepare an active venv with the `test` extra using the
+[development guide](../development.md). From the checkout root, run:
 
 ```sh
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/pandas_source_regression -q
 ```
 
-На Windows задайте `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` средствами своей оболочки.
-Общая [инфраструктура pytest](test-environment.md) включает блокировку сети и
-изоляцию пользовательской конфигурации.
+On Windows, set `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` using your shell's syntax.
+The shared [pytest infrastructure](test-environment.md) blocks network access
+and isolates user configuration.
 
-Локальная autouse fixture до первого `Indicators` перенаправляет настоящий
-`config.get_home_folder` в `tmp_path`, создаёт JSON config и проверяет его чтение
-через `config_load`. Все пути cache/sources/log/database лежат внутри `tmp_path`.
-JUnit properties фиксируют HOME и пути каждого случая; teardown проверяет
-неизменность HOME. Сеть и пользовательская база котировок набору не нужны.
+Before the first `Indicators`, a local autouse fixture redirects the real
+`config.get_home_folder` to `tmp_path`, creates JSON configuration and verifies
+its loading through `config_load`. Cache/source/log/database paths are all
+inside `tmp_path`. JUnit properties record HOME and case paths; teardown checks
+that HOME is unchanged. The suite needs neither network access nor a personal
+quotation database.
 
-При воспроизведении фиксируйте фактические версии Python, pandas, NumPy и pytest.
+Record the actual Python, pandas, NumPy and pytest versions when reproducing a run.
 
-## Что подтверждает набор
+## What the suite establishes
 
-Проверки обнаруживают попытку восстановления в read-only view, изменение
-пользовательского writable backing, разделяемую память и изменение snapshot
-вслед за входом. Успех набора относится к запущенной версии LTI и не заменяет
-[полную проверку проекта](final-validation.md).
+Checks detect attempts to restore into a read-only view, changes to user-owned
+writable backing, shared memory and snapshots that change with their input.
+Success applies to the LTI version being tested and does not replace
+[full project validation](final-validation.md).

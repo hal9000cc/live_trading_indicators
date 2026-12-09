@@ -311,7 +311,7 @@ Now is 2022-11-04 09:37:07.372986 UTC
 ## Details
 live-trading-indicators supports the following timeframes: 1s, 1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, 12h, 1d.
 The specific supported timeframes for the source depend on the source.
-### Сhecking quotes
+### Checking quotes
 **live-trading-indicators** check the integrity of quotes when they are loaded.
 The fraction of lost quotes should not exceed max_empty_bars_fraction. The number of lost quotes in a row should not exceed max_empty_bars_consecutive.
 Fresh installations allow missing bars by default: max_empty_bars_fraction is 1 and max_empty_bars_consecutive is -1. To reject any missing bar, set both limits to 0:
@@ -645,7 +645,7 @@ live-trading-indicators supports the following types of moving averages:
 - 'ema' - classical exponential moving average with alpha = 2 / (n + 1), initialized by SMA (as in binance EMA)
 - 'ema0' - classical exponential moving average with alpha = 2 / (n + 1), initialized by the first value
 - 'mma' - Modified moving average with alpha = 1 / n, initialized by SMA (as in some binance indicators)
-- 'mma0' - Modified moving average с alpha = 1 / n, initialized by the first value
+- 'mma0' - Modified moving average with alpha = 1 / n, initialized by the first value
 
 ## live_trading_indicators library settings
 The settings can be obtained as dict using *config()*:

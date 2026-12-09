@@ -1,30 +1,30 @@
-# Где находятся тесты
+# Test locations
 
-Тесты сгруппированы по проверяемому поведению:
+Tests are grouped by behavior:
 
-| Каталог | Назначение |
+| Directory | Purpose |
 | --- | --- |
-| `tests/core/` | Аргументы, общие вычисления, OHLCV, кэш и представление |
-| `tests/indicators/` | Эталонные и ручные проверки индикаторов |
-| `tests/scenarios/` | Диапазоны, календарь, пропуски, flex и live |
-| `tests/adapters/` | Обработка ответов источников без сети |
-| `tests/network/` | Явно включаемые запросы к публичным API |
-| `tests/infrastructure/` | Изоляция, сетевой guard и проверка отчётов |
-| `tests/testdata/`, `tests/source_contexts/` | Подготовка эталонов и воспроизведение генератора |
-| `tests/*_regression/`, `tests/history_bounds/` | Предметные регрессии публичного API |
+| `tests/core/` | Arguments, shared calculations, OHLCV, caches and presentation |
+| `tests/indicators/` | Reference and manual indicator checks |
+| `tests/scenarios/` | Ranges, calendar, gaps, flex and live modes |
+| `tests/adapters/` | Offline source response handling |
+| `tests/network/` | Explicitly enabled public API requests |
+| `tests/infrastructure/` | Isolation, network guard and report validation |
+| `tests/testdata/`, `tests/source_contexts/` | Reference preparation and generator reproduction |
+| `tests/*_regression/`, `tests/history_bounds/` | Focused public API regressions |
 
-Точный состав архивных сравнений задают manifest и
-`tests/indicators/archive_partition.py`. Исходные параметры временных сценариев
-сохранены в `tests/scenarios/legacy_indicator_cases.json`.
+The manifest and `tests/indicators/archive_partition.py` define archive membership.
+Original temporal scenario parameters are retained in
+`tests/scenarios/legacy_indicator_cases.json`.
 
-## Исходные файлы-указатели
+## Original pointer files
 
-Перечисленные ниже файлы в корне `tests/` больше не содержат исполняемых тестов.
-Таблица показывает, где искать соответствующие расчёты и сценарии; её также
-читает проверка полноты автономного набора. Файлы с оставшимися исполняемыми
-тестами собираются pytest непосредственно.
+The following files at the root of `tests/` no longer contain executable tests.
+The table shows where to find their calculations and scenarios; the offline
+completeness checker also reads it. Files that still contain executable tests
+are collected directly by pytest.
 
-| Исходный файл | Текущие проверки |
+| Original file | Current checks |
 | --- | --- |
 | `tests/test_ADL.py` | `tests/indicators/`, `tests/scenarios/test_indicator_ranges.py` |
 | `tests/test_ADX.py` | `tests/indicators/`, `tests/scenarios/test_indicator_ranges.py` |
@@ -58,5 +58,5 @@
 | `tests/test_vwma.py` | `tests/indicators/`, `tests/scenarios/test_indicator_ranges.py` |
 | `tests/test_williams_r.py` | `tests/indicators/`, `tests/scenarios/test_indicator_ranges.py` |
 
-Инструкции по [индикаторам](indicator-tests.md), [сценариям](scenario-tests.md)
-и [полному запуску](final-validation.md) описывают команды и границы проверок.
+See the [indicator](indicator-tests.md), [scenario](scenario-tests.md) and
+[full validation](final-validation.md) guides for commands and coverage.

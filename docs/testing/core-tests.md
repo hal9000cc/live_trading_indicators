@@ -1,32 +1,32 @@
-# Базовые проверки библиотеки
+# Core library tests
 
-Набор `tests/core/` проверяет общие механизмы, используемые индикаторами.
-Подготовка окружения описана в [руководстве разработки](../development.md).
+The `tests/core/` suite checks mechanisms shared by the indicators.
+Prepare the environment using the [development guide](../development.md).
 
 ```sh
 python -m pytest tests/core -q
 ```
 
-## Что проверяется
+## Coverage
 
-| Область | Проверки |
+| Area | Checks |
 | --- | --- |
-| Аргументы и время | Формы вызова `Indicators`, символы, таймфреймы, даты, диапазоны и сообщения исключений |
-| OHLCV | Проверка и восстановление пропусков, границы данных, типы и выходные серии |
-| Расчёты | Общие численные функции и небольшие примеры с независимыми ожиданиями |
-| pandas | Владение входной памятью и защита исходного DataFrame |
-| Кэш | UTC-ключи, чтение SQLite, обработка ошибок и сохранность прежних данных |
-| Представление | Метаданные графиков, подписи объёма, поиск индикаторов и справка |
+| Arguments and time | `Indicators` call forms, symbols, timeframes, dates, ranges and exception messages |
+| OHLCV | Gap validation and restoration, data boundaries, types and output series |
+| Calculations | Shared numeric functions and small examples with independent expectations |
+| pandas | Ownership of input memory and protection of the original DataFrame |
+| Cache | UTC keys, SQLite reads, error handling and preservation of existing data |
+| Presentation | Plot metadata, volume labels, indicator lookup and help |
 
-Ожидаемые значения небольших примеров заданы явно или вычислены независимой
-арифметикой. Тест не должен использовать проверяемую функцию для получения
-собственного эталона. Время, форма, NaN и конечные значения проверяются отдельно.
+Small examples use explicit expected values or independent arithmetic. A test
+must not use the function under test to produce its own reference. Time,
+shape, NaN and finite values are checked separately.
 
-Общая инфраструктура перенаправляет конфигурацию, логи и базу котировок во
-временные каталоги и блокирует сеть. Тесты кэша работают с настоящим SQLite;
-старые файловые кэши не используются как источник котировок.
+The shared infrastructure redirects configuration, logs and quotation storage
+to temporary directories and blocks network access. Cache tests use real
+SQLite; legacy file caches are not used as a source of quotes.
 
-Отдельный производительный тест имеет маркер `benchmark` и исключён из
-обычной команды. Его результат не заменяет проверку корректности.
-Для [сценариев](scenario-tests.md), [эталонных расчётов индикаторов](indicator-tests.md)
-и [владения pandas-памятью](pandas-source-regression.md) есть отдельные наборы.
+A separate performance test is marked `benchmark` and excluded from the
+ordinary command. Its result does not replace correctness checks.
+[Scenarios](scenario-tests.md), [reference indicator calculations](indicator-tests.md)
+and [pandas memory ownership](pandas-source-regression.md) have separate suites.

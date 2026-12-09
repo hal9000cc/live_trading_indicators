@@ -1,93 +1,92 @@
-# Проверка границ доступной истории
+# Available history bounds
 
-`Indicators.history_bounds(symbol, timeframe)` использует исходные даты пула и
-единый UTC-момент вызова. `known` содержит два времени открытия
-`numpy.datetime64[ms]`. `empty` означает доказанное отсутствие, `unknown` означает
-недостаток сведений. В обоих последних случаях поля времени равны `None`.
-Исключения источника и ошибки аргументов остаются исключениями.
+`Indicators.history_bounds(symbol, timeframe)` uses the pool's original dates
+and a single UTC timestamp for the call. `known` contains two opening times as
+`numpy.datetime64[ms]`. `empty` means proven absence, and `unknown` means
+insufficient evidence. Both time fields are `None` for the latter two states.
+Source exceptions and argument errors remain exceptions.
 
-## Как устанавливаются границы
+## Establishing bounds
 
-| Путь | Достаточные наблюдения |
+| Path | Sufficient observations |
 | --- | --- |
-| Общий | Обе крайние метки ограниченного интервала присутствуют в реальных ответах (для одной метки достаточно одного ответа). Дополнительный хук адаптера может дать собственное доказательство. |
-| Binance Spot | `startTime` отдельно выбирает первый подходящий бар, `endTime` отдельно выбирает последний. Если ответ отстоит от заданной границы, проверяется встречным запросом. Глобальное начало подтверждают первый бар от начала пространства Unix timestamp, совпадающий результат по правому cutoff на этом баре и отсутствие предшественника по независимому правому cutoff. Допустимая пустота до начала требует доказанного глобального края и согласующегося пустого правого cutoff. Промежуток между свечами может быть пустым при наличии двух встречных свидетелей за его краями. |
-| Bybit Spot | Сначала проверяются точные крайние метки. При необходимости выполняются обратные страницы с курсором чуть раньше самой старой метки страницы. Для доказательства левого края проход должен достигнуть нижней границы запроса или ранее доказанного начала. В пределах одного вызова сохраняются минимальная и максимальная подтверждённые метки по каждому исходному таймфрейму. Свидетель из месячного поиска не подтверждает часовую свечу. Если правый край отстоит от cutoff, проверяется только оставшийся интервал в прежнем бюджете 16 запросов. Пустой или непригодный ответ хвоста оставляет `unknown`; повтор усечённого ответа не доказывает отсутствие более поздних свечей. Точные крайние свечи из разных страниц дают `known`, даже если промежуточная страница пуста. Для глобального начала старейшая месячная метка задаёт окно проверки на исходном таймфрейме. Более ранние месяцы запрашиваются отдельно. Кандидат без подтверждения покрытия до начала пространства Unix timestamp даёт `unknown`. Документация Bybit Spot не гарантирует отсутствие более ранней истории при пустом или укороченном ответе. |
+| General | Both endpoint timestamps of a bounded interval occur in real responses; one response suffices for a single timestamp. An optional adapter hook can supply its own evidence. |
+| Binance Spot | `startTime` selects the first suitable bar independently, and `endTime` selects the last. A response away from a requested boundary is checked with a request from the opposite direction. A global start requires the first bar found from the beginning of Unix timestamp space, a matching right-cutoff result at that bar and no predecessor at an independent right cutoff. An empty interval before listing requires a proven global boundary and a consistent empty right-cutoff result. A gap between candles can be empty when two opposing observations lie beyond its edges. |
+| Bybit Spot | Exact endpoint timestamps are checked first. When necessary, backward pages use a cursor just before the page's oldest timestamp. Proving the left boundary requires reaching the request's lower limit or an already proven start. Each call retains the minimum and maximum confirmed timestamps per source timeframe. A monthly-search observation does not confirm an hourly candle. If the right boundary is away from the cutoff, only the remaining interval is checked within the existing 16-request budget. An empty or unusable tail response leaves `unknown`; repeating a truncated response does not prove that no later candles exist. Exact endpoint candles from different pages establish `known` even if an intermediate page is empty. For a global start, the oldest monthly timestamp defines a verification window on the source timeframe. Earlier months are requested separately. A candidate without confirmed coverage back to the beginning of Unix timestamp space remains `unknown`. The Bybit Spot documentation does not guarantee absence of earlier history after an empty or shortened response. |
 
-Времена проверяются на принадлежность интервалу, порядок, уникальность и
-выравнивание. Нулевой объём допустим. Строки с NaN, отсутствующими полями или
-неположительной ценой, отрицательным объёмом или нарушением OHLC-инвариантов
-не подтверждают свечу. Укороченная страница Bybit
-сама по себе не завершает поиск, пустая или застрявшая страница обрывает
-доказательство. Источники с пользовательскими параметрами CCXT используют
-общую стратегию, поскольку параметры могут менять серию или сетку времени.
-Месячный, квартальный, годовой и недельный результат строится по дневным
-наблюдениям. Для закрытого периода с фиксированными датами проверяются
-реальные начальная и конечная дневные свечи периода. В live доступны периоды с наблюдаемыми дневными свечами, с учётом
-`with_incomplete_bar`. Глобальный flex, как и обычный OHLCV этого режима,
-требует полноценных крайних периодов.
+Timestamps are checked for interval membership, ordering, uniqueness and
+alignment. Zero volume is valid. Rows with NaN, missing fields, nonpositive
+prices, negative volume or broken OHLC invariants do not confirm a candle.
+A shortened Bybit page alone does not end the search; an empty or stalled page
+breaks the proof. Sources with custom CCXT parameters use the general strategy,
+since parameters can change the series or time grid.
 
-Нативное определение расходует до 16 запросов свечей. CCXT Spot для холодного
-пула с унифицированным именем использует ещё один запрос рынка по символу.
-Общий путь CCXT ограничивает также запросы загрузки рынков и повторов
-транспорта общим пределом 16. Ограниченный синтетический результат исследует
-не более четырёх пар крайних периодов, с максимум тремя стратегиями на шаг.
-Таким образом суммарный верхний предел составляет 204 запроса. Binance
-использует настроенный `request_timeout`, обычные публичные методы CCXT
-Spot используют timeout клиента CCXT. Bybit запрашивает до 1000 свечей на
-страницу с учётом лимита источника. Кэш доказанного глобального левого
-края действует один час UTC, привязан к экземпляру источника, рынку,
-инструменту, источному и запрошенному таймфреймам. Правая граница требует
-актуального ответа на каждом вызове с доказанным левым краем.
+Monthly, quarterly, yearly and weekly results are based on daily observations.
+For a closed period with fixed dates, real first and last daily candles are
+checked. Live mode includes periods with observed daily candles, subject to
+`with_incomplete_bar`. Global flex, like ordinary OHLCV in that mode, requires
+complete endpoint periods.
 
-Обратный проход Bybit прекращает поиск слева, если точная нижняя метка уже
-подтверждена в текущем вызове. Оставшийся бюджет используется для проверки
-хвоста. Регрессия с 49 часовыми свечами и лимитом страницы 2 подтверждает
-оба края за четыре запроса, даже когда первая широкая страница усечена до
-свечей 47 и 46. Если ответ хвоста не подтверждает свечу 48, результат остаётся
+Native detection uses up to 16 candle requests. With a cold pool and a unified
+symbol, CCXT Spot makes one additional market lookup by symbol. The general
+CCXT path also limits market-loading requests and transport retries to a
+combined budget of 16. A bounded synthetic result examines at most four pairs
+of endpoint periods, with up to three strategies per step. The total upper
+bound is therefore 204 requests. Binance uses the configured `request_timeout`;
+ordinary public CCXT Spot methods use the CCXT client's timeout. Bybit requests
+up to 1000 candles per page, subject to the source limit.
+
+The cache of a proven global left boundary lasts one UTC hour and is bound to
+the source instance, market, instrument, source timeframe and requested
+timeframe. The right boundary requires a fresh response on every call that
+uses a proven left boundary.
+
+Bybit's backward traversal stops searching left once the exact lower timestamp
+has been confirmed in the current call. The remaining budget checks the tail.
+A regression with 49 hourly candles and a page limit of 2 confirms both ends
+in four requests, even when the first broad page is truncated to candles 47
+and 46. If the tail response does not confirm candle 48, the result stays
 `unknown`.
 
-Официальные протоколы [Binance Spot](https://developers.binance.com/en/docs/products/spot/rest-api),
-[Bybit Kline](https://bybit-exchange.github.io/docs/v5/market/kline) и
+Official protocols: [Binance Spot](https://developers.binance.com/en/docs/products/spot/rest-api),
+[Bybit Kline](https://bybit-exchange.github.io/docs/v5/market/kline) and
 [Bybit Instruments](https://bybit-exchange.github.io/docs/v5/market/instrument).
 
-## Команды
+## Commands
 
 ```bash
 python -m pytest -q tests/history_bounds/ tests/adapters
 python -m pytest --collect-only -q tests/network/test_history_bounds.py
 ```
 
-При разрешённой сетевой проверке начните с ограниченного февраля 2024:
+For an explicit network check, start with the bounded February 2024 range:
 
 ```sh
 python -m pytest -q tests/network/test_history_bounds.py::test_february_2024_hourly -m network --run-network
 ```
 
-Это три Spot-кейса. После их успеха и только при отдельном разрешении выполните
-пять расширенных проверок: два глобальных Binance, два Binance до листинга
-и один Bybit с недоказанным началом.
+These are three Spot cases. After they pass, run the five broader checks
+separately: two global Binance cases, two Binance cases before listing and
+one Bybit case with an unproven start.
 
 ```sh
 python -m pytest -q tests/network/test_history_bounds.py -k 'not test_february_2024_hourly' -m network --run-network
 ```
 
-Явный выбор файла работает также через `pytest.main([...])`. Без выбора
-этого файла, `-k history_bounds` или явно заданной marker-селекции сбор каталога `tests/network`
-сохраняет восемь smoke-кейсов источников.
+Explicit file selection also works through `pytest.main([...])`. Without
+selecting this file, `-k history_bounds` or an explicit marker expression,
+collection of `tests/network` retains the eight source smoke cases.
 
-Collection и обычный запуск используют общий сетевой guard.
-[Сетевой флаг](network-tests.md) открывает внешнюю сеть только для помеченных
-кейсов. Ограничения времени и числа запросов действуют также для малого
-диапазона. Эти команды не являются разрешением запускать сеть.
-Сохранять SHA, версии, UTC наблюдения, точные аргументы, число запросов,
-доказательства статуса, необработанный вывод и JUnit. Ошибка транспорта при
-явном запуске считается провалом проверки. Локальный replay проверяет весь
-путь от источника через `history_bounds` и OHLCV до SQLite и обратного чтения
-без сети перед запуском реальных API.
+Collection and ordinary execution use the shared network guard.
+The [network flag](network-tests.md) enables access only for marked cases.
+Time and request-count limits apply to the bounded range too. Retain the
+revision, versions, UTC observations, exact arguments, request counts,
+status evidence, raw output and JUnit. A transport error during an explicit
+run is a test failure. Before using real APIs, local replay checks the path
+from source through `history_bounds` and OHLCV to SQLite and offline rereading.
 
-При выборе всего каталога `tests/network` выражения `-m network` и
-`-m '(network)'` выбирают одинаковые 16 node ID: восемь smoke и восемь проверок
-истории. Поэтому для отдельных этапов используйте явные файлы и селекторы выше.
-Без явного выбора истории сохраняются восемь smoke-кейсов. Отдельный реальный
-smoke-прогон всех источников обязателен перед выпуском версии.
+When selecting all of `tests/network`, `-m network` and `-m '(network)'`
+select the same 16 node IDs: eight smoke and eight history checks. Use the
+explicit files and selectors above for separate stages. Without explicit
+history selection, the eight smoke cases remain. A real smoke run of every
+source is required before releasing a version.

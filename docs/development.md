@@ -1,12 +1,12 @@
-# Окружение разработки
+# Development environment
 
-Команды выполняются из корня Git checkout. Для использования установленной
-библиотеки и опубликованных ноутбуков этот раздел не требуется.
+Run these commands from the root of a Git checkout. This guide is not required
+to use the installed library or the published notebooks.
 
-## Установка
+## Installation
 
-Матрица проекта — CPython 3.11–3.15. Создайте отдельное окружение выбранным
-интерпретатором и установите библиотеку с зависимостями тестов:
+The project matrix covers CPython 3.11–3.15. Create a separate environment
+with the chosen interpreter and install the library with its test dependencies:
 
 ```sh
 python -m venv .venv
@@ -15,17 +15,17 @@ python -m pip install -e ".[test]"
 python -m pip check
 ```
 
-На Windows вместо команды активации используйте `.venv\Scripts\activate`
-в cmd или `.venv\Scripts\Activate.ps1` в PowerShell. Дальнейшие команды
-`python -m ...` используют интерпретатор активного окружения.
+On Windows, activate with `.venv\Scripts\activate` in cmd or
+`.venv\Scripts\Activate.ps1` in PowerShell instead. Subsequent `python -m ...`
+commands use the active environment's interpreter.
 
-Extra `test` включает pytest, tox, инструменты сборки, pandas, CCXT и Matplotlib.
-Jupyter требуется только для работы с ноутбуками. Установка зависимостей может
-использовать сеть; обычные тесты после установки выполняются без неё.
+The `test` extra includes pytest, tox, build tools, pandas, CCXT and Matplotlib.
+Jupyter is only needed for notebooks. Installing dependencies may use the
+network; the ordinary tests run offline after installation.
 
-## Проверки
+## Checks
 
-Начните с небольшого сценария, затем выберите нужную группу:
+Start with a small scenario, then select the group you need:
 
 ```sh
 python -m pytest tests/scenarios/test_small_path.py -q
@@ -34,36 +34,35 @@ python -m pytest tests/indicators -q
 python -m pytest tests/scenarios -q
 ```
 
-[Полный автономный прогон](testing/final-validation.md) проверяется по JUnit
-и фактическому составу тестов. Он включает проверки исторического генератора
-эталонных данных и требует Git-объекты, указанные в тестовой инфраструктуре:
+[Full offline validation](testing/final-validation.md) checks JUnit against the
+actual test inventory. It includes the historical reference-data generator
+and requires the Git objects pinned by the test infrastructure; see
 [source-context checks](testing/source-contexts.md).
 
-Для матрицы интерпретаторов используется `python -m tox`. Отсутствующий
-интерпретатор считается ошибкой. Tox собирает wheel, выполняет pytest и затем
-проверяет полноту отчёта. Параметры, сужающие запуск, подходят для диагностики,
-но неполный отчёт не проходит итоговую проверку.
+Use `python -m tox` for the interpreter matrix. A missing interpreter is an
+error. Tox builds a wheel, runs pytest and checks report completeness.
+Arguments that narrow the run are useful for diagnosis, but an incomplete
+report does not pass full validation.
 
-Сеть разрешается отдельно для [проверок публичных API](testing/network-tests.md).
-Маркер `benchmark` исключён из обычного запуска. Маркеры `slow` и `live`
-не исключают тест и не открывают сеть. Подробности — в
-[описании изоляции](testing/test-environment.md).
+Network access is enabled separately for [public API tests](testing/network-tests.md).
+The ordinary run excludes tests marked `benchmark`. The `slow` and `live`
+markers neither exclude a test nor enable network access. See
+[test isolation](testing/test-environment.md) for details.
 
-## Сборка
+## Building
 
-В активном окружении можно собрать wheel без повторной сборки зависимостей:
+Build a wheel in the active environment without rebuilding dependencies:
 
 ```sh
 python -m pip wheel --no-deps --wheel-dir dist .
 ```
 
-Для проверки нового кандидата используйте пустой каталог результатов.
-Проверяйте метаданные и содержимое полученного архива, а не только настройки
-в `pyproject.toml`. Поддержка версии Python подтверждается исполнением тестов
-на ней; одной декларации в метаданных недостаточно.
+Use an empty output directory for each new candidate. Check the resulting
+archive's metadata and contents, not only `pyproject.toml`. Support for a Python
+version is established by running the tests on it, not by metadata alone.
 
-Если для зависимости нет готового wheel, её сборка может потребовать компилятор,
-заголовки выбранной версии Python и системные библиотеки. Например, cffi нужны
-заголовки libffi, а llvmlite — совместимый LLVM. Установите требования
-соответствующей зависимости до запуска тестов и сохраните лог ошибки сборки,
-если подготовка окружения не завершилась.
+When a dependency has no compatible wheel, building it may require a compiler,
+headers for the selected Python version and system libraries. For example,
+cffi needs libffi headers, and llvmlite needs a compatible LLVM. Prepare the
+requirements of that dependency before running tests and retain the build
+error log if environment setup fails.

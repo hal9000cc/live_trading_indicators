@@ -1,43 +1,40 @@
-# Изоляция тестового окружения
+# Test environment isolation
 
-`tests/conftest.py` устанавливает сетевой guard до импорта pandas, NumPy,
-LTI и тестовых модулей. Затем `tests/support/environment.py` создаёт
-изолированное окружение и перенаправляет конфигурацию библиотеки.
+`tests/conftest.py` installs the network guard before importing pandas, NumPy,
+LTI or collected test modules. `tests/support/environment.py` then creates
+an isolated environment and redirects library configuration.
 
-## Файлы и конфигурация
+## Files and configuration
 
-Конфигурация, логи, источники, кэш и SQLite-база тестов размещаются во временных
-каталогах. Перенаправление действует уже при collection; импорт библиотеки
-не должен создавать файлы в личном каталоге пользователя. Каждый тест
-получает собственные пути через fixture `lti_environment`.
+Test configuration, logs, sources, caches and SQLite databases live in temporary
+directories. Redirection is active during collection: importing the library
+must not create files in the user's personal directory. Each test receives
+its own paths through the `lti_environment` fixture.
 
-После теста восстанавливаются настройки и закрываются ресурсы. При завершении
-pytest удаляется временное окружение и снимается guard. Fixture `clear_data`
-сбрасывает настройки к defaults изолированного окружения и возвращает его пути;
-сама она не удаляет каталоги. Их уборкой при выходе из item и завершении сессии
-управляет `TestEnvironment`. Личная база котировок не является fixture.
+Settings are restored and resources closed after each test. When pytest exits,
+the temporary environment is removed and the guard is restored. The `clear_data`
+fixture only clears test data. The personal quotation database is not a fixture.
 
-## Сеть
+## Network access
 
-По умолчанию сетевые операции Python блокируются, включая loopback.
-Collection остаётся без сети даже с флагом `--run-network`. Во время исполнения
-этот флаг разрешает сеть только тестам с маркером `network`; для остальных
-блокировка сохраняется.
+Python network operations, including loopback, are blocked by default.
+Collection stays offline even with `--run-network`. During execution, the flag
+allows access only for tests marked `network`; other tests remain blocked.
 
-Без флага сетевые тесты пропускаются до fixture setup с явной причиной.
-Такой запуск пригоден для проверки обычного автономного набора, но
-не подтверждает работу с биржами. [Реальные сетевые проверки](network-tests.md)
-выполняются отдельно.
+Without the flag, network tests are skipped before fixture setup with an
+explicit reason. This is appropriate for the ordinary offline suite but does
+not establish exchange availability. [Real network tests](network-tests.md)
+run separately.
 
-Guard работает внутри интерпретатора Python. Он не является изоляцией ОС
-и сам по себе не доказывает запрет сети для произвольных дочерних процессов.
-Если проверка требует такой гарантии, runner должен дополнительно ограничить
-транспорт для всего дерева процессов и проверить ограничение отдельным probe.
+The guard operates inside the Python interpreter. It is not an OS sandbox
+and does not by itself prove that arbitrary child processes have no network
+access. If that guarantee is required, the runner must also restrict transport
+for the whole process tree and test the restriction with a separate probe.
 
-## Маркеры и запуск
+## Markers and commands
 
-В `pyproject.toml` обычный запуск исключает только `benchmark`.
-`slow` и `live` описывают свойства теста и не дают разрешения на сеть.
+The ordinary run in `pyproject.toml` excludes only `benchmark`.
+`slow` and `live` describe a test and do not grant network access.
 
 ```sh
 python -m pytest tests/scenarios/test_small_path.py -q
@@ -45,10 +42,10 @@ python -m pytest tests/infrastructure -q
 python -m pytest tests/network --collect-only -q
 ```
 
-Инфраструктурные тесты проверяют блокировку на разных стадиях pytest,
-изоляцию путей, восстановление состояния и обработку отчётов. Для повторяемых
-запусков можно отключить автозагрузку сторонних pytest-плагинов переменной
-`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`; на Windows задайте её средствами оболочки.
+Infrastructure tests check blocking at different pytest stages, path isolation,
+state restoration and report handling. For repeatable runs, disable automatic
+loading of third-party pytest plugins with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`;
+on Windows, set the variable using your shell's syntax.
 
-Подготовка окружения описана в [development.md](../development.md),
-полный порядок проверки — в [final-validation.md](final-validation.md).
+See [development.md](../development.md) for environment setup and
+[final-validation.md](final-validation.md) for the full procedure.
