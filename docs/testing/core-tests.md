@@ -17,10 +17,21 @@ python -m pytest tests/core -q
 | pandas | Ownership of input memory and protection of the original DataFrame |
 | Cache | UTC keys, SQLite reads, error handling and preservation of existing data |
 | Presentation | Plot metadata, volume labels, indicator lookup and help |
+| Plot lifetime | Forced collection with a live owner, released-owner diagnostics, scope-end release of pools, results and figures |
 
 Small examples use explicit expected values or independent arithmetic. A test
 must not use the function under test to produce its own reference. Time,
 shape, NaN and finite values are checked separately.
+
+A plot result keeps only a weak reference to the `Indicators` object that owns
+it, so the owner must stay bound while the result or its figure is used. The
+lifetime controls place an explicit `gc.collect()` between the indicator call
+and `plot()`: the plot must then succeed with a retained owner, while a
+released and collected owner must produce the documented exception instead of
+a silent plot, and any figure the failed call allocated must be closed. Pools,
+results and figures created by a test must all be unreachable once its scope
+ends; the suite keeps no registry to hold them, so the checks pass in any
+test order.
 
 For a DataFrame datasource the table itself defines the working period. The
 constructor accepts no `time_begin`/`time_end` other than `None` and no
