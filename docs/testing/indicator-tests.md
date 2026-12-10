@@ -23,6 +23,18 @@ Tests do not regenerate expectations with the current LTI. Mutation checks
 alter copies of a result deliberately and verify that comparisons detect the
 error. See [reference data](reference-inventory.md) for the corpus structure.
 
+## Date ranges for DataFrame sources
+
+`Indicators(dataframe)` takes no dates: the table defines the working period, and
+setting `time_begin`, `time_end` or `with_incomplete_bar=True` for a DataFrame
+source is a parameter error. Manual examples therefore build the pool from the
+whole table and request the desired range from the public indicator call, for
+example `pool.SMA(time_begin, time_end, period=period)`. The prohibition is a
+separate negative scenario on an otherwise valid frame: it checks the exception
+class, the named parameter and every accepted date spelling, and it verifies
+that `None` and omitted bounds remain allowed. Online and native sources keep
+their legal constructor dates; these tests do not describe them.
+
 ## Additional checks
 
 Manual examples test formulas on small, understandable inputs. Plot tests use
