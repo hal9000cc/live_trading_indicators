@@ -18,6 +18,7 @@ On the approved base ``CMF.py`` does not exist, so every CMF-dependent check is 
 fixture, comparison-control and real-data-path checks stay GREEN. That split is recorded in the
 task evidence, together with the mutation runs that prove each control is reachable.
 """
+import gc
 import inspect
 import itertools
 import math
@@ -30,7 +31,7 @@ import pandas as pd
 import pytest
 
 import live_trading_indicators as lti
-from live_trading_indicators.exceptions import LTIExceptionBadParameterValue, \
+from live_trading_indicators.exceptions import LTIException, LTIExceptionBadParameterValue, \
     LTIExceptionIndicatorNotFound
 from live_trading_indicators.indicators_set import Indicators
 from support.source import LocalSource
@@ -1218,9 +1219,12 @@ def test_declaration_puts_the_line_on_its_own_scale_with_a_zero_level():
 
 def test_plot_draws_cmf_on_its_own_panel():
     frame = distinct_frame(30)
-    result = offline_pool(frame).CMF(period=3)
-    fig = result.plot()
+    # IndicatorData holds its Indicators owner only weakly: keep the pool alive until the
+    # figure is closed, otherwise a garbage collection can destroy it before and during plot.
+    pool = offline_pool(frame)
+    result = pool.CMF(period=3)
     try:
+        fig = result.plot()
         assert matplotlib.get_backend().lower() == 'agg'
         assert len(fig.axes) >= 3, 'CMF must add a panel of its own'
         holders = [axis for axis in fig.axes[2:] for line in axis.lines
@@ -1231,21 +1235,22 @@ def test_plot_draws_cmf_on_its_own_panel():
                 'cmf overlays the price or volume panel'
         assert fig.axes[0].patches and fig.axes[1].patches, 'candles and volume must stay'
     finally:
-        plt.close(fig)
+        plt.close('all')
     assert not plt.get_fignums()
 
 
 def test_plot_agrees_with_metadata_on_limits_and_zero_level():
     frame = distinct_frame(30)
-    result = offline_pool(frame).CMF(period=3)
+    pool = offline_pool(frame)  # the owner must outlive the figure drawn from its result
+    result = pool.CMF(period=3)
     metadata = result.drawing_metadata()
     limits = layers_of(metadata, 'axis_limits', scale_of(metadata))
     assert len(limits) == 1, metadata['layers']
     level_values = [layer['value'] for layer in layers_of(metadata, 'level', scale_of(metadata))]
     assert 0 in level_values, level_values
 
-    fig = result.plot()
     try:
+        fig = result.plot()
         panels = [axis for axis in fig.axes[2:] for line in axis.lines
                   if same_values(line.get_ydata(), result.cmf)]
         assert len(panels) == 1, f'the cmf line was drawn on {len(panels)} panels'
@@ -1261,21 +1266,50 @@ def test_plot_agrees_with_metadata_on_limits_and_zero_level():
                            and np.all(np.asarray(line.get_ydata(), dtype=np.float64) == 0.0)
                            for line in axis.lines), 'the zero level leaked onto price or volume'
     finally:
-        plt.close(fig)
+        plt.close('all')
     assert not plt.get_fignums()
 
 
 def test_plot_saves_a_non_blank_png(tmp_path):
-    result = offline_pool(distinct_frame(40)).CMF(period=4)
-    fig = result.plot()
+    frame = distinct_frame(40)
+    pool = offline_pool(frame)  # the owner must outlive the figure drawn from its result
+    result = pool.CMF(period=4)
     try:
+        fig = result.plot()
         assert matplotlib.get_backend().lower() == 'agg'
         filename = tmp_path / 'cmf.png'
         fig.savefig(filename)
         assert filename.read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
         assert filename.stat().st_size > 1000
     finally:
-        plt.close(fig)
+        plt.close('all')
+    assert not plt.get_fignums()
+
+
+def test_library_weakref_owner_lifecycle_control():
+    # Deterministic control for the weakref owner model (the library keeps the Indicators pool
+    # behind a weak reference): a retained owner must survive a full collection and draw, and
+    # after the owner is released the documented diagnostic failure must reproduce on every
+    # owner-dependent call. This is the model the plot tests above have to respect.
+    frame = distinct_frame(30)
+    pool = offline_pool(frame)
+    result = pool.CMF(period=3)
+    gc.collect()
+    try:
+        fig = result.plot()
+        assert len(fig.axes) >= 3, 'the retained owner must draw after a full gc pass'
+    finally:
+        plt.close('all')
+
+    del pool
+    gc.collect()
+    with pytest.raises(LTIException, match='destroyed'):
+        result.source_ohlcv()
+    try:
+        with pytest.raises(LTIException, match='destroyed'):
+            result.plot()
+    finally:
+        plt.close('all')
     assert not plt.get_fignums()
 
 

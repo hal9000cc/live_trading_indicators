@@ -258,6 +258,14 @@ def manual_frame(highs, lows, start=START, open_fraction=0.25, close_fraction=0.
 _POOLS: list = []  # keep offline pools alive: IndicatorData holds the pool only by weakref
 
 
+@pytest.fixture(autouse=True)
+def _pool_owners():
+    """Release every pool run_new registered once the node that used it is done."""
+    _POOLS.clear()
+    yield
+    _POOLS.clear()
+
+
 def run_new(frame, size, **params):
     """Public offline call over exactly the first `size` bars (no future bar can leak in)."""
     pool = Indicators(frame.iloc[:size], print_log=False)
@@ -578,7 +586,8 @@ def test_legacy_declaration_and_output_series_are_unchanged():
 
 
 def test_legacy_plot_unchanged():
-    out = Indicators(csv_frame(), print_log=False).ZigZag()
+    pool = Indicators(csv_frame(), print_log=False)  # the owner must outlive the drawn figure
+    out = pool.ZigZag()
     try:
         figure = out.plot()
         lines = [line for axis in figure.axes for line in axis.get_lines()]
@@ -1198,7 +1207,8 @@ def test_unbounded_fraction_pivot_legs_rejected_before_ohlcv_and_cache(warm, mon
 def test_beyond_history_plot_preserves_exact_pivot_legs_and_decimal_policy(legs):
     import sys
     frame = manual_frame(EX5_HIGH[:5], EX5_LOW[:5])
-    result = Indicators(frame, print_log=False).ZigZag(pivot_legs=legs)
+    pool = Indicators(frame, print_log=False)  # the owner must outlive the drawn figure
+    result = pool.ZigZag(pivot_legs=legs)
     limit = sys.get_int_max_str_digits()
     try:
         figure = result.plot()
