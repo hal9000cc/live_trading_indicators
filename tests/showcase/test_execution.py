@@ -1,5 +1,6 @@
 """Independent controlled launch and exact product launcher checks."""
 from collections import Counter
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -14,9 +15,33 @@ from lifecycle import ROOT, SCRIPT, controlled_run, gone
 from tape import SMALL_NAMES, digest, write_snapshot
 
 
+def hardware_facts():
+    """Current-machine facts that hardware_markdown() cross-checks live, plus explicit unknowns."""
+    cpu_model = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                      if line.startswith("model name")), "unknown")
+    memory_bytes = int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
+                            if line.startswith("MemTotal:"))) * 1024
+    pretty = next((line.partition("=")[2].strip().strip('"') for line in
+                   Path("/etc/os-release").read_text().splitlines() if line.startswith("PRETTY_NAME=")), "unknown")
+    system = os.uname()
+    return {
+        "hardware": {
+            "collectedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "cpu": {"model": cpu_model},
+            "memory": {"totalBytes": memory_bytes},
+            "operatingSystem": {"pretty": pretty, "kernel": system.release, "machine": system.machine},
+            "virtualization": {"detected": "unknown", "note": "not probed by the small isolated test profile"},
+            "blockDevices": [],
+        }
+    }
+
+
 def environment(root, transport):
     for name in ("temp", "ipython", "jupyter", "trace"):
         (root / name).mkdir()
+    stand = root / "stand"
+    stand.mkdir()
+    (stand / "environment.json").write_text(json.dumps(hardware_facts(), indent=2) + "\n")
     return {
         "PYTHONPATH": os.pathsep.join(map(str, [
             SCRIPT.parent / "offline", SCRIPT.parent, ROOT / "tests", ROOT / "src",
@@ -26,6 +51,7 @@ def environment(root, transport):
         "MPLBACKEND": "Agg",
         "PYTHONDONTWRITEBYTECODE": "1",
         "TASK056_KERNEL_TRANSPORT": transport,
+        "LTI_STAND_ROOT": str(stand),
         "TMPDIR": str(root / "temp"),
         "MPLCONFIGDIR": str(root / "matplotlib"),
         "IPYTHONDIR": str(root / "ipython"),
@@ -119,7 +145,7 @@ def test_full_profile_rejects_controlled_synthetic_input(tmp_path):
     write_snapshot(snapshot)
     result = invoke([*cli, "run", "--profile", "full", "--snapshot", str(snapshot),
                      "--output", str(run)], environment(tmp_path, "tcp"), expected_success=False)
-    report = (result.stderr + result.stdout).lower()
-    assert "market" in report or "synthetic" in report, report
-    assert not (run / "executed.ipynb").exists()
-    assert not list(run.glob("png/*.png"))
+    assert "The full profile requires a market snapshot" in result.stderr, result.stderr
+    assert not run.exists(), "a rejected launch must fail before the kernel and create no execution artifacts"
+    assert not list(tmp_path.rglob("executed.ipynb"))
+    assert not list(tmp_path.rglob("png/*.png"))

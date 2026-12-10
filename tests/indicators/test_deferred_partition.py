@@ -2,6 +2,9 @@
 
 These are additional controls, not members of the original 721. No external
 contract/evidence file is needed by pytest, and membership never uses results.
+The frozen 721-era split and its single accepted SMA node-ID migration live in
+deferred_partition_inventory.json; later ordinary nodes stay covered by the
+full-run report checker instead of being re-anchored to a growing constant.
 """
 from collections import Counter
 from copy import deepcopy
@@ -178,8 +181,62 @@ def collected_profiles(tmp_path_factory):
     return result
 
 
-def _assert_collection_partition(mandatory, deferred):
-    assert len(mandatory) == len(set(mandatory)) == 663, 'mandatory count/duplicate mismatch'
+def _function(node):
+    file, _, case = node.partition('::')
+    return file + '::' + case.partition('[')[0]
+
+
+INVENTORY = Path(__file__).resolve().parent / 'deferred_partition_inventory.json'
+SMA_PREFIX = 'tests/indicators/test_manual.py::test_sma['
+NEGATIVE_PREFIX = 'tests/indicators/test_manual.py::test_dataframe_source_rejects_'
+
+
+def load_inventory():
+    inventory = json.loads(INVENTORY.read_text(encoding='utf-8'))
+    assert inventory['schemaVersion'] == 1, 'unsupported inventory schema'
+    original = inventory['original']
+    assert original['idSetSha256'] == ORIGINAL_SHA256, 'inventory original anchor differs'
+    assert original['deferredIdSetSha256'] == DEFERRED_SHA256, 'inventory deferred anchor differs'
+    assert (original['idCount'], original['mandatoryCount'], original['deferredCount']) == (721, 663, 58)
+    assert (inventory['archive']['sourceCases'], inventory['archive']['mandatoryCases'],
+            inventory['archive']['deferredCases']) == (362, 304, 58)
+    return inventory
+
+
+def test_inventory_is_the_frozen_split_after_one_accepted_migration(archive):
+    inventory = load_inventory()
+    migration, active = inventory['migration'], inventory['activeMandatoryIds']
+    renames, retired = migration['renamedSmaCases'], migration['retiredConstructorRoutes']
+    assert len(active) == len(set(active)) == 593, 'active mandatory inventory count changed'
+    assert len(renames) == len(retired) == 70, 'accepted SMA migration size changed'
+    time_kinds, timeframes = set(migration['timeKinds']), set(migration['timeframes'])
+    scenarios = {tuple(pair) for pair in migration['scenarios']}
+    assert (len(time_kinds), len(timeframes), len(scenarios)) == (2, 7, 5)
+    twins = set()
+    for pair in renames:
+        old, current = pair['original'], pair['current']
+        assert old.startswith(SMA_PREFIX) and current.startswith(SMA_PREFIX), old
+        old_parts = old[len(SMA_PREFIX):-1].split('-')
+        current_parts = current[len(SMA_PREFIX):-1].split('-')
+        assert len(old_parts) == 5 and len(current_parts) == 4, old
+        kind, flavor, tf, days, period = old_parts
+        assert flavor == 'indicator' and kind in time_kinds and tf in timeframes, old
+        assert (int(days), int(period)) in scenarios and current_parts == [kind, tf, days, period], old
+        twins.add(SMA_PREFIX + '-'.join([kind, 'pool', tf, days, period]) + ']')
+    assert set(retired) == twins, 'retired constructor routes differ from the rename twins'
+    assert len(twins) == 70 and not twins & {pair['current'] for pair in renames}
+    assert len(migration['negativeApiControls']) == len(set(migration['negativeApiControls'])) == 12
+    assert all(n.startswith(NEGATIVE_PREFIX) for n in migration['negativeApiControls'])
+    # The frozen 721-era split must be reconstructible from the inventory alone.
+    currents = {pair['current'] for pair in renames}
+    original_ids = ([n for n in active if n not in currents] + [pair['original'] for pair in renames]
+                    + retired + [ARCHIVE_PREFIX + c + ']' for c in archive.DEFERRED_CASE_IDS])
+    assert len(original_ids) == len(set(original_ids)) == 721, 'frozen original membership changed'
+    assert _digest(original_ids) == ORIGINAL_SHA256, 'frozen original 721 coverage changed'
+
+
+def _assert_collection_partition(mandatory, deferred, inventory):
+    assert len(mandatory) == len(set(mandatory)), 'mandatory duplicate or count changed'
     assert len(deferred) == len(set(deferred)) == 58, 'deferred count/duplicate mismatch'
     assert all(n.startswith(DEFERRED_PREFIX) and n.endswith(']') for n in deferred), 'deferred wrapper/ID changed'
     deferred_ids = [n[len(DEFERRED_PREFIX):-1] for n in deferred]
@@ -188,7 +245,22 @@ def _assert_collection_partition(mandatory, deferred):
     normalized = [n.replace('tests/indicators/deferred_zigzag.py::',
                             'tests/indicators/test_archive.py::', 1) for n in deferred]
     assert not set(mandatory) & set(normalized), 'mandatory/deferred overlap'
-    assert _digest([*mandatory, *normalized]) == ORIGINAL_SHA256, 'original 721 ID coverage changed'
+    active = inventory['activeMandatoryIds']
+    era_functions = {_function(n) for n in active}
+    collected_era = [n for n in mandatory if _function(n) in era_functions]
+    assert sorted(collected_era) == sorted(active), 'active mandatory inventory membership changed'
+    migration = inventory['migration']
+    assert not set(migration['retiredConstructorRoutes']) & set(mandatory), \
+        'retired constructor route reappeared in the collection'
+    assert set(migration['negativeApiControls']) <= set(mandatory), \
+        'accepted negative API control missing from the collection'
+    # Rebuild the frozen original 721 IDs through the accepted migration and anchors.
+    currents = {pair['current'] for pair in migration['renamedSmaCases']}
+    original_ids = ([n for n in active if n not in currents]
+                    + [pair['original'] for pair in migration['renamedSmaCases']]
+                    + migration['retiredConstructorRoutes'] + normalized)
+    assert len(original_ids) == 721, 'frozen original membership count changed'
+    assert _digest(original_ids) == ORIGINAL_SHA256, 'frozen original 721 coverage changed'
     assert sum(n.startswith(ARCHIVE_PREFIX) for n in mandatory) == 304, 'archive count changed'
     assert any(n.startswith('tests/test_ZigZag.py::') for n in mandatory), 'live ZigZag lost'
     manifest = json.loads(MANIFEST.read_text(encoding='utf-8'))
@@ -198,13 +270,18 @@ def _assert_collection_partition(mandatory, deferred):
 
 
 def test_actual_pytest_collection_is_exact_original_bijection(collected_profiles):
-    _assert_collection_partition(collected_profiles['mandatory'], collected_profiles['deferred'])
+    _assert_collection_partition(collected_profiles['mandatory'], collected_profiles['deferred'],
+                                 load_inventory())
 
 
 @pytest.mark.parametrize('damage', ['missing-id', 'duplicate-id', 'extraneous-id', 'removed-mandatory',
-                                  'deferred-in-mandatory', 'mandatory-in-deferred', 'id-rewrite'])
+                                  'deferred-in-mandatory', 'mandatory-in-deferred', 'id-rewrite',
+                                  'missing-archival-id', 'duplicate-archival-id', 'extraneous-archival-id',
+                                  'same-count-replace', 'false-sma-rename', 'missing-negative-control'])
 def test_collection_oracle_rejects_loss_overlap_or_id_mutation(collected_profiles, damage):
     mandatory, deferred = (list(collected_profiles[k]) for k in ('mandatory', 'deferred'))
+    inventory = deepcopy(load_inventory())
+    archive_ids = [i for i, n in enumerate(mandatory) if n.startswith(ARCHIVE_PREFIX)]
     if damage == 'missing-id':
         deferred.pop()
     elif damage == 'duplicate-id':
@@ -218,10 +295,31 @@ def test_collection_oracle_rejects_loss_overlap_or_id_mutation(collected_profile
     elif damage == 'mandatory-in-deferred':
         deferred[0] = next(n for n in mandatory if n.startswith(ARCHIVE_PREFIX)).replace(
             'test_archive.py', 'deferred_zigzag.py')
+    elif damage == 'id-rewrite':
+        # Rewrite one parameter set inside a frozen era function; the count stays exact.
+        era = {_function(n) for n in inventory['activeMandatoryIds']}
+        index = next(i for i, n in enumerate(mandatory) if _function(n) in era and n.endswith(']'))
+        mandatory[index] = mandatory[index][:-1] + '-renamed]'
+    elif damage == 'missing-archival-id':
+        mandatory.pop(archive_ids[0])
+    elif damage == 'duplicate-archival-id':
+        mandatory.append(mandatory[archive_ids[0]])
+    elif damage == 'extraneous-archival-id':
+        mandatory.append(ARCHIVE_PREFIX + 'legacy-0000000000000000-000000000000]')
+    elif damage == 'same-count-replace':
+        # One real archive ID is replaced by a well-formed but nonexistent one: counts stay exact.
+        mandatory[archive_ids[0]] = ARCHIVE_PREFIX + 'legacy-0000000000000000-000000000000]'
+    elif damage == 'false-sma-rename':
+        pair = inventory['migration']['renamedSmaCases'][0]
+        kind, tf, days, _period = pair['current'][len(SMA_PREFIX):-1].split('-')
+        pair['current'] = SMA_PREFIX + '-'.join([kind, tf, days, '99']) + ']'
     else:
-        mandatory[-1] += '-renamed'
-    with pytest.raises(AssertionError, match='count|duplicate|membership|overlap|coverage'):
-        _assert_collection_partition(mandatory, deferred)
+        assert damage == 'missing-negative-control'
+        victim = next(i for i, n in enumerate(mandatory)
+                      if n in set(inventory['migration']['negativeApiControls']))
+        mandatory.pop(victim)
+    with pytest.raises(AssertionError, match='count|duplicate|membership|overlap|coverage|route|control'):
+        _assert_collection_partition(mandatory, deferred, inventory)
 
 
 @pytest.mark.parametrize('module_name,case_id,expect_mismatch', [

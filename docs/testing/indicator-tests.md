@@ -41,6 +41,11 @@ Manual examples test formulas on small, understandable inputs. Plot tests use
 Matplotlib without a graphical interface and inspect series, labels and Figure
 artists. Individual indicator suites supply explicit expectations and boundary
 cases. Archive membership is defined in `tests/indicators/archive_partition.py`.
+The frozen split of the original 721 indicator node IDs into active mandatory and
+deferred ZigZag sets, together with the single accepted SMA node-ID migration, is
+recorded in `tests/indicators/deferred_partition_inventory.json` and re-checked
+against the actual collection. Later ordinary nodes are covered by full-run report
+completeness rather than by that frozen set.
 
 Range, flex and live tests belong to the [scenario suite](scenario-tests.md).
 Overall completeness is checked against

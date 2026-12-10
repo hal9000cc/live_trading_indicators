@@ -1183,15 +1183,20 @@ def tiny_rows(output_tf, count=3):
     return distinct_rows(start, grid_step, count)
 
 
-@pytest.mark.parametrize('pivot_tf', ALL_TFS)
-@pytest.mark.parametrize('output_tf', OFFLINE_OUTPUT_TFS)
+OFFLINE_MATRIX_PAIRS = [(output, pivot) for output in OFFLINE_OUTPUT_TFS for pivot in ALL_TFS
+                        if not (output == '1w' and pivot == '1w')]
+CALENDAR_ONLINE_OUTPUTS = ('1M', '3M', '1Y', '1w')
+
+
+@pytest.mark.parametrize('output_tf,pivot_tf', OFFLINE_MATRIX_PAIRS)
 def test_grid_pair_matrix_offline(output_tf, pivot_tf, monkeypatch):
-    """The 14x18 offline matrix: acceptance == pure grid property, computed vs oracle.
+    """The offline matrix over every output/pivot pair except the single 1w/1w acceptance.
 
     A weekly single offline series cannot be served as the accepted OHLCV axis at all
-    (LTI aggregates 1w from daily online; verified on the base), so accepted pairs with a
-    1w OUTPUT axis are covered by the online matrix; rejections still run on 1w offline
-    pools because validation must precede any data access."""
+    (LTI aggregates 1w from daily online; verified on the base), so the one accepted pair
+    with a 1w OUTPUT axis runs exactly once in the online calendar matrix below against
+    the local daily adapter. Rejections with a 1w output still run here because
+    validation must precede any data access."""
     rows = tiny_rows(output_tf)
     pool = offline_pool(rows)
     if not grids_nest(output_tf, pivot_tf):
@@ -1200,12 +1205,21 @@ def test_grid_pair_matrix_offline(output_tf, pivot_tf, monkeypatch):
             pool.PivotPoints(pivot_timeframe=pivot_tf)
         assert lookups == [], 'a rejected grid pair reached the indicator cache'
         return
-    if output_tf == '1w':
-        pytest.skip('offline weekly axes are not served by the accepted OHLCV; online matrix covers 1w')
     result = pool.PivotPoints(pivot_timeframe=pivot_tf)
     assert_levels(result, expected_levels(rows, output_tf, pivot_tf),
                   time_axis=time_of(frame_from(rows)), pivot_tf=pivot_tf,
                   label=f'{output_tf}/{pivot_tf}', exact=False)
+
+
+def test_single_weekly_pair_moves_to_online_matrix_without_skip():
+    """1w/1w is the only accepted weekly-output pair and it never appears in offline bodies."""
+    assert ('1w', '1w') not in OFFLINE_MATRIX_PAIRS
+    assert (OFFLINE_MATRIX_PAIRS.count(('1w', '1w')),
+            len([pair for pair in OFFLINE_MATRIX_PAIRS if pair[0] == '1w'])) == (0, len(ALL_TFS) - 1)
+    online_pairs = [(output, pivot) for output in CALENDAR_ONLINE_OUTPUTS for pivot in ALL_TFS]
+    assert len(online_pairs) == len(set(online_pairs))
+    accepted_weekly = [pair for pair in online_pairs if pair[0] == '1w' and grids_nest(*pair)]
+    assert accepted_weekly == [('1w', '1w')], 'exactly one supported weekly output axis'
 
 
 def test_rejections_ignore_the_benign_loaded_sample():
@@ -1347,7 +1361,7 @@ def daily_online(monkeypatch, lti_environment):
         pool.source_data.sql_bars_cache.sl3base.close()
 
 
-@pytest.mark.parametrize('output_tf', ('1M', '3M', '1Y', '1w'))
+@pytest.mark.parametrize('output_tf', CALENDAR_ONLINE_OUTPUTS)
 @pytest.mark.parametrize('pivot_tf', ALL_TFS)
 def test_grid_pair_matrix_calendar_outputs_online(output_tf, pivot_tf, daily_online, monkeypatch):
     """1M/3M/1Y/1w outputs aggregate from the daily tape; only nesting pivots are accepted."""
@@ -1366,6 +1380,15 @@ def test_grid_pair_matrix_calendar_outputs_online(output_tf, pivot_tf, daily_onl
     expected = oracle_on_axis(time_of(result), rows, pivot_tf)
     assert_levels(result, expected, time_axis=axis, pivot_tf=pivot_tf,
                   label=f'online {output_tf}/{pivot_tf}', exact=False)
+    if output_tf == '1w' and pivot_tf == '1w':
+        # The first calendar week has no completed preceding week; every later weekly
+        # axis row has one on this contiguous daily tape: one NaN prefix, then finite.
+        first_finite = next(i for i, value in enumerate(result.p) if math.isfinite(value))
+        assert 0 < first_finite == 1, 'exactly the incomplete first week must answer NaN'
+        for name in NAMES:
+            values = getattr(result, name)
+            assert np.all(np.isnan(values[:first_finite])), name
+            assert np.isfinite(values[first_finite:]).all(), name
 
 
 def test_online_daily_axis_over_monthly_pivot(daily_online):

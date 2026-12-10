@@ -39,6 +39,10 @@ test = [
     "ccxt>=2.2.92",
     "pandas>=1.0.0",
     "matplotlib>=3.5.1",
+    "nbformat>=5.7",
+    "nbclient>=0.7",
+    "jupyter-client>=7.0",
+    "ipykernel>=6.0",
 ]
 ccxt = ["ccxt>=2.2.92"]
 pandas = ["pandas>=1.0.0"]

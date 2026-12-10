@@ -20,8 +20,11 @@ On Windows, activate with `.venv\Scripts\activate` in cmd or
 commands use the active environment's interpreter.
 
 The `test` extra includes pytest, tox, build tools, pandas, CCXT and Matplotlib.
-Jupyter is only needed for notebooks. Installing dependencies may use the
-network; the ordinary tests run offline after installation.
+It also includes the local notebook stack — `nbformat`, `nbclient`, `jupyter-client`
+and `ipykernel` — so the small showcase tests can launch a controlled kernel from the
+test environment itself; no Jupyter server or lab interface is installed or required.
+A full Jupyter installation is only needed for interactive notebook use. Installing
+dependencies may use the network; the ordinary tests run offline after installation.
 
 ## Checks
 
