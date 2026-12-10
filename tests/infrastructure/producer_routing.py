@@ -53,14 +53,15 @@ def producer_nodes(root):
     return nodes
 
 
-def replay(root, *, runtime_ref, report_dir=None, reverse=False):
+def replay(root, *, runtime_ref, report_dir=None, reverse=False, pins=None):
     """Run the historical/current source-context gate for one explicit caller request.
 
     ``runtime_ref`` must be ``HEAD`` or a full local commit SHA; objects are never
-    fetched. Results are returned as the runner report; they are never projected
-    onto ordinary root test identities.
+    fetched. ``pins`` may explicitly declare replacement historical commits.
+    Results are returned as the runner report; they are never projected onto
+    ordinary root test identities.
     """
     require(type(runtime_ref) is str and (runtime_ref == "HEAD" or re.fullmatch("[0-9a-f]{40}", runtime_ref)),
             "runtime-ref must be a full existing local SHA or HEAD; no fetch")
     api = importlib.import_module("tests.source_contexts.context")
-    return api.run_contexts(Path(root), runtime_ref, report_dir=report_dir, reverse=reverse)
+    return api.run_contexts(Path(root), runtime_ref, report_dir=report_dir, reverse=reverse, pins=pins)
