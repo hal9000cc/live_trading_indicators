@@ -28,7 +28,7 @@ def test_cli_rejects_invalid_unresolved_or_nonfull_ref(cli, fixture_repo, tmp_pa
 
 
 @pytest.mark.parametrize('bad_pin', ['producer=not-a-sha', 'producer=' + '0' * 39, 'origin=missing',
-                                     'unknown=' + 'a' * 40])
+                                     'unknown=' + '0' * 40])
 def test_cli_rejects_malformed_pin_override(cli, fixture_repo, bad_pin):
     result = cli(fixture_repo['root'], '--runtime-ref', fixture_repo['runtime'], '--pin', bad_pin)
     assert result.returncode != 0

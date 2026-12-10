@@ -16,12 +16,13 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-PRODUCER = '435d' * 10
-RUNTIME = '2caa' * 10
-PROCESSING = '8756' * 10
-LEGACY = '8b02' * 10
+PRODUCER = '435d6d8b70fa8a880b53b290b30969fbe3a0e1a3'
+RUNTIME = 'cc7ba6576e772f9878acb3162a414733d5a6ed88'
+PROCESSING = '87560a164a3e1e9fbd1afdab4728e000cab70878'
+LEGACY = '8b0287ec427898abead5a15e6c5042e019ab3b75'
 PROCESSING_TREE = '91fabe65a103072ed2f26bf4b2e312a3a4c92ba2'
 RUNTIME_TREE = '21ffd5fc7091755dac0f085a784edff2ad787d0b'
+ABSENT = '0' * 40  # the only forgery value for 40-hex identity fields
 CONTRACT = 'b3f2a0b4ef75bb2c56f316e5ba2d29f4c0c17aecb6f5f2c8ba99ee3b99f2c4e8'
 RUNTIME_NODES = [
     'tests/source_contexts/current_cases.py::test_actual_runtime_modules_and_source_bytes',
@@ -89,7 +90,7 @@ def valid_document(tmp_path):
                     python_version=sys.version, contract_sha256=CONTRACT,
                     pins=dict(producer=PRODUCER, processing=PROCESSING, legacy=LEGACY,
                               processing_src_tree=PROCESSING_TREE),
-                    code=dict(head='ab' * 20, files={name: digest(raw) for name, raw in code_raw.items()}),
+                    code=dict(head=RUNTIME, files={name: digest(raw) for name, raw in code_raw.items()}),
                     contexts={})
     contexts = {}
     for label, head, tree, nodes, relation in (
@@ -265,9 +266,9 @@ def mutate_context(ctx, mutation):
     elif mutation.startswith('forged-'):
         field = mutation.removeprefix('forged-')
         if field == 'head':
-            ctx['head'] = 'fe' * 20
+            ctx['head'] = ABSENT
         elif field == 'src':
-            ctx['src_tree'] = 'fd' * 20
+            ctx['src_tree'] = ABSENT
         elif field == 'root':
             ctx['root'] += '-foreign'
         elif field == 'payload':
@@ -315,9 +316,9 @@ def mutate_audit(ctx, phase, mutation):
     if mutation == 'nonce':
         audit['run_id'] = 'de' * 16
     elif mutation == 'head':
-        audit['head'] = 'ac' * 20
+        audit['head'] = ABSENT
     elif mutation == 'src':
-        audit['src_tree'] = 'ad' * 20
+        audit['src_tree'] = ABSENT
     elif mutation == 'root':
         audit['root'] += '-foreign'
     elif mutation == 'actual-file':
@@ -407,7 +408,7 @@ def test_trusted_invocation_identity_cannot_be_replaced(api, valid_document, mut
     elif mutation == 'stale-time':
         identity['started_at'] = '2025-01-01T00:00:00+00:00'
     elif mutation == 'driver-head':
-        identity['code']['head'] = 'ce' * 20
+        identity['code']['head'] = ABSENT
     elif mutation == 'driver-hash':
         identity['code']['files']['tests/source_contexts/context.py'] = 'cf' * 32
     elif mutation == 'contract':

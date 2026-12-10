@@ -196,11 +196,12 @@ def test_bad_source_fails_before_output_or_cache_creation(import_material, tmp_p
 
 
 def test_current_fetch_isolates_real_lti_before_output_or_cache_creation(import_material, tmp_path):
-    # The current HEAD is not the frozen processing pin, so the shipped guard
-    # must refuse before any output, cache or HTTP work.
+    # The current HEAD is not the frozen processing pin (or, on a squashed
+    # checkout, the pin object is absent); either way the shipped guard must
+    # refuse before any output, cache or HTTP work.
     _, _, inventory, _, _ = import_material
     output, cache = tmp_path / 'out', tmp_path / 'cache'
-    with pytest.raises(CorpusError, match='differs from processing pin'):
+    with pytest.raises(CorpusError, match='acquire: .*processing pin'):
         fetch_inputs(inventory, output, cache, ROOT)
     assert not output.exists() and not cache.exists()
 
@@ -277,7 +278,7 @@ def test_unused_legacy_dataset_cannot_hide_in_current_batch(import_material, tmp
     assert not (tmp_path / 'out').exists() and not (tmp_path / 'cache').exists()
 
 
-@pytest.mark.parametrize('pin', [LEGACY_TEST_COMMIT, PROCESSING_COMMIT, 'a' * 40])
+@pytest.mark.parametrize('pin', [LEGACY_TEST_COMMIT, PROCESSING_COMMIT, '0' * 40])
 def test_general_schema_validation_does_not_impose_current_preparation_pin(synthetic_corpus, pin):
     root, manifest, _, _ = synthetic_corpus
     manifest['datasets'][0]['lti_commit'] = pin

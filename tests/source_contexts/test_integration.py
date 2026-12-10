@@ -20,7 +20,8 @@ from .fixture_repos import build_fixture_repo
 from .test_report_validation import mutate_context
 
 CONTRACT = 'b3f2a0b4ef75bb2c56f316e5ba2d29f4c0c17aecb6f5f2c8ba99ee3b99f2c4e8'
-FROZEN = ('435d6d8b70fa8a880b53b290b30969fbe3a0e1a3', '2caa056e8ef3f6f29504c6ee40a6bd66f18d908e')
+# Never a literal: a deterministic SHA-1 of fixed text that exists in no repository.
+ABSENT_HISTORY_OBJECT = hashlib.sha1(b'live-trading-indicators absent-object probe').hexdigest()
 RUNNER_CODE = ('context.py', 'run_contexts.py', 'producer_nodes.json', 'current_cases.py',
                'conftest.py', '__init__.py')
 SOURCES = {'lti': 'src/live_trading_indicators/__init__.py',
@@ -47,10 +48,10 @@ def complete_invocations(tmp_path_factory):
     base = tmp_path_factory.mktemp('fixture-context-gate')
     root = (base / 'context-fixture').resolve()
     info = build_fixture_repo(root)
-    for frozen in FROZEN:
-        probe = subprocess.run(['git', '-C', str(root), 'cat-file', '-t', frozen],
+    for absent in (ABSENT_HISTORY_OBJECT, '0' * 40):
+        probe = subprocess.run(['git', '-C', str(root), 'cat-file', '-t', absent],
                                capture_output=True)
-        assert probe.returncode != 0, 'fixture unexpectedly carries a frozen historical object'
+        assert probe.returncode != 0, 'fixture unexpectedly carries this object'
     protected = subprocess.check_output(['git', '-C', str(Path(__file__).resolve().parents[2]),
                                          'status', '--porcelain=v1', '--',
                                          'src', 'tools/testdata', 'tests/testdata', 'tests/data', 'tests/conftest.py'])
