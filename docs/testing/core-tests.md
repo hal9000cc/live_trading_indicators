@@ -22,6 +22,13 @@ Small examples use explicit expected values or independent arithmetic. A test
 must not use the function under test to produce its own reference. Time,
 shape, NaN and finite values are checked separately.
 
+For a DataFrame datasource the table itself defines the working period. The
+constructor accepts no `time_begin`/`time_end` other than `None` and no
+`with_incomplete_bar=True`; passing either is an expected error named by the
+parameter. Positive tests request sub-ranges through the public `OHLCV` and
+indicator calls instead, and online datasource constructors keep their legal
+date arguments.
+
 The shared infrastructure redirects configuration, logs and quotation storage
 to temporary directories and blocks network access. Cache tests use real
 SQLite; legacy file caches are not used as a source of quotes.
