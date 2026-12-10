@@ -3,6 +3,7 @@ import base64
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 from types import ModuleType
 
 from tape import FIELDS, digest, epoch_ms, utc
@@ -189,6 +190,36 @@ environment.close()
     return setup_code, charts, finish
 
 
+SHUTDOWN_GRACE_SECONDS = 6.0
+
+
+def _graceful_shutdown(manager, client, process, grace_seconds=None):
+    """Finish executed cells with exactly one IPC shutdown_request and one bounded wait.
+
+    The grace budget is for the real graceful exit 0 of the kernel process.
+    Grace expiry or any nonzero exit (including a forced-signal death) is an error;
+    emergency teardown of a still-living process is left to the owning
+    ``setup_kernel(cleanup_kc=True)`` context and is never a success path.
+    """
+    grace = SHUTDOWN_GRACE_SECONDS if grace_seconds is None else grace_seconds
+
+    # Emergency-only teardown for the context below: nbclient kills just a live
+    # process at context exit and never sends a second shutdown_request.
+    client.shutdown_kernel = "immediate"
+    manager.request_shutdown()
+    try:
+        exit_code = process.wait(timeout=grace)
+    except subprocess.TimeoutExpired as grace_error:
+        raise RuntimeError(
+            f"kernel shutdown stage failed: no graceful exit within the {grace} s grace "
+            "after the single shutdown_request") from grace_error
+    if exit_code != 0:
+        raise RuntimeError(
+            f"kernel shutdown stage failed: process exited {exit_code} after shutdown_request, "
+            f"graceful exit 0 is required within the {grace} s grace")
+    return exit_code
+
+
 def run_kernel(directory, snapshot, source_identity):
     import nbformat
     from jupyter_client import KernelManager
@@ -224,6 +255,7 @@ def run_kernel(directory, snapshot, source_identity):
             process = manager.provisioner.process
             session = client.kc.session.session
             client.execute(cleanup_kc=False)
+            _graceful_shutdown(manager, client, process)
     finally:
         nbformat.write(notebook, directory / "executed.ipynb")
         if process is not None:
