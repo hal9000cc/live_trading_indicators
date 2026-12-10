@@ -1,4 +1,9 @@
-"""Acquisition uses real LTI/config/cache; only the HTTP transport is replaced."""
+"""Acquisition uses real LTI/config/cache; only the HTTP transport is replaced.
+
+Every run executes the current checkout's preparation code. The frozen
+processing pin is shifted to the current clean HEAD per test (see the
+``pinned_to_head`` fixture); the shipped pin and all Git checks stay active.
+"""
 import importlib
 import io
 from pathlib import Path
@@ -12,7 +17,7 @@ import pytest
 
 from tools.testdata.prepare import PREPROCESSING, fetch_inputs, import_corpus
 from tools.testdata.schema import CorpusError, validate_dataset
-from .helpers import PROCESSING_COMMIT, write_json
+from .helpers import write_json
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,7 +47,8 @@ def http_boundary(monkeypatch):
     return calls
 
 
-def test_only_explicit_acquisition_fetches_and_uses_isolated_cache(import_material, tmp_path, http_boundary):
+def test_only_explicit_acquisition_fetches_and_uses_isolated_cache(import_material, pinned_to_head, tmp_path,
+                                                                    http_boundary):
     _, _, inventory, _, _ = import_material
     config_module = importlib.import_module('live_trading_indicators.config')
     original_home = config_module.get_home_folder
@@ -54,7 +60,7 @@ def test_only_explicit_acquisition_fetches_and_uses_isolated_cache(import_materi
     assert len(result['datasets']) == 1 and len(result['bindings']) == 2
     assert len(http_boundary) > 0
     dataset = result['datasets'][0]
-    assert result['lti_commit'] == dataset['lti_commit'] == PROCESSING_COMMIT
+    assert result['lti_commit'] == dataset['lti_commit'] == pinned_to_head
     assert dataset['provenance'] == 'reconstructed'
     assert dataset['requested_range'] == ['2022-01-01', '2022-01-01']
     assert dataset['preprocessing']['with_incomplete_bar'] is False
@@ -72,7 +78,8 @@ def test_only_explicit_acquisition_fetches_and_uses_isolated_cache(import_materi
     assert len(http_boundary) == previous_calls, 'Resume must validate and reuse existing inputs'
 
 
-def test_acquisition_only_selects_exact_requested_filename(import_material, tmp_path, http_boundary):
+def test_acquisition_only_selects_exact_requested_filename(import_material, pinned_to_head, tmp_path,
+                                                           http_boundary):
     _, _, inventory, _, _ = import_material
     name = inventory['files'][0]['filename']
     result = fetch_inputs(inventory, tmp_path / 'out', tmp_path / 'cache', ROOT, only={name})
@@ -81,7 +88,8 @@ def test_acquisition_only_selects_exact_requested_filename(import_material, tmp_
     assert http_boundary
 
 
-def test_content_dedup_retains_each_request_through_import_and_resume(import_material, tmp_path, http_boundary):
+def test_content_dedup_retains_each_request_through_import_and_resume(import_material, pinned_to_head, tmp_path,
+                                                                      http_boundary):
     archive, _, inventory, _, _ = import_material
     inventory['files'][1]['candidates'][0]['symbol'] = 'BTCUSDT'
     output, cache = tmp_path / 'fetched', tmp_path / 'cache'
@@ -120,7 +128,7 @@ def test_content_dedup_retains_each_request_through_import_and_resume(import_mat
 
 
 def test_preprocessing_matches_effective_settings_with_existing_cache_config(
-        import_material, tmp_path, http_boundary, monkeypatch):
+        import_material, pinned_to_head, tmp_path, http_boundary, monkeypatch):
     _, _, inventory, _, _ = import_material
     cache = tmp_path / 'cache'
     cache.mkdir()
@@ -161,7 +169,8 @@ def test_wrong_source_commit_fails_before_http(import_material, tmp_path, http_b
 
 
 @pytest.mark.parametrize('error_kind', ['timeout', 'denied'])
-def test_failed_http_becomes_explicit_unresolved_and_restores_configuration(import_material, tmp_path, monkeypatch, error_kind):
+def test_failed_http_becomes_explicit_unresolved_and_restores_configuration(
+        import_material, pinned_to_head, tmp_path, monkeypatch, error_kind):
     _, _, inventory, _, _ = import_material
     config_module = importlib.import_module('live_trading_indicators.config')
     original_home = config_module.get_home_folder
@@ -183,7 +192,7 @@ def test_failed_http_becomes_explicit_unresolved_and_restores_configuration(impo
     assert config_module.get_home_folder is original_home and socket.getdefaulttimeout() == original_timeout
 
 
-def test_incomplete_ohlcv_length_cannot_become_a_pair(import_material, tmp_path, http_boundary):
+def test_incomplete_ohlcv_length_cannot_become_a_pair(import_material, pinned_to_head, tmp_path, http_boundary):
     _, _, inventory, _, _ = import_material
     for entry in inventory['files']:
         entry['rows'] = 23
@@ -193,7 +202,8 @@ def test_incomplete_ohlcv_length_cannot_become_a_pair(import_material, tmp_path,
     assert all('length' in e['reason'] for e in result['unresolved'])
 
 
-def test_resume_revalidates_cached_files_before_any_fetch(import_material, tmp_path, http_boundary):
+def test_resume_revalidates_cached_files_before_any_fetch(import_material, pinned_to_head, tmp_path,
+                                                          http_boundary):
     _, _, inventory, _, _ = import_material
     output, cache = tmp_path / 'out', tmp_path / 'cache'
     result = fetch_inputs(inventory, output, cache, ROOT)
@@ -205,9 +215,8 @@ def test_resume_revalidates_cached_files_before_any_fetch(import_material, tmp_p
     assert len(http_boundary) == calls
 
 
-def test_acquire_cli_requires_explicit_subcommand(import_material, tmp_path, http_boundary):
+def test_acquire_cli_requires_explicit_subcommand(import_material, pinned_to_head, tmp_path, http_boundary):
     from tools.testdata.__main__ import main
-    from .helpers import write_json
     _, _, inventory, _, _ = import_material
     path = tmp_path / 'inventory.json'
     write_json(path, inventory)

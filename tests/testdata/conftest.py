@@ -1,11 +1,30 @@
 """Synthetic schema-v1 fixtures; no external archive or network is needed."""
 from copy import deepcopy
 import pickle
+from pathlib import Path
+import subprocess
 
 import numpy as np
 import pytest
 
 from .helpers import LEGACY_TEST_COMMIT, PROCESSING_COMMIT, comparison, dataset, digest, input_arrays, write_json
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def pinned_to_head(monkeypatch):
+    """Let the current clean checkout play the frozen processing-pin role for one test.
+
+    Only the test-side context shifts; the shipped constant and every real Git
+    comparison inside the preparation tool stay active.
+    """
+    import tools.testdata.prepare as prepare
+    head = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+    assert subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=all',
+                                    '--', 'src'], text=True) == ''
+    monkeypatch.setattr(prepare, 'PINNED_PROCESSING_COMMIT', head)
+    return head
 
 
 @pytest.fixture

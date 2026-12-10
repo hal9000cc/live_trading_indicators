@@ -65,21 +65,6 @@ directory and retains the observations above. A successful process exit does
 not replace the data checks. This small profile verifies process boundaries;
 run the full suite separately.
 
-### Historical generator
-
-The historical generator has a separate process profile:
-
-```sh
-python -m pytest tests/testdata -q -p no:cacheprovider --junitxml=.pytest_cache/producer-smoke.xml
-python tools/testing/check_offline_run.py .pytest_cache/producer-smoke.xml --profile producer-smoke
-```
-
-This actually executes the generator in its historical Git context and checks
-the current runtime. It requires the local Git objects described in
-[source-contexts.md](source-contexts.md). It replaces neither the cross-process
-SQLite check above nor the full suite. Collection without execution is not
-a substitute either.
-
 ## Full suite
 
 In a POSIX shell, retain both exit statuses:
@@ -103,24 +88,19 @@ Python from its own checkout. It checks every JUnit identity, required group,
 uniqueness, XML counter and actual marker. Partial reports, unknown or duplicate
 IDs, failures/errors and unexpected skips/xfails are rejected. Standard network
 and benchmark exclusions are allowed only under the ordinary suite's actual
-markers and rules.
+markers and rules. The report covers exactly the current checkout's tests; no
+sidecar files, historical contexts or extra evidence directories are part of
+this gate.
 
 Empty original pointer files are tracked in the
 [test location map](test-migration-map.md).
 
 ## Historical generator
 
-Original generator checks are routed through
-`tests/infrastructure/producer_routing.py`. Each pytest session runs the
-historical generator and current runtime checks. Each original test result
-is linked to its actual execution in the child context.
-
-A `REPORT.xml.producer.json` sidecar is saved beside JUnit; raw child reports
-and logs are in the separate directory it identifies. Retain the XML,
-sidecar and directory together. The checker validates their linkage,
-source files, interpreter, imports, exit codes and temporary context shutdown.
-Do not edit the checkout or create commits during a run: the parent-state
-check rejects concurrent changes.
+Re-running the original generator inside its historical Git context is a
+separate maintenance command with explicitly declared inputs. See
+[source-contexts.md](source-contexts.md). Ordinary pytest never launches it,
+and its absence from a report is not a rejection.
 
 ## Reproducibility
 

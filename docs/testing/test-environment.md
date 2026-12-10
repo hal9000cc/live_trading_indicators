@@ -45,9 +45,13 @@ python -m pytest tests/network --collect-only -q
 ```
 
 Infrastructure tests check blocking at different pytest stages, path isolation,
-state restoration and report handling. For repeatable runs, disable automatic
-loading of third-party pytest plugins with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`;
-on Windows, set the variable using your shell's syntax.
+state restoration and report handling. Ordinary pytest never enters a historical
+Git context and never requires unavailable historical objects; the explicit
+generator replay is a separate maintenance command
+([source-contexts.md](source-contexts.md)). For repeatable runs, disable
+automatic loading of third-party pytest plugins with
+`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`; on Windows, set the variable using your
+shell's syntax.
 
 See [development.md](../development.md) for environment setup and
 [final-validation.md](final-validation.md) for the full procedure.

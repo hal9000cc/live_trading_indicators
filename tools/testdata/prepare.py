@@ -46,10 +46,15 @@ def request_key(candidate):
 
 
 def assert_source(root):
+    """Hard refusal of any source that is not the pinned, clean processing tree."""
     def git(*args):
         return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 
-    if git('rev-parse', 'HEAD:src') != git('rev-parse', PINNED_PROCESSING_COMMIT + ':src'):
+    try:
+        head, pinned = git('rev-parse', 'HEAD:src'), git('rev-parse', PINNED_PROCESSING_COMMIT + ':src')
+    except subprocess.CalledProcessError as exc:
+        fail('acquire', f'local repository cannot resolve processing pin {PINNED_PROCESSING_COMMIT}: {exc}')
+    if head != pinned:
         fail('acquire', f'LTI source differs from processing pin {PINNED_PROCESSING_COMMIT}')
     if git('status', '--porcelain', '--untracked-files=all', '--', 'src'):
         fail('acquire', 'LTI source tree is dirty')

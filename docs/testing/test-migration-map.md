@@ -10,7 +10,8 @@ Tests are grouped by behavior:
 | `tests/adapters/` | Offline source response handling |
 | `tests/network/` | Explicitly enabled public API requests |
 | `tests/infrastructure/` | Isolation, network guard and report validation |
-| `tests/testdata/`, `tests/source_contexts/` | Reference preparation and generator reproduction |
+| `tests/testdata/` | Offline checks of the reference preparation tools |
+| `tests/source_contexts/` | Runner tests for the maintenance-only generator replay |
 | `tests/*_regression/`, `tests/history_bounds/` | Focused public API regressions |
 
 The manifest and `tests/indicators/archive_partition.py` define archive membership.

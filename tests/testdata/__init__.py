@@ -1,1 +1,1 @@
-"""Independent offline tests for TASK-001 preparation tools."""
+"""Independent offline tests for the reference preparation tools."""

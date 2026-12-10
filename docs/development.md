@@ -35,9 +35,9 @@ python -m pytest tests/scenarios -q
 ```
 
 [Full offline validation](testing/final-validation.md) checks JUnit against the
-actual test inventory. It includes the historical reference-data generator
-and requires the Git objects pinned by the test infrastructure; see
-[source-context checks](testing/source-contexts.md).
+actual test inventory of the current checkout. It runs neither the historical
+reference-data generator nor any other maintenance command; the explicit
+replay is described in [source-context checks](testing/source-contexts.md).
 
 Use `python -m tox` for the interpreter matrix. A missing interpreter is an
 error. Tox builds a wheel, runs pytest and checks report completeness.

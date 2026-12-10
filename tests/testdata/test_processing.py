@@ -1,133 +1,207 @@
-"""Legacy test provenance and current processing are independent boundaries."""
+"""Legacy-parsing boundaries and the real source guard run on disposable fixtures.
+
+Expected values come from the explicit bytes written by the tests, never from
+the function under test. No repository other than a disposable fixture is
+modified, and no historical Git object is required beyond what an ordinary
+develop clone already contains.
+"""
 import ast
-from copy import deepcopy
 import hashlib
+from copy import deepcopy
 import json
-from pathlib import Path
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+from tests.support.git_fixtures import add_commit, create_repo, git
 from tools.testdata.inventory import inventory as build_inventory
 from tools.testdata.prepare import assert_source, fetch_inputs, import_corpus
 from tools.testdata.schema import CorpusError, validate_corpus
 from .helpers import LEGACY_TEST_COMMIT, PROCESSING_COMMIT, digest, write_json
 from .test_acquisition import http_boundary
-from .test_offline import GUARD, child_environment
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def git(root, *args):
-    return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
-
-
 def snapshot(root):
     return {str(path.relative_to(root)): (digest(path), path.stat().st_mtime_ns)
-            for path in root.rglob('*') if path.is_file()}
+            for path in Path(root).rglob('*') if path.is_file()}
+
+
+LEGACY_ALPHA = '''def test_alpha():
+    indicators = lti.Indicators('binance', '2022-01-01', '2022-01-01')
+    ohlcv = indicators.OHLCV('btcusdt', '1h')
+    actual = indicators.MA(ohlcv, period=2, ma_type='ema')
+    reference = get_ref_values('get_ema', ohlcv, 'ema', 2)
+    compare_with_nan(actual.ma, reference.ema)
+'''
+LEGACY_BETA = '''def test_beta(a_timeframe_short):
+    indicators = lti.Indicators('binance', '2022-01-01', '2022-01-02')
+    ohlcv = indicators.OHLCV('ethusdt', '1h')
+    actual = indicators.SMA(ohlcv, period=3)
+    reference = get_ref_values('get_sma', ohlcv, 'sma', 3)
+    compare_with_nan(actual.sma, reference.sma)
+'''
+LEGACY_CONFTEST = '''def ohlcv_set(files, timeframe, symbol, date_start):
+    return files, timeframe, symbol, date_start
+
+
+pytest_marks = [
+    ohlcv_set(['BTCUSDT-1h-2022-01-01.zip'], '1h', 'btcusdt', '2022-01-01'),
+    ohlcv_set(['ETHUSDT-1h-2022-01-01.zip', 'ETHUSDT-1h-2022-01-02.zip'], '1h', 'ethusdt', '2022-01-01'),
+]
+'''
+LEGACY_FILES = {'tests/test_alpha.py': LEGACY_ALPHA, 'tests/test_beta.py': LEGACY_BETA,
+                'tests/conftest.py': LEGACY_CONFTEST}
 
 
 @pytest.fixture
-def source_checkout(tmp_path):
-    """Real src/index/HEAD and legacy objects; no changes to an agent checkout."""
-    root = tmp_path / 'source'
-    subprocess.run(['git', 'clone', '--shared', '--no-checkout', '--quiet', str(ROOT), str(root)],
-                   check=True, capture_output=True, text=True)
-    git(root, 'checkout', 'HEAD', '--', 'src')
-    assert git(root, 'rev-parse', 'HEAD:src') == git(ROOT, 'rev-parse', PROCESSING_COMMIT + ':src')
-    assert git(root, 'status', '--porcelain', '--', 'src') == ''
-    return root
+def legacy_repo(tmp_path):
+    """A committed synthetic legacy tree; the working copy may then be damaged freely."""
+    root = tmp_path / 'legacy-source'
+    commit = create_repo(root, LEGACY_FILES)
+    return root, commit
 
 
-def test_inventory_reads_all_legacy_git_objects_after_test_migration(source_checkout, tmp_path):
+@pytest.fixture
+def pinned_legacy(monkeypatch):
+    def pin(sha):
+        import tools.testdata.inventory as module
+        monkeypatch.setattr(module, 'BASE_COMMIT', sha)
+    return pin
+
+
+def test_inventory_reads_committed_legacy_sources_never_the_working_tree(legacy_repo, pinned_legacy, tmp_path):
+    root, commit = legacy_repo
+    pinned_legacy(commit)
+    # The current working copy is deliberately invalid Python; inventory must
+    # read the committed objects and never parse or import the damaged files.
+    (root / 'tests/test_alpha.py').write_text('This is not executable Python; use legacy Git objects.')
+    (root / 'tests/test_migrated.py').write_text('This is not executable Python; never collected.')
     archive = tmp_path / 'empty-archive'
     archive.mkdir()
-    # The temporary working tree has no legacy tests at all. A current migrated
-    # file is deliberately invalid Python; inventory must never parse/import it.
-    migrated = source_checkout / 'tests/core/test_migrated.py'
-    migrated.parent.mkdir(parents=True)
-    migrated.write_text('This is not executable Python; use legacy Git objects.')
-    result = build_inventory(archive, source_checkout)
-    paths = [p for p in git(source_checkout, 'ls-tree', '-r', '--name-only',
-                           LEGACY_TEST_COMMIT, '--', 'tests').splitlines()
-             if Path(p).name.startswith('test_') and p.endswith('.py')]
+    result = build_inventory(archive, root)
     expected = {}
-    for path in paths:
-        source = git(source_checkout, 'show', LEGACY_TEST_COMMIT + ':' + path)
-        # git() strips final newlines, so get the original bytes for the digest.
-        raw = subprocess.check_output(['git', '-C', str(source_checkout), 'show',
-                                       LEGACY_TEST_COMMIT + ':' + path])
+    for relative, source in LEGACY_FILES.items():
+        raw = source.encode()
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.FunctionDef) and node.name.startswith('test_'):
-                expected[f'{path}::{node.name}@{node.lineno}'] = hashlib.sha256(raw).hexdigest()
-    assert len(paths) == 50 and len(expected) == 124
-    assert result['source_commit'] == LEGACY_TEST_COMMIT
+                expected[f'{relative}::{node.name}@{node.lineno}'] = hashlib.sha256(raw).hexdigest()
+    assert expected
+    assert result['source_commit'] == commit
     assert {t['node']: t['source_sha256'] for t in result['tests']} == expected
-    assert len(result['tests']) == 124
-    assert not (source_checkout / 'tests/test_ADL.py').exists()
-    assert migrated.read_text() == 'This is not executable Python; use legacy Git objects.'
+    assert all(t['status'] == 'preserved' for t in result['tests'])
+    domains = result['fixture_domains']['ohlcv_set']
+    assert [d['symbol'] for d in domains] == ['btcusdt', 'ethusdt']
+    assert (root / 'tests/test_migrated.py').read_text().startswith('This is not executable Python')
 
 
-def test_accepted_processing_tree_is_allowed_despite_integration_head():
-    assert git(ROOT, 'rev-parse', 'HEAD:src') == git(ROOT, 'rev-parse', PROCESSING_COMMIT + ':src')
-    assert git(ROOT, 'rev-parse', 'HEAD') != PROCESSING_COMMIT
-    assert_source(ROOT)
+@pytest.fixture
+def source_repo(tmp_path):
+    """Two explicit source commits; the first one is used as the local processing pin."""
+    root = tmp_path / 'source-checkout'
+    first = create_repo(root, {'src/live_trading_indicators/__init__.py': 'MARKER = 1\n',
+                               'src/live_trading_indicators/config.py': 'VALUE = 1\n'})
+    second = add_commit(root, {'README.md': 'later, source unchanged\n'})
+    assert git(root, 'rev-parse', 'HEAD:src') == git(root, 'rev-parse', first + ':src')
+    return root, first, second
 
 
-@pytest.mark.parametrize('damage', ['tracked-dirty', 'untracked', 'committed-foreign', 'committed-legacy'])
-def test_real_foreign_or_dirty_source_is_rejected(source_checkout, damage):
+def test_real_source_guard_accepts_the_matching_snapshot(source_repo, monkeypatch):
+    root, pin, _ = source_repo
+    import tools.testdata.prepare as prepare
+    monkeypatch.setattr(prepare, 'PINNED_PROCESSING_COMMIT', pin)
+    assert_source(root)
+
+
+@pytest.mark.parametrize('damage', ['tracked-dirty', 'untracked', 'committed-foreign'])
+def test_real_foreign_or_dirty_source_is_rejected(source_repo, monkeypatch, damage):
+    root, pin, _ = source_repo
+    import tools.testdata.prepare as prepare
+    monkeypatch.setattr(prepare, 'PINNED_PROCESSING_COMMIT', pin)
     if damage == 'untracked':
-        (source_checkout / 'src/untracked_processing.py').write_text('# not accepted source\n')
-    elif damage == 'committed-legacy':
-        git(source_checkout, 'checkout', LEGACY_TEST_COMMIT, '--', 'src')
-        git(source_checkout, '-c', 'user.name=Test Fixture', '-c', 'user.email=fixture@example.invalid',
-            'commit', '--quiet', '-m', 'Synthetic historical source')
-        assert git(source_checkout, 'rev-parse', 'HEAD:src') == git(ROOT, 'rev-parse', LEGACY_TEST_COMMIT + ':src')
-        assert git(source_checkout, 'status', '--porcelain', '--', 'src') == ''
+        (root / 'src/untracked_foreign.py').write_text('# not accepted source\n')
+    elif damage == 'committed-foreign':
+        add_commit(root, {'src/live_trading_indicators/__init__.py': 'MARKER = 999\n'})
+        assert git(root, 'status', '--porcelain', '--', 'src') == ''
     else:
-        path = source_checkout / 'src/live_trading_indicators/__init__.py'
+        path = root / 'src/live_trading_indicators/__init__.py'
         path.write_text(path.read_text() + '\n# foreign processing implementation\n')
-        if damage == 'committed-foreign':
-            git(source_checkout, 'add', 'src')
-            git(source_checkout, '-c', 'user.name=Test Fixture', '-c', 'user.email=fixture@example.invalid',
-                'commit', '--quiet', '-m', 'Synthetic foreign source')
-            assert git(source_checkout, 'status', '--porcelain', '--', 'src') == ''
     with pytest.raises(CorpusError, match='acquire'):
-        assert_source(source_checkout)
+        assert_source(root)
 
 
-def test_current_import_from_another_checkout_is_rejected(source_checkout, tmp_path):
-    # Even an identical accepted src tree is the wrong checkout when the
-    # imported package comes from it but --source-root names ROOT.
-    code = GUARD + '''
+def test_missing_processing_pin_object_is_a_refusal_not_a_crash(source_repo, monkeypatch):
+    root, _, head = source_repo
+    import tools.testdata.prepare as prepare
+    missing = git(root, 'hash-object', '-w', '--stdin', input_bytes=b'blob, not a commit\n')
+    for absent in (missing, '0' * 40):
+        monkeypatch.setattr(prepare, 'PINNED_PROCESSING_COMMIT', absent)
+        with pytest.raises(CorpusError, match='cannot resolve processing pin ' + absent):
+            assert_source(root)
+
+
+def test_current_import_from_another_checkout_is_rejected(tmp_path):
+    # Even an importable package is the wrong checkout when the imported module
+    # comes from another tree while --source-root names the pinned repository.
+    fixture = tmp_path / 'other-checkout'
+    create_repo(fixture, {'src/live_trading_indicators/__init__.py': "MARKER = 'foreign checkout'\n",
+                          'src/live_trading_indicators/config.py': 'def get_home_folder():\n    return ""\n'})
+    code = '''
 import sys
 sys.path.insert(0, sys.argv[1])
 import live_trading_indicators as lti
+import tools.testdata.prepare as prepare
 from tools.testdata.prepare import isolated_lti
 from tools.testdata.schema import CorpusError
 from pathlib import Path
 assert Path(lti.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve())
+prepare.PINNED_PROCESSING_COMMIT = sys.argv[4]
 try:
     with isolated_lti(Path(sys.argv[3]), Path(sys.argv[2])):
         raise AssertionError('foreign checkout import was accepted')
 except CorpusError as exc:
-    assert 'import' in str(exc).lower(), str(exc)
+    assert 'import is outside pinned source' in str(exc), str(exc)
     print('different-checkout import rejected')
 '''
-    result = subprocess.run([sys.executable, '-B', '-c', code, str(source_checkout / 'src'),
-                             str(ROOT), str(tmp_path / 'cache')], cwd=ROOT,
-                            env=child_environment(), capture_output=True, text=True, timeout=60)
+    head = git(ROOT, 'rev-parse', 'HEAD')
+    result = subprocess.run([sys.executable, '-B', '-c', code, str(fixture / 'src'),
+                             str(ROOT), str(tmp_path / 'cache'), head], cwd=ROOT,
+                            env=_child_env(), capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'different-checkout import rejected' in result.stdout
 
 
-def test_bad_source_fails_before_output_or_cache_creation(import_material, source_checkout, tmp_path):
+def _child_env():
+    env = dict(os.environ)
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    env['PYTHONPATH'] = os.pathsep.join(str(p) for p in sys.path if p)
+    return env
+
+
+def test_bad_source_fails_before_output_or_cache_creation(import_material, tmp_path, monkeypatch):
     _, _, inventory, _, _ = import_material
-    (source_checkout / 'src/dirty.py').write_text('# untracked source\n')
+    root = tmp_path / 'dirty-source'
+    pin = create_repo(root, {'src/live_trading_indicators/__init__.py': 'MARKER = 1\n'})
+    (root / 'src/dirty.py').write_text('# untracked source\n')
+    import tools.testdata.prepare as prepare
+    monkeypatch.setattr(prepare, 'PINNED_PROCESSING_COMMIT', pin)
     output, cache = tmp_path / 'out', tmp_path / 'cache'
-    with pytest.raises(CorpusError):
-        fetch_inputs(inventory, output, cache, source_checkout)
+    with pytest.raises(CorpusError, match='dirty'):
+        fetch_inputs(inventory, output, cache, root)
+    assert not output.exists() and not cache.exists()
+
+
+def test_current_fetch_isolates_real_lti_before_output_or_cache_creation(import_material, tmp_path):
+    # The current HEAD is not the frozen processing pin, so the shipped guard
+    # must refuse before any output, cache or HTTP work.
+    _, _, inventory, _, _ = import_material
+    output, cache = tmp_path / 'out', tmp_path / 'cache'
+    with pytest.raises(CorpusError, match='differs from processing pin'):
+        fetch_inputs(inventory, output, cache, ROOT)
     assert not output.exists() and not cache.exists()
 
 
@@ -213,8 +287,8 @@ def test_general_schema_validation_does_not_impose_current_preparation_pin(synth
     assert snapshot(root) == before
 
 
-def test_new_acquire_import_resume_preserves_current_pin_and_request_metadata(
-        import_material, tmp_path, http_boundary):
+def test_new_acquire_import_resume_preserves_pinned_head_metadata(import_material, pinned_to_head, tmp_path,
+                                                                  http_boundary):
     archive, _, inventory, _, _ = import_material
     # Different request spelling produces identical OHLCV bytes, not identical
     # request metadata. Original provenance remains the legacy test snapshot.
@@ -223,8 +297,8 @@ def test_new_acquire_import_resume_preserves_current_pin_and_request_metadata(
     before = deepcopy(inventory)
     output, cache = tmp_path / 'out', tmp_path / 'cache'
     result = fetch_inputs(inventory, output, cache, ROOT)
-    assert result['unresolved'] == [] and result['lti_commit'] == PROCESSING_COMMIT
-    assert {d['lti_commit'] for d in result['datasets']} == {PROCESSING_COMMIT}
+    assert result['unresolved'] == [] and result['lti_commit'] == pinned_to_head
+    assert {d['lti_commit'] for d in result['datasets']} == {pinned_to_head}
     assert len(result['datasets']) == 2 and len({d['path'] for d in result['datasets']}) == 1
     records = {d['id']: d for d in result['datasets']}
     policy = {'restore_empty_bars': True, 'max_empty_bars_fraction': 1,
@@ -241,7 +315,7 @@ def test_new_acquire_import_resume_preserves_current_pin_and_request_metadata(
                            tmp_path / 'corpus', tmp_path / 'report.json')
     assert report['unresolved'] == [] and report['validation'] == {'datasets': 1, 'cases': 2}
     manifest = json.loads((tmp_path / 'corpus/manifest.json').read_text())
-    assert {d['lti_commit'] for d in manifest['datasets']} == {PROCESSING_COMMIT}
+    assert {d['lti_commit'] for d in manifest['datasets']} == {pinned_to_head}
     assert all(c['generator_version'] is None for c in manifest['cases'])
     count, files = len(http_boundary), snapshot(output)
     resumed = fetch_inputs(inventory, output, cache, ROOT, resume=True)

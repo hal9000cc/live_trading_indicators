@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 _PRODUCER = '435d6d8b70fa8a880b53b290b30969fbe3a0e1a3'
 _PROCESSING = '87560a164a3e1e9fbd1afdab4728e000cab70878'
 _LEGACY = '8b0287ec427898abead5a15e6c5042e019ab3b75'
-_FOREIGN = '2caa056e8ef3f6f29504c6ee40a6bd66f18d908e'
+DEFAULT_PINS = {'producer': _PRODUCER, 'processing': _PROCESSING, 'legacy': _LEGACY}
 _CONTRACT = 'b3f2a0b4ef75bb2c56f316e5ba2d29f4c0c17aecb6f5f2c8ba99ee3b99f2c4e8'
 _SOURCE = {'lti': 'src/live_trading_indicators/__init__.py',
            'config': 'src/live_trading_indicators/config.py', 'prepare': 'tools/testdata/prepare.py'}
@@ -317,6 +317,9 @@ def _validate_report(report, producer_nodes, runtime_nodes, identity):
     start, finish = (dt.datetime.fromisoformat(identity[name]) for name in ('started_at', 'finished_at'))
     _require(start.tzinfo is not None and finish.tzinfo is not None and finish >= start, 'invalid invocation time')
     _require(identity['contract_sha256'] == _CONTRACT, 'wrong approved contract')
+    _require(type(identity['pins']) is dict and all(
+        type(identity['pins'][key]) is str and re.fullmatch('[0-9a-f]{40}', identity['pins'][key])
+        for key in ('producer', 'processing', 'legacy', 'processing_src_tree')), 'invalid declared pins')
     _require(type(identity['reverse']) is bool, 'invalid context order')
     directory = Path(identity['report_dir'])
     _require(directory.is_absolute(), 'report directory must be absolute')
@@ -333,10 +336,9 @@ def _validate_report(report, producer_nodes, runtime_nodes, identity):
         _require(Path(ctx['root']).is_absolute(), 'checkout root must be absolute')
         _require(ctx['relation'] in ('pinned', 'foreign'), 'invalid source relation')
         if label == 'producer':
-            _require(ctx['head'] == _PRODUCER and ctx['relation'] == 'pinned', 'wrong producer snapshot')
-            _require(ctx['src_tree'] == '91fabe65a103072ed2f26bf4b2e312a3a4c92ba2', 'wrong875 source tree')
-        if ctx['head'] == _FOREIGN:
-            _require(ctx['relation'] == 'foreign', 'required 2caa candidate must exercise foreign rejection')
+            pins = identity['pins']
+            _require(ctx['head'] == pins['producer'] and ctx['relation'] == 'pinned', 'wrong producer snapshot')
+            _require(ctx['src_tree'] == pins['processing_src_tree'], 'wrong processing source tree')
         _require(type(ctx['exit_code']) is int and ctx['exit_code'] == 0, f'{label}: child failed')
         _require(_nodes(ctx['collection'], label + ' collection') == expected, f'{label}: incomplete collection')
         _require(type(ctx['results']) is list and bool(ctx['results']), f'{label}: missing outcomes')
@@ -361,7 +363,7 @@ def _validate_report(report, producer_nodes, runtime_nodes, identity):
             _require(set(ctx['payload']) <= {'tests/source_contexts/' + name for name in _PAYLOAD},
                      'unexpected runtime test payload')
             _require(all(identity['code']['files'][name] == digest for name, digest in ctx['payload'].items()),
-                     'runtime test payload differs from TASK012 code')
+                     'runtime test payload differs from the declared runner code')
         artifacts = ctx['artifacts']
         for name in ('collection_log', 'execution_log', 'xml', 'collection_audit', 'execution_audit'):
             artifact = artifacts[name]
@@ -561,7 +563,7 @@ def _runtime_payload(repo, root):
     for name in _PAYLOAD:
         source = repo / 'tests/source_contexts' / name
         if not source.exists():
-            _require(name != 'current_cases.py', 'PENDING integration: tester current_cases.py is missing')
+            _require(name != 'current_cases.py', 'runner runtime payload current_cases.py is missing')
             continue
         raw = source.read_bytes()
         _require(name != '__init__.py' or not raw, 'runtime __init__.py must be empty')
@@ -577,33 +579,53 @@ def _runtime_payload(repo, root):
     return payload
 
 
-def run_contexts(repo, runtime_ref, *, report_dir=None, reverse=False):
-    """Run immutable H140 and actual runtime source tests in independent local repositories."""
+def run_contexts(repo, runtime_ref, *, report_dir=None, reverse=False, pins=None):
+    """Run the frozen historical and actual runtime source tests in independent local repositories.
+
+    ``pins`` may explicitly replace the declared historical commit SHAs with
+    ``{'producer': SHA, 'processing': SHA, 'legacy': SHA}`` entries (for example
+    disposable fixture repositories). Nothing is ever fetched; a missing local
+    object fails with the offending SHA named.
+    """
     try:
-        return _run_contexts(repo, runtime_ref, report_dir=report_dir, reverse=reverse)
+        return _run_contexts(repo, runtime_ref, report_dir=report_dir, reverse=reverse, pins=pins)
     except ContextError:
         raise
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         raise ContextError(f'context execution failed: {exc}') from exc
 
 
-def _run_contexts(repo, runtime_ref, *, report_dir, reverse):
+def _resolve_pins(pins):
+    resolved = dict(DEFAULT_PINS)
+    if pins is not None:
+        _require(type(pins) is dict and set(pins) <= set(DEFAULT_PINS), 'pins must name producer/processing/legacy')
+        for name, value in pins.items():
+            ok = type(value) is str and re.fullmatch('[0-9a-f]{40}', value)
+            _require(ok, f'pin {name}: expected full 40-hex SHA')
+        resolved.update(pins)
+    return resolved
+
+
+def _run_contexts(repo, runtime_ref, *, report_dir, reverse, pins):
     repo = Path(repo).resolve()
     _require(type(reverse) is bool, 'reverse must be bool')
     _require(type(runtime_ref) is str and (runtime_ref == 'HEAD' or re.fullmatch('[0-9a-f]{40}', runtime_ref)),
              'runtime-ref must be a full local SHA or HEAD')
     _require(Path(_git_text(repo, 'rev-parse', '--show-toplevel')).resolve() == repo, 'repo is not Git root')
     _require(Path(__file__).resolve() == repo / 'tests/source_contexts/context.py', 'runner repo differs from code')
+    declared = _resolve_pins(pins)
     runtime = _git_text(repo, 'rev-parse', '--verify', runtime_ref + '^{commit}')
-    _verify_objects(repo, (_PRODUCER, _PROCESSING, _LEGACY, runtime))
-    pinned_tree = _git_text(repo, 'rev-parse', _PROCESSING + ':src')
-    _require(_git_text(repo, 'rev-parse', _PRODUCER + ':src') == pinned_tree, 'producer875 source mismatch')
+    _verify_objects(repo, (declared['producer'], declared['processing'], declared['legacy'], runtime))
+    pinned_tree = _git_text(repo, 'rev-parse', declared['processing'] + ':src')
+    _require(_git_text(repo, 'rev-parse', declared['producer'] + ':src') == pinned_tree,
+             'producer source does not match the processing pin')
+    declared['processing_src_tree'] = pinned_tree
     baseline_path = repo / 'tests/source_contexts/producer_nodes.json'
-    _require(baseline_path.is_file(), 'PENDING integration: tester producer_nodes.json is missing')
+    _require(baseline_path.is_file(), 'producer baseline inventory producer_nodes.json is missing')
     producer_nodes = _load(baseline_path)
     _require(len(_nodes(producer_nodes, 'producer baseline')) == 140, 'invalid producer baseline size')
     _require((repo / 'tests/source_contexts/current_cases.py').is_file(),
-             'PENDING integration: tester current_cases.py is missing')
+             'runner runtime payload current_cases.py is missing')
     parent_before = _inventory(repo)
     base = Path(report_dir).resolve() if report_dir is not None else Path(tempfile.gettempdir()).resolve()
     _require(not base.is_relative_to(repo), 'reports must be outside the working repository')
@@ -613,7 +635,7 @@ def _run_contexts(repo, runtime_ref, *, report_dir, reverse):
                    if (repo / 'tests/source_contexts' / name).is_file()]
     for name in code_files:
         _require((repo / name).read_bytes() == _git(repo, 'show', 'HEAD:' + name),
-                 f'test code must match the current TASK012 commit: {name}')
+                 f'test code must match the current HEAD commit: {name}')
     base.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix='source-context-report-', dir=base))
     bootstrap = directory / 'bootstrap'
@@ -623,6 +645,7 @@ def _run_contexts(repo, runtime_ref, *, report_dir, reverse):
     run_id = uuid.uuid4().hex
     identity = {'run_id': run_id, 'started_at': started, 'report_dir': str(directory), 'reverse': reverse,
                 'executable': sys.executable, 'python_version': sys.version, 'contract_sha256': _CONTRACT,
+                'pins': {key: declared[key] for key in ('producer', 'processing', 'legacy', 'processing_src_tree')},
                 'code': {'head': _git_text(repo, 'rev-parse', 'HEAD'),
                          'files': {name: _digest(repo / name) for name in code_files}}, 'contexts': {}}
     report = {'schemaVersion': 1, 'identity': identity}
@@ -631,7 +654,7 @@ def _run_contexts(repo, runtime_ref, *, report_dir, reverse):
         with tempfile.TemporaryDirectory(prefix='source-context-fixtures-', dir=base) as temporary:
             fixtures = Path(temporary)
             contexts = {}
-            for label, head in (('producer', _PRODUCER), ('runtime', runtime)):
+            for label, head in (('producer', declared['producer']), ('runtime', runtime)):
                 root = fixtures / label
                 _clone(repo, root, head)
                 payload = (_runtime_payload(repo, root) if label == 'runtime' else

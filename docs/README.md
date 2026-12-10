@@ -21,4 +21,4 @@ published notebook does not require the test infrastructure.
 - [Full offline validation](testing/final-validation.md).
 - [Standalone notebook verification](testing/standalone-notebooks.md).
 - [Reference data](testing/reference-inventory.md), [test locations](testing/test-migration-map.md)
-  and [source-context checks](testing/source-contexts.md).
+  and the [historical generator replay](testing/source-contexts.md) (maintenance).
