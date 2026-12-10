@@ -1,9 +1,11 @@
-"""Structural TASK-008 report checks; generated JUnit is explicitly synthetic.
+"""External contract controls for tools/testing/check_offline_run.py.
 
-The acceptance fixture uses the real default collection, never checker internals
-or a hand-picked green subset. It proves report validation, not test execution.
-F3 execution provenance is checked separately by test_producer_routing_contract;
-synthetic positives exercise the public pure validator, never CLI admission.
+Synthetic XML documents exercise the structural validator only and are labeled
+as such; they are never an execution gate. The single real-run positive below
+is a bounded focused pytest (one small file) validated by the pure API and
+must not be read as the full offline gate, which belongs to root acceptance.
+Controls are black-box: the public ``collect_inventory``/``validate_report``
+API, the CLI exit status and the absence of sidecar artifacts.
 """
 
 import json
@@ -18,79 +20,98 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER = ROOT / "tools/testing/check_offline_run.py"
-PRIMARY_GROUPS = ("adapters", "core", "indicators", "infrastructure", "scenarios", "testdata")
-# These accepted regressions are part of root pytest too, not optional profiles.
-REQUIRED_GROUPS = PRIMARY_GROUPS + (
-    "adx_regression", "closed_bar_stability", "history_bounds", "library_regressions",
-    "live_bar_boundaries", "offline_date_regression", "pandas_source_regression",
-    "plotting_group_regression", "source_contexts", "volume_clusters_regression",
-)
+# Contract responsibilities of the ordinary suite; deliberately not a total count.
+REQUIRED_GROUPS = ("adapters", "core", "indicators", "infrastructure", "scenarios",
+                   "source_contexts", "testdata")
 NETWORK_REASON = "network test requires explicit --run-network (network remains blocked)"
-STRUCTURAL_CHECK = '''
-import json
-from pathlib import Path
-import sys
-from tools.testing.check_offline_run import collect_inventory, validate_report
-
-try:
-    counts = validate_report(Path(sys.argv[2]).read_bytes(), collect_inventory(Path(sys.argv[1])))
-except Exception as exc:
-    print(f"Synthetic structural report rejected: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-print("Complete synthetic structural report: " + json.dumps(counts, sort_keys=True))
-'''
-COLLECT_PLUGIN = '''
+BENCHMARK_REASON = "explicit benchmark exclusion"
+INVENTORY_DRIVER = r'''
+import importlib.util
 import json
 import os
 from pathlib import Path
 import sys
 
-def pytest_collection_finish(session):
-    roots = [str(p._environment.root) for p in session.config.pluginmanager.get_plugins()
-             if hasattr(p, '_environment')]
-    Path(os.environ['OFFLINE_CONTRACT_COLLECTION']).write_text(json.dumps({
-        'items': [{'id': i.nodeid, 'marks': [m.name for m in i.iter_markers()]}
-                  for i in session.items],
-        'import': str(Path(sys.modules['live_trading_indicators'].__file__).resolve()),
-        'roots': roots}))
+output = Path(sys.argv[1])
+trap = output.with_suffix('.trap')
+personal = Path(os.environ["LTI_ORIGINAL_HOME"]) / ".lti"
+def trace(frame, event, arg):
+    if event == 'call' and frame.f_code.co_name in {'run_contexts', '_run_contexts',
+                                                    '_execute', '_child', '_environment'}:
+        filename = Path(frame.f_code.co_filename)
+        if 'source_contexts' in filename.parts:
+            trap.write_text(str(filename) + ':' + frame.f_code.co_name)
+            raise AssertionError('COLLECTION_EXECUTED_SOURCE_CONTEXT_PAYLOAD')
+    return trace
+sys.setprofile(trace)
+
+def _audit(event, args):
+    if event.startswith("socket.") and event not in {"socket.__new__"}:
+        raise AssertionError('CHECKER_COLLECTION_OPENED_SOCKET: ' + event)
+    if event == 'open' or event in {'os.listdir', 'os.scandir', 'os.mkdir'}:
+        for value in args:
+            if isinstance(value, (str, bytes, os.PathLike)):
+                try:
+                    resolved = Path(os.fsdecode(value)).absolute()
+                except (TypeError, ValueError):
+                    continue
+                if resolved == personal or personal in resolved.parents:
+                    raise AssertionError('PERSONAL_CACHE_ACCESSED: ' + str(resolved))
+sys.addaudithook(_audit)
+spec = importlib.util.spec_from_file_location('offline_checker_under_test', Path(sys.argv[2]))
+api = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(api)
+rows = api.collect_inventory(Path(sys.argv[3]))
+for row in rows:
+    assert {'nodeid', 'classname', 'name', 'file'} <= set(row), row
+output.write_text(json.dumps(rows))
+'''
+VALIDATE_DRIVER = r'''
+import json
+from pathlib import Path
+import sys
+from tools.testing.check_offline_run import validate_report
+
+inventory = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+try:
+    counts = validate_report(Path(sys.argv[2]).read_bytes(), inventory)
+except Exception as exc:
+    print(f"Synthetic structural report rejected: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+print("Complete synthetic structural report: " + json.dumps(counts, sort_keys=True))
 '''
 
 
-def child_environment():
-    env = os.environ.copy()
-    for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
-        env.pop(key, None)
-    env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1",
-               PYTHONPATH=os.pathsep.join(map(str, (ROOT / "src", ROOT / "tests", ROOT))))
+def environment(directory):
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("PYTHON", "PYTEST", "GIT_", "LTI_", "NUMBA_", "MPL", "XDG_"))}
+    # GIT_ALLOW_PROTOCOL=file keeps local fixture clones possible while the
+    # ssh/http origins cannot be fetched implicitly during ordinary tests.
+    env.update(PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "src", ROOT / "tests"))),
+               PYTHONDONTWRITEBYTECODE="1", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+               MPLBACKEND="Agg", GIT_ALLOW_PROTOCOL="file",
+               LTI_ORIGINAL_HOME=str(Path.home()),
+               PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+    for key in ("TMPDIR", "NUMBA_CACHE_DIR", "MPLCONFIGDIR", "XDG_CACHE_HOME",
+                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HOME"):
+        location = directory / key
+        location.mkdir(parents=True, exist_ok=True)
+        env[key] = str(location)
     return env
 
 
-@pytest.fixture(scope="module")
-def default_collection(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("offline-report-collection")
-    (folder / "offline_contract_collect.py").write_text(COLLECT_PLUGIN, encoding="utf-8")
-    env = child_environment()
-    env["PYTHONPATH"] += os.pathsep + str(folder)
-    output = folder / "items.json"
-    env["OFFLINE_CONTRACT_COLLECTION"] = str(output)
-    argv = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p",
-            "offline_contract_collect", "-o", f"cache_dir={folder / 'cache'}"]
-    result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
-    (folder / "stdout.txt").write_text(result.stdout, encoding="utf-8")
-    (folder / "stderr.txt").write_text(result.stderr, encoding="utf-8")
-    (folder / "invocation.json").write_text(json.dumps(
-        {"argv": argv, "cwd": str(ROOT), "env": env, "exit": result.returncode}, indent=2))
-    assert result.returncode == 0, result.stdout + result.stderr
-    profile = json.loads(output.read_text(encoding="utf-8"))
-    assert profile["import"] == str(ROOT / "src/live_trading_indicators/__init__.py")
-    assert profile["roots"] and all(not Path(p).exists() for p in profile["roots"])
-    items = profile["items"]
-    assert len({item["id"] for item in items}) == len(items) > 0
-    assert all("deferred_zigzag.py" not in item["id"] for item in items)
-    assert all(not {"skip", "skipif", "xfail", "benchmark"} & set(item["marks"]) for item in items)
-    for group in REQUIRED_GROUPS:
-        assert any(i["id"].startswith(f"tests/{group}/") for i in items), group
-    return items
+def invoke(argv, directory, *, label, cwd=ROOT, timeout=180):
+    result = subprocess.run(argv, cwd=cwd, env=environment(directory),
+                            capture_output=True, text=True, timeout=timeout)
+    (directory / f"{label}.stdout").write_text(result.stdout, encoding="utf-8")
+    (directory / f"{label}.stderr").write_text(result.stderr, encoding="utf-8")
+    (directory / f"{label}.process.json").write_text(json.dumps(
+        {"argv": argv, "cwd": str(cwd), "exit": result.returncode}, indent=2), encoding="utf-8")
+    return result
+
+
+def require_success(result):
+    assert result.returncode == 0, f"exit={result.returncode}\n{result.stdout}\n{result.stderr}"
 
 
 def recount(root):
@@ -102,44 +123,66 @@ def recount(root):
                             skipped=str(sum(c.find("skipped") is not None for c in cases)))
 
 
+@pytest.fixture(scope="module")
+def inventory(tmp_path_factory):
+    """One real current-checkout collection via the public checker API, kept as JSON."""
+    directory = tmp_path_factory.mktemp("offline-contract-inventory")
+    output = directory / "inventory.json"
+    result = invoke([sys.executable, "-B", "-c", INVENTORY_DRIVER, str(output), str(CHECKER), str(ROOT)],
+                    directory, label="collect", timeout=300)
+    require_success(result)
+    assert not output.with_suffix(".trap").exists(), "checker import/collection executed a source-context payload"
+    rows = json.loads(output.read_text(encoding="utf-8"))
+    assert rows, "empty inventory"
+    assert len({row["nodeid"] for row in rows}) == len(rows)
+    for group in REQUIRED_GROUPS:
+        assert any(row["file"].startswith(f"tests/{group}/") for row in rows), group
+    assert not any("deferred_zigzag.py" in row["file"] for row in rows)
+    assert not any(row["xfail"] for row in rows)
+    assert not list(directory.glob("*.producer.json"))
+    return rows
+
+
+def ordinary(row):
+    return not row["network"] and not row["benchmark"]
+
+
 @pytest.fixture
-def complete_report(default_collection):
+def complete_report(inventory):
+    """Synthetic complete JUnit for the real current collection (validator input only)."""
     root = ET.Element("testsuites")
     suite = ET.SubElement(root, "testsuite", name="pytest", time="0")
-    for item in default_collection:
-        module, *parts = item["id"].split("::")
-        classname = module[:-3].replace("/", ".")
-        if len(parts) > 1:
-            classname += "." + ".".join(parts[:-1])
-        case = ET.SubElement(suite, "testcase", classname=classname, name=parts[-1], time="0")
-        if "network" in item["marks"]:
+    for row in inventory:
+        case = ET.SubElement(suite, "testcase", classname=row["classname"], name=row["name"],
+                             file=row["file"], time="0")
+        if row["network"]:
             ET.SubElement(case, "skipped", type="pytest.skip", message=NETWORK_REASON).text = NETWORK_REASON
+        elif row["benchmark"]:
+            ET.SubElement(case, "skipped", type="pytest.skip", message=BENCHMARK_REASON).text = BENCHMARK_REASON
     recount(root)
     return root
 
 
 @pytest.fixture
-def check(tmp_path):
-    def invoke(document):
-        # Every negative also requires the executable; absence cannot yield a
+def check_api(tmp_path, inventory):
+    inventory_path = tmp_path / "inventory.json"
+    inventory_path.write_text(json.dumps(inventory), encoding="utf-8")
+
+    def invoke_validator(document):
+        # Every negative also requires the checker module; absence cannot yield a
         # misleading green merely because Python returned a nonzero exit code.
-        assert CHECKER.is_file(), f"TASK-008 checker is not implemented: {CHECKER}"
+        assert CHECKER.is_file(), f"checker is not implemented: {CHECKER}"
         report = tmp_path / "synthetic-report.xml"
         if isinstance(document, ET.Element):
             report.write_bytes(ET.tostring(document, encoding="utf-8", xml_declaration=True))
         elif document is not None:
             report.write_text(document, encoding="utf-8")
-        argv = [sys.executable, "-c", STRUCTURAL_CHECK, str(ROOT), str(report)]
-        env = child_environment()
-        result = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
-        (tmp_path / "stdout.txt").write_text(result.stdout, encoding="utf-8")
-        (tmp_path / "stderr.txt").write_text(result.stderr, encoding="utf-8")
-        (tmp_path / "invocation.json").write_text(json.dumps(
-            {"synthetic": True, "structural_only": True,
-             "argv": argv, "cwd": str(tmp_path), "env": env,
-             "exit": result.returncode}, indent=2))
+        result = invoke([sys.executable, "-B", "-c", VALIDATE_DRIVER, str(inventory_path), str(report)],
+                        tmp_path, label="validate-api", timeout=60)
+        assert not list(tmp_path.glob("synthetic-report.xml.producer.json")), \
+            "the pure report API must not require or consult a producer sidecar"
         return result
-    return invoke
+    return invoke_validator
 
 
 def require_exit(result, success):
@@ -148,66 +191,82 @@ def require_exit(result, success):
 
 
 @pytest.mark.parametrize("root_tag", ["testsuites", "testsuite"])
-def test_complete_synthetic_default_report_is_accepted(check, complete_report, root_tag):
+def test_complete_synthetic_current_collection_is_accepted_without_sidecar(inventory, complete_report,
+                                                                           check_api, root_tag):
     document = complete_report if root_tag == "testsuites" else complete_report.find("testsuite")
-    require_exit(check(document), True)
+    require_exit(check_api(document), True)
+
+
+def test_report_api_is_inventory_driven_not_a_frozen_140_baseline(inventory, tmp_path):
+    """A self-consistent smaller inventory (one real file) validates on its own."""
+    rows = [row for row in inventory if row["nodeid"].startswith("tests/testdata/test_schema.py::")]
+    assert rows and len(rows) != 140
+    root = ET.Element("testsuite", name="pytest", time="0")
+    for row in rows:
+        ET.SubElement(root, "testcase", classname=row["classname"], name=row["name"],
+                      file=row["file"], time="0")
+    recount(root)
+    inventory_path = tmp_path / "subset-inventory.json"
+    inventory_path.write_text(json.dumps(rows), encoding="utf-8")
+    report = tmp_path / "synthetic-subset.xml"
+    report.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    assert CHECKER.is_file(), f"checker is not implemented: {CHECKER}"
+    result = invoke([sys.executable, "-B", "-c", VALIDATE_DRIVER, str(inventory_path), str(report)],
+                    tmp_path, label="validate-subset", timeout=60)
+    require_exit(result, True)
 
 
 @pytest.mark.parametrize("group", REQUIRED_GROUPS)
-def test_missing_required_group_is_rejected(check, complete_report, group):
+def test_missing_required_group_is_rejected(complete_report, check_api, group):
     suite = complete_report.find("testsuite")
     for case in list(suite):
         if case.get("classname", "").startswith(f"tests.{group}."):
             suite.remove(case)
     recount(complete_report)
-    require_exit(check(complete_report), False)
+    require_exit(check_api(complete_report), False)
 
 
-@pytest.mark.parametrize("classname", ["tests.indicators.test_archive", "tests.test_ZigZag",
-                                       "tests.scenarios.test_indicator_ranges"])
-def test_mandatory_subset_cannot_be_lost_inside_present_group(check, complete_report, classname):
-    suite = complete_report.find("testsuite")
-    removed = [c for c in suite.findall("testcase") if c.get("classname") == classname]
-    assert removed, classname
-    for case in removed:
-        suite.remove(case)
-    recount(complete_report)
-    require_exit(check(complete_report), False)
-
-
-def test_one_passing_proxy_per_group_is_not_a_complete_run(check, complete_report):
+def test_one_passing_proxy_per_group_is_not_a_complete_run(complete_report, check_api):
     suite = complete_report.find("testsuite")
     kept = set()
     for case in list(suite):
-        group = case.get("classname").split(".")[1]
+        group = case.get("classname", "").split(".")[1]
         if group in kept or case.find("skipped") is not None:
             suite.remove(case)
         else:
             kept.add(group)
     assert set(REQUIRED_GROUPS) <= kept
     recount(complete_report)
-    require_exit(check(complete_report), False)
+    require_exit(check_api(complete_report), False)
 
 
-def test_single_missing_mandatory_archive_case_is_rejected(check, complete_report):
+@pytest.mark.parametrize("mutation", ["missing", "extra", "duplicate"])
+def test_missing_unknown_or_duplicate_testcase_is_rejected(inventory, complete_report, check_api, mutation):
     suite = complete_report.find("testsuite")
+    row = next(r for r in inventory if ordinary(r))
     case = next(c for c in suite.findall("testcase")
-                if c.get("classname") == "tests.indicators.test_archive")
-    suite.remove(case)
+                if (c.get("classname"), c.get("name")) == (row["classname"], row["name"]))
+    if mutation == "missing":
+        suite.remove(case)
+    else:
+        ET.SubElement(suite, "testcase", classname=case.get("classname"),
+                     name="test_not_in_current_collection" if mutation == "extra" else case.get("name"),
+                     file=row["file"], time="0")
     recount(complete_report)
-    require_exit(check(complete_report), False)
+    require_exit(check_api(complete_report), False)
 
 
-@pytest.mark.parametrize("group", PRIMARY_GROUPS)
 @pytest.mark.parametrize("outcome", ["skip", "xfail", "failure", "error"])
-def test_nonpassing_mandatory_case_is_rejected(check, complete_report, group, outcome):
-    case = next(c for c in complete_report.iter("testcase")
-                if c.get("classname", "").startswith(f"tests.{group}."))
+def test_nonpassing_ordinary_case_is_rejected(inventory, complete_report, check_api, outcome):
+    suite = complete_report.find("testsuite")
+    row = next(r for r in inventory if ordinary(r) and r["file"].startswith("tests/testdata/"))
+    case = next(c for c in suite.findall("testcase")
+                if (c.get("classname"), c.get("name")) == (row["classname"], row["name"]))
     tag = "skipped" if outcome in {"skip", "xfail"} else outcome
     kind = "pytest.xfail" if outcome == "xfail" else "pytest.skip"
     ET.SubElement(case, tag, type=kind, message="intentional synthetic negative")
     recount(complete_report)
-    require_exit(check(complete_report), False)
+    require_exit(check_api(complete_report), False)
 
 
 @pytest.mark.parametrize("xml", [
@@ -215,81 +274,104 @@ def test_nonpassing_mandatory_case_is_rejected(check, complete_report, group, ou
     "<testsuites/>", '<testsuite tests="99999" failures="0" errors="0" skipped="0"/>',
     '<testsuites><testsuite tests="99999" failures="0" errors="0" skipped="0"/></testsuites>',
 ])
-def test_empty_broken_or_summary_only_report_is_rejected(check, xml):
-    require_exit(check(xml), False)
+def test_empty_broken_or_summary_only_report_is_rejected(check_api, xml):
+    require_exit(check_api(xml), False)
 
 
-def test_missing_report_is_rejected(check):
-    require_exit(check(None), False)
+def test_missing_report_file_is_rejected(check_api):
+    require_exit(check_api(None), False)
+
+
+def test_cli_advertises_no_producer_profile(tmp_path):
+    # The ordinary CLI surface must not offer the historical producer profile.
+    assert CHECKER.is_file(), f"checker is not implemented: {CHECKER}"
+    result = invoke([sys.executable, "-B", str(CHECKER), "--help"], tmp_path,
+                    label="cli-help", timeout=60)
+    require_success(result)
+    combined = (result.stdout + result.stderr).lower()
+    assert "producer-smoke" not in combined, "the CLI still exposes the historical producer profile"
 
 
 @pytest.mark.parametrize("counter,value", [("tests", "0"), ("tests", "99999"),
                                            ("failures", "1"), ("errors", "1"), ("skipped", "99999")])
-def test_misleading_summary_counters_are_rejected(check, complete_report, counter, value):
+def test_misleading_summary_counters_are_rejected(complete_report, check_api, counter, value):
     complete_report.find("testsuite").set(counter, value)
-    require_exit(check(complete_report), False)
+    require_exit(check_api(complete_report), False)
 
 
-def test_failure_cannot_be_hidden_by_zero_summary(check, complete_report):
-    case = next(c for c in complete_report.iter("testcase") if c.find("skipped") is None)
+def test_failure_cannot_be_hidden_by_zero_summary(complete_report, check_api):
+    suite = complete_report.find("testsuite")
+    case = next(c for c in suite.findall("testcase") if c.find("skipped") is None)
     ET.SubElement(case, "failure", message="counterfeit passing summary")
     # Deliberately leave failures=0.
-    require_exit(check(complete_report), False)
+    require_exit(check_api(complete_report), False)
 
 
-def test_explicit_network_exclusion_does_not_require_release_execution(check, complete_report):
-    network = [c for c in complete_report.iter("testcase")
-               if c.get("classname", "").startswith("tests.network.")]
-    assert network and all(c.find("skipped") is not None for c in network)
-    require_exit(check(complete_report), True)
+def test_network_skip_with_exact_reason_is_accepted(complete_report, check_api):
+    require_exit(check_api(complete_report), True)
 
 
-def test_network_deselection_keeps_complete_offline_coverage(check, complete_report):
+def test_executed_network_case_is_not_an_offline_run(inventory, complete_report, check_api):
+    network = [row for row in inventory if row["network"]]
+    assert network, "the ordinary contract requires explicitly excluded network tests in collection"
     suite = complete_report.find("testsuite")
-    for case in list(suite):
-        if case.get("classname", "").startswith("tests.network."):
-            suite.remove(case)
+    row = network[0]
+    case = next(c for c in suite.findall("testcase")
+                if (c.get("classname"), c.get("name")) == (row["classname"], row["name"]))
+    case.remove(case.find("skipped"))
     recount(complete_report)
-    require_exit(check(complete_report), True)
+    require_exit(check_api(complete_report), False)
 
 
-def test_explicit_benchmark_exclusion_keeps_complete_offline_coverage(check, complete_report):
+@pytest.mark.parametrize("disguise", ["foreign reason", "network reason on ordinary row"])
+def test_exclusion_label_does_not_authorize_skipping_ordinary_case(inventory, complete_report,
+                                                                    check_api, disguise):
     suite = complete_report.find("testsuite")
-    case = ET.SubElement(suite, "testcase", classname="tests.core.test_benchmark", name="test_benchmark", time="0")
-    ET.SubElement(case, "skipped", type="pytest.skip", message="explicit benchmark exclusion")
-    recount(complete_report)
-    require_exit(check(complete_report), True)
-
-
-@pytest.mark.parametrize("disguise", ["network reason", "benchmark reason", "network property"])
-def test_exclusion_label_does_not_authorize_skipping_mandatory_case(check, complete_report, disguise):
-    case = next(c for c in complete_report.iter("testcase")
-                if c.get("classname", "").startswith("tests.core.") and c.find("skipped") is None)
-    if disguise == "network property":
+    row = next(r for r in inventory if ordinary(r) and r["file"].startswith("tests/core/"))
+    case = next(c for c in suite.findall("testcase")
+                if (c.get("classname"), c.get("name")) == (row["classname"], row["name"]))
+    assert case.find("skipped") is None
+    if disguise == "network reason on ordinary row":
         props = ET.SubElement(case, "properties")
         ET.SubElement(props, "property", name="network", value="true")
-    reason = NETWORK_REASON if disguise != "benchmark reason" else "explicit benchmark exclusion"
-    ET.SubElement(case, "skipped", type="pytest.skip", message=reason)
+        ET.SubElement(case, "skipped", type="pytest.skip", message=NETWORK_REASON)
+    else:
+        ET.SubElement(case, "skipped", type="pytest.skip", message="unrelated skip text")
     recount(complete_report)
-    require_exit(check(complete_report), False)
+    require_exit(check_api(complete_report), False)
 
 
-def test_excluded_cases_cannot_replace_required_group(check, complete_report):
-    suite = complete_report.find("testsuite")
-    for case in list(suite):
-        if case.get("classname", "").startswith("tests.indicators."):
-            case.set("classname", "tests.network.test_smoke")
-            ET.SubElement(case, "skipped", type="pytest.skip", message=NETWORK_REASON)
-    recount(complete_report)
-    require_exit(check(complete_report), False)
+@pytest.fixture(scope="module")
+def bounded_real_run(tmp_path_factory):
+    """Real focused pytest over one small file; bounded evidence, never a full gate."""
+    directory = tmp_path_factory.mktemp("offline-contract-bounded")
+    report = directory / "focused.xml"
+    result = invoke([sys.executable, "-B", "-m", "pytest", "tests/testdata/test_schema.py", "-q",
+                     "-p", "no:cacheprovider", "--junitxml=" + str(report)],
+                    directory, label="focused-pytest", timeout=600)
+    require_success(result)
+    assert report.is_file()
+    return directory, report
 
 
-@pytest.mark.parametrize("outcome", ["failure", "error", "xfail"])
-def test_exclusion_does_not_hide_failed_or_xfailed_network_case(check, complete_report, outcome):
-    case = next(c for c in complete_report.iter("testcase")
-                if c.get("classname", "").startswith("tests.network."))
-    case.remove(case.find("skipped"))
-    ET.SubElement(case, "skipped" if outcome == "xfail" else outcome,
-                  type="pytest.xfail" if outcome == "xfail" else "synthetic", message="negative network fixture")
-    recount(complete_report)
-    require_exit(check(complete_report), False)
+def test_real_bounded_report_is_accepted_by_pure_api_without_sidecar(inventory, bounded_real_run, tmp_path):
+    """The agreed interface has no scoped CLI profile; a focused real JUnit is
+    validated by the pure API against the matching filtered collection rows."""
+    directory, report = bounded_real_run
+    rows = [row for row in inventory
+            if row["nodeid"].startswith("tests/testdata/test_schema.py::")]
+    assert rows
+    inventory_path = tmp_path / "focused-inventory.json"
+    inventory_path.write_text(json.dumps(rows), encoding="utf-8")
+    result = invoke([sys.executable, "-B", "-c", VALIDATE_DRIVER, str(inventory_path), str(report)],
+                    tmp_path, label="api-real-focused", timeout=60)
+    require_success(result)
+    assert not Path(str(report) + ".producer.json").exists(), "the report API must not require a sidecar"
+
+
+def test_real_bounded_report_is_not_admitted_as_full_run(bounded_real_run, tmp_path):
+    directory, report = bounded_real_run
+    result = invoke([sys.executable, "-B", str(CHECKER), str(report)],
+                    tmp_path, label="cli-full-negative", timeout=300)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "rejected" in (result.stdout + result.stderr).lower()
