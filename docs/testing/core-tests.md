@@ -28,10 +28,10 @@ it, so the owner must stay bound while the result or its figure is used. The
 lifetime controls place an explicit `gc.collect()` between the indicator call
 and `plot()`: the plot must then succeed with a retained owner, while a
 released and collected owner must produce the documented exception instead of
-a silent plot, and any figure the failed call allocated must be closed. Pools,
-results and figures created by a test must all be unreachable once its scope
-ends; the suite keeps no registry to hold them, so the checks pass in any
-test order.
+a silent plot, and any figure the failed call allocated must be closed. Pools
+and results must be reclaimable once their test scope ends, and closed figures
+must be removed from the pyplot registry. The lifetime controls keep no owner
+registry and run in both forward and reverse order.
 
 For a DataFrame datasource the table itself defines the working period. The
 constructor accepts no `time_begin`/`time_end` other than `None` and no

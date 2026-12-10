@@ -39,9 +39,12 @@ def test_plot_survives_gc_while_owner_alive(local_frame, tmp_path):
     assert out.indicators() is indicators, 'the result must hold a live weakref to its owner'
     gc.collect()
     assert out.indicators() is indicators, 'a bound owner must survive an explicit collection'
-    fig = out.plot()
-    assert len(fig.axes) >= 3, 'CMF must add its own panel to the figure'
-    save_and_check(fig, tmp_path / 'cmf-live-owner.png')
+    try:
+        fig = out.plot()
+        assert len(fig.axes) >= 3, 'CMF must add its own panel to the figure'
+        save_and_check(fig, tmp_path / 'cmf-live-owner.png')
+    finally:
+        plt.close('all')
 
 
 def test_plot_reports_destroyed_owner_after_release(local_frame):
@@ -85,9 +88,12 @@ def test_plot_scope_end_releases_owners_and_figures(local_frame):
     def use_cmf():
         indicators = lti.Indicators(local_frame, print_log=False)
         out = indicators.CMF(period=CMF_PERIOD)
-        plt.close(out.plot())
         owner_refs.append(weakref.ref(indicators))
         result_refs.append(weakref.ref(out))
+        try:
+            out.plot()
+        finally:
+            plt.close('all')
 
     gc.collect()
     use_cmf()
