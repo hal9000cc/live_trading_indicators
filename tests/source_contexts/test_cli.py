@@ -5,6 +5,7 @@ already exist locally. These tests never fetch, never clone the agent checkout
 and never require an object that is absent from an ordinary develop clone.
 """
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -169,3 +170,14 @@ def _fresh_interpreter(code, cwd, env):
     import subprocess
     return subprocess.run([sys.executable, '-B', '-c', code], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=60)
+
+
+def test_real_runtime_bootstrap_does_not_require_ordinary_fixture_helpers(cli, fixture_repo, tmp_path):
+    root = fixture_repo['root']
+    bootstrap = root / 'tests/source_contexts/conftest.py'
+    assert bootstrap.read_bytes() == Path(__file__).with_name('conftest.py').read_bytes()
+    assert not (root / 'tests/source_contexts/fixture_repos.py').exists()
+    assert not (root / 'tests/support/git_fixtures.py').exists()
+    result = cli(root, '--runtime-ref', fixture_repo['runtime'], '--reverse',
+                 '--report-dir', tmp_path / 'reports', pins=fixture_repo['pins'])
+    assert result.returncode == 0, result.stdout + result.stderr

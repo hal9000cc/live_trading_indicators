@@ -10,9 +10,6 @@ import sys
 
 import pytest
 
-from .current_cases import _CHILD_GUARD
-from .fixture_repos import build_fixture_repo
-
 
 @pytest.fixture(scope='session')
 def parent_repo():
@@ -25,6 +22,8 @@ def parent_repo():
 
 @pytest.fixture
 def child_env(tmp_path, parent_repo):
+    from .current_cases import _CHILD_GUARD
+
     env = dict(os.environ)
     for key in ('PYTHONPATH', 'PYTEST_ADDOPTS', 'PYTEST_PLUGINS', 'PYTHONHOME', 'PYTHONSTARTUP'):
         env.pop(key, None)
@@ -55,6 +54,8 @@ time.sleep = _supervisor_sleep
 @pytest.fixture
 def fixture_repo(tmp_path):
     """Self-contained runner repository built from explicit bytes; no historical objects."""
+    from .fixture_repos import build_fixture_repo
+
     root = tmp_path / 'synthetic-context-fixture'
     info = build_fixture_repo(root)
     info['root'] = root

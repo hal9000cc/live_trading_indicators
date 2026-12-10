@@ -121,7 +121,7 @@ def runner_files(producer_nodes_json):
              for name in ('context.py', 'run_contexts.py')}
     files['tests/source_contexts/producer_nodes.json'] = producer_nodes_json
     files['tests/source_contexts/current_cases.py'] = _runtime_current_cases()
-    files['tests/source_contexts/conftest.py'] = ''
+    files['tests/source_contexts/conftest.py'] = (RUNNER_DIR / 'conftest.py').read_bytes()
     files['tests/source_contexts/__init__.py'] = ''
     return files
 
