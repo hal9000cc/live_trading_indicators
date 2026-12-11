@@ -37,7 +37,9 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=14):
     mf_sum_p = np.convolve(mf_p, weights)[: n_bars]
     mf_sum_m = np.convolve(mf_m, weights)[: n_bars]
 
-    mfi = 100.0 * mf_sum_p / (mf_sum_p + mf_sum_m)
+    total_flow = mf_sum_p + mf_sum_m
+    total_flow[total_flow == 0] = np.nan
+    mfi = 100.0 * mf_sum_p / total_flow
     mfi[: period] = np.nan
 
     return IndicatorData({
