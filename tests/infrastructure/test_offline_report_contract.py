@@ -341,6 +341,23 @@ def test_exclusion_label_does_not_authorize_skipping_ordinary_case(inventory, co
     require_exit(check_api(complete_report), False)
 
 
+def test_default_profile_requires_saved_notebook_test(inventory, complete_report, check_api):
+    nodeid = (
+        "tests/showcase/test_notebook.py::test_saved_notebook_outputs_are_executed_and_nonempty"
+    )
+    row, = [entry for entry in inventory if entry["nodeid"] == nodeid]
+    assert ordinary(row), nodeid
+    suite = complete_report.find("testsuite")
+    case, = [case for case in suite.findall("testcase")
+             if (case.get("classname"), case.get("name")) == (row["classname"], row["name"])]
+    assert case.find("skipped") is None
+    suite.remove(case)
+    recount(complete_report)
+    result = check_api(complete_report)
+    require_exit(result, False)
+    assert nodeid in result.stderr
+
+
 @pytest.fixture(scope="module")
 def bounded_real_run(tmp_path_factory):
     """Real focused pytest over one small file; bounded evidence, never a full gate."""
