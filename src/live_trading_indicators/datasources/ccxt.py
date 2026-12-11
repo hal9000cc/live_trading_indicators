@@ -2,6 +2,7 @@ import numpy as np
 import logging
 import re
 import time
+from contextlib import contextmanager
 from copy import copy, deepcopy
 from requests import Session
 from requests.adapters import HTTPAdapter
@@ -174,6 +175,16 @@ class _TransportSendGuard:
         self.remaining = budget
         self.exhausted = False
         self.dry = False
+        self._edge_requests = None
+
+    @contextmanager
+    def observe_edge(self):
+        requests = set()
+        self._edge_requests = requests
+        try:
+            yield requests
+        finally:
+            self._edge_requests = None
 
     def reserve(self):
         if self.dry:
@@ -186,6 +197,8 @@ class _TransportSendGuard:
     def guard(self, adapter_send):
         def guarded_send(request, *args, **kwargs):
             self.reserve()
+            if self._edge_requests is not None:
+                self._edge_requests.add((request.method, request.url))
             return adapter_send(request, *args, **kwargs)
 
         return guarded_send
@@ -297,8 +310,15 @@ class CCXTSource(OnlineSource):
         real_request = exchange.request
 
         def recording_request(path, *args, **kwargs):
+            api = args[0] if args else kwargs.get('api')
+            method = args[1] if len(args) > 1 else kwargs.get('method')
             params = args[2] if len(args) > 2 else kwargs.get('params')
-            dispatched.append((path, dict(params) if isinstance(params, dict) else params))
+            if isinstance(api, str):
+                api = (api,)
+            elif isinstance(api, (list, tuple)):
+                api = tuple(api)
+            route = (api, method, path)
+            dispatched.append((route, dict(params) if isinstance(params, dict) else params))
             return real_request(path, *args, **kwargs)
 
         exchange.request = recording_request
@@ -368,8 +388,14 @@ class CCXTSource(OnlineSource):
                     planned, page_params)
                     if self.exchange_name in PROBE_IDENTITY_ROUTES else None)
                 dispatched.clear()
-                ohlcv = exchange.fetch_ohlcv(symbol, ccxt_timeframe, start, wire_limit,
-                                             params=page_params)
+                with guard.observe_edge() as prepared:
+                    ohlcv = exchange.fetch_ohlcv(symbol, ccxt_timeframe, start, wire_limit,
+                                                 params=page_params)
+                # Requests can follow a redirect after CCXT has signed the URL.
+                # Only repeats of the same prepared GET preserve its identity.
+                # Fetch fixtures without adapter sends still prove dispatch below.
+                if len(prepared) > 1 or any(method != 'GET' for method, _ in prepared):
+                    return []
                 # A reply is a witness only when the request CCXT actually
                 # dispatched carried this market, source timeframe, candle
                 # type and page edge; a foreign or unconfirmed series stays
@@ -737,7 +763,7 @@ class CCXTSource(OnlineSource):
     def _probe_dispatch_expectation(self, exchange, symbol, timeframe, ccxt_timeframe,
                                     start_ms, wire_limit, planned, probe_params):
         # Builds the accepted shape of one candle dispatch for this client:
-        # (endpoint paths, pinned selector values, accepted parameter keys,
+        # (API namespace, GET paths, pinned selector values, accepted parameter keys,
         # whether caller extras keep the route compatible). None means the
         # route combination is not verified, so the answer proves nothing.
         # `pins` values are sets of accepted strings, or None for "absent".
@@ -750,17 +776,24 @@ class CCXTSource(OnlineSource):
         if name == 'bitget':
             return self._bitget_dispatch_expectation(exchange, market, timeframe,
                                                      ccxt_timeframe, start_ms, wire_limit,
-                                                     planned, bound, price, probe_params)
+                                                     bound, price, probe_params)
         if name in ('binance', 'binanceusdm', 'binancecoinm'):
+            if market.get('option') is True:
+                api = ('eapiPublic',)
+            elif market.get('inverse') is True:
+                api = ('dapiPublic',)
+            elif market.get('linear') is True:
+                api = ('fapiPublic',)
+            elif market.get('spot') is True:
+                api = ('public',)
+            else:
+                return None
             if price is None:
                 paths = {'klines'}
-            elif price == 'mark' and market.get('spot') is True:
-                paths = {'klines'}  # the route ignores price on spot and serves trade candles
-            elif price == 'mark' and (market.get('linear') is True
-                                      or market.get('inverse') is True):
+            elif price == 'mark' and api in (('dapiPublic',), ('fapiPublic',)):
                 paths = {'markPriceKlines'}
             else:
-                return None  # index spellings move to other keys and endpoints
+                return None  # Other price and market combinations use unverified routes.
             pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)},
                     'interval': _probe_timeframe_acceptable_codes(exchange.timeframes,
                                                                   ccxt_timeframe,
@@ -768,7 +801,7 @@ class CCXTSource(OnlineSource):
             if bound is not None:
                 pins['startTime'] = {str(start_ms)}
                 pins['endTime'] = {str(bound)}
-            return paths, pins, {'symbol', 'interval', 'startTime', 'endTime', 'limit'}, False
+            return api, paths, pins, {'symbol', 'interval', 'startTime', 'endTime', 'limit'}, False
         if name == 'bybit':
             if market.get('spot') is True:
                 category, paths = 'spot', {'v5/market/kline'}
@@ -791,7 +824,7 @@ class CCXTSource(OnlineSource):
             if bound is not None:
                 pins['start'] = {str(start_ms)}
                 pins['end'] = {str(bound)}
-            return (paths, pins,
+            return (('public',), paths, pins,
                     {'symbol', 'interval', 'start', 'end', 'limit', 'category', 'price'}, False)
         if name == 'okx':
             paths = {None: ('market/candles', 'market/history-candles'),
@@ -808,7 +841,7 @@ class CCXTSource(OnlineSource):
                 pins['before'] = {str(start_ms - 1)}
             if bound is not None:
                 pins['after'] = {str(bound)}
-            return paths, pins, {'instId', 'bar', 'limit', 'before', 'after'}, False
+            return ('public',), paths, pins, {'instId', 'bar', 'limit', 'before', 'after'}, False
         if name == 'kraken':
             pins = {'pair': {market['id']},
                     'interval': _probe_timeframe_acceptable_codes(exchange.timeframes,
@@ -816,7 +849,7 @@ class CCXTSource(OnlineSource):
                                                                   timeframe, True)}
             if seconds is not None:
                 pins['since'] = {str(start_ms // 1000 - seconds)}
-            return {'OHLC'}, pins, {'pair', 'interval', 'since'}, True
+            return ('public',), {'OHLC'}, pins, {'pair', 'interval', 'since'}, True
         if name == 'gate':
             if market.get('spot') is not True:
                 return None
@@ -826,7 +859,7 @@ class CCXTSource(OnlineSource):
                                                                   timeframe, False)}
             if seconds is not None:
                 pins['from'] = {str(start_ms // 1000)}
-            return ({'candlesticks'}, pins,
+            return (('public', 'spot'), {'candlesticks'}, pins,
                     {'currency_pair', 'interval', 'from', 'to', 'limit', 'price'}, True)
         if name == 'bitstamp':
             step = (exchange.timeframes or {}).get(str(ccxt_timeframe), str(ccxt_timeframe))
@@ -836,11 +869,11 @@ class CCXTSource(OnlineSource):
                     'start': {str(start_ms // 1000)}}
             if seconds is not None:
                 pins['end'] = {str(start_ms // 1000 + seconds * wire_limit - 1)}
-            return {'ohlc/{pair}/'}, pins, {'pair', 'step', 'start', 'end', 'limit'}, True
+            return ('public',), {'ohlc/{pair}/'}, pins, {'pair', 'step', 'start', 'end', 'limit'}, True
         return None
 
     def _bitget_dispatch_expectation(self, exchange, market, timeframe, ccxt_timeframe,
-                                     start_ms, wire_limit, planned, bound, price,
+                                     start_ms, wire_limit, bound, price,
                                      probe_params):
         stock_spot = bool(market.get('stock')) and market.get('spot') is True
         uta = self._bitget_uta_history(probe_params, exchange)
@@ -852,22 +885,24 @@ class CCXTSource(OnlineSource):
         fetch_options = (exchange.options or {}).get('fetchOHLCV') or {}
         timeframe_maps = fetch_options.get('timeframes') or {}
         if stock_spot or uta is True:
+            api = ('public', 'uta')
             paths = {'v3/market/history-candles' if history else 'v3/market/candles'}
-            product_type = self._bitget_product_type(exchange, market, price, probe_params)
+            product_type = self._bitget_product_type(exchange, market)
             if product_type is None:
                 return None
+            if price not in (None, 'mark', 'index') or (stock_spot and price is not None):
+                return None  # stock spot rejects an explicit price before any dispatch
             pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)},
                     'category': {product_type},
+                    'type': {price.upper()} if price is not None else None,
                     'interval': _probe_timeframe_acceptable_codes(
                         timeframe_maps.get('uta'), ccxt_timeframe, timeframe, False)}
             allowed = {'symbol', 'interval', 'category', 'type', 'startTime', 'endTime',
                        'limit', 'useHistoryEndpoint'}
-            if not stock_spot:  # stock spot rejects an explicit price before any dispatch
-                type_code = {None: None, 'mark': {'MARK'}, 'index': {'INDEX'}}.get(price)
-                if price is not None and type_code is None:
-                    return None
-                pins['type'] = type_code
         elif market.get('spot') is True:
+            if price is not None:
+                return None
+            api = ('public', 'spot')
             paths = {'v2/spot/market/candles' if not history
                      else 'v2/spot/market/history-candles'}
             pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)},
@@ -876,65 +911,58 @@ class CCXTSource(OnlineSource):
             allowed = {'symbol', 'granularity', 'startTime', 'endTime', 'limit',
                        'useHistoryEndpoint'}
         else:
-            product_type = self._bitget_product_type(exchange, market, price, probe_params)
-            if product_type is None:
+            api = ('public', 'mix')
+            product_type = self._bitget_product_type(exchange, market)
+            if product_type is None or price not in (None, 'mark', 'index'):
                 return None
+            line_type = None
             if price is None:
                 paths = {'v2/mix/market/candles' if not history
                          else 'v2/mix/market/history-candles'}
-                pins = {'productType': {product_type}}
-            elif price in ('mark', 'index') and history:
-                paths = {'mark': {'v2/mix/market/history-mark-candles'},
-                         'index': {'v2/mix/market/history-index-candles'}}[price]
-                pins = {'productType': {product_type}}
-            elif price in ('mark', 'index'):
-                paths, pins = {'v2/mix/market/candles'}, {'productType': {product_type},
-                                                          'kLineType': {price}}
+            elif history:
+                paths = {f'v2/mix/market/history-{price}-candles'}
             else:
-                return None
-            pins.update({'symbol': {market['id']}, 'limit': {str(wire_limit)},
-                         'granularity': _probe_timeframe_acceptable_codes(
-                             timeframe_maps.get('swap'), ccxt_timeframe, timeframe, False)})
+                paths = {'v2/mix/market/candles'}
+                line_type = {price}
+            pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)},
+                    'productType': {product_type}, 'kLineType': line_type,
+                    'granularity': _probe_timeframe_acceptable_codes(
+                        timeframe_maps.get('swap'), ccxt_timeframe, timeframe, False)}
             allowed = {'symbol', 'granularity', 'productType', 'kLineType', 'startTime',
                        'endTime', 'limit', 'useHistoryEndpoint'}
         if bound is not None:
             pins['endTime'] = {str(bound)}
             if not history:
                 pins['startTime'] = {str(start_ms)}
-        return paths, pins, allowed, False
+        return api, paths, pins, allowed, False
 
     @staticmethod
-    def _bitget_product_type(exchange, market, price, probe_params):
-        # CCXT derives the product type locally from the market and the
-        # caller's (price-cleaned) params; replay it to know what the built
-        # request must carry.
+    def _bitget_product_type(exchange, market):
+        # The resolved market determines the family. For contracts CCXT can
+        # derive it from settlement currency without caller selectors.
+        if market.get('spot') is True:
+            return 'SPOT'
         resolver = getattr(exchange, 'handle_product_type_and_params', None)
         if not callable(resolver):
             return None
-        params = {key: value for key, value in probe_params.items() if key != 'price'}
-        try:
-            value, _ = resolver(market, params)
-        except Exception:
-            return None
+        value, _ = resolver(market, {})
         return value if isinstance(value, str) else None
 
     def _dispatch_proves_series(self, expectation, observed):
-        paths, pins, allowed, allow_extra = expectation
-        if not observed:
+        expected_api, paths, pins, allowed, allow_extra = expectation
+        if len(observed) != 1:
             return False
-        for path, params in observed:
-            if path not in paths or not isinstance(params, dict):
-                return False
-            for key, values in pins.items():
-                if values is None:
-                    if key in params:
-                        return False
-                elif key not in params or str(params[key]) not in values:
+        (api, method, path), params = observed[0]
+        if api != expected_api or method != 'GET' or path not in paths or not isinstance(params, dict):
+            return False
+        for key, values in pins.items():
+            if values is None:
+                if key in params:
                     return False
-            if not allow_extra:
-                for key in params:
-                    if key not in allowed and key not in PROBE_TRANSPORT_NEUTRAL_KEYS:
-                        return False
+            elif key not in params or str(params[key]) not in values:
+                return False
+        if not allow_extra and any(key not in allowed and key not in PROBE_TRANSPORT_NEUTRAL_KEYS for key in params):
+            return False
         return True
 
     @staticmethod
