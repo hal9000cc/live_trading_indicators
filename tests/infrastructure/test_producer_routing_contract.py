@@ -246,3 +246,29 @@ def test_full_collection_only_resolves_to_existing_test_files(tmp_path):
         assert (ROOT / relative).is_file(), f"collected ID has no file in this checkout: {relative}"
     assert not any("deferred_zigzag.py" in relative for relative in files)
     assert_no_history_artifacts(tmp_path)
+
+
+def test_history_artifact_check_ignores_sidecars_outside_run_directory(tmp_path):
+    tox_directory = tmp_path / ".tox"
+    directory = tox_directory / "current-run"
+    directory.mkdir(parents=True)
+    (directory / "report.xml").write_text("<testsuites/>\n", encoding="utf-8")
+
+    for stale_directory in (tox_directory / "previous-run", tmp_path / "external-reports"):
+        stale_directory.mkdir()
+        (stale_directory / "report.xml.producer.json").write_text("{}\n", encoding="utf-8")
+
+    assert_no_history_artifacts(directory)
+
+
+@pytest.mark.parametrize("sidecar_directory", [".", "nested/reports"],
+                         ids=["next-to-junit", "nested"])
+def test_history_artifact_check_detects_sidecars_inside_run_directory(tmp_path, sidecar_directory):
+    directory = tmp_path / ".tox" / "current-run"
+    sidecar_parent = directory / sidecar_directory
+    sidecar_parent.mkdir(parents=True)
+    (directory / "report.xml").write_text("<testsuites/>\n", encoding="utf-8")
+    (sidecar_parent / "report.xml.producer.json").write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="ordinary run wrote a producer sidecar"):
+        assert_no_history_artifacts(directory)
