@@ -4,6 +4,7 @@ import re
 import time
 from contextlib import contextmanager
 from copy import copy, deepcopy
+from dataclasses import dataclass
 from requests import Session
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -165,6 +166,16 @@ class _ProbeDispatchBlocked(Exception):
     pass
 
 
+_INCOMPLETE_PROBE_DISPATCH = object()
+
+
+@dataclass
+class _ProbeDispatch:
+    route: tuple
+    params: object
+    response: object = _INCOMPLETE_PROBE_DISPATCH
+
+
 class _TransportSendGuard:
     # One physical HTTP budget for the cloned transport of a single bounds
     # call. Every mounted adapter send reserves a unit before delegating, so
@@ -305,11 +316,14 @@ class CCXTSource(OnlineSource):
 
         # Observation of the actual dispatch: every implicit endpoint funnels
         # its final merged params through the instance-level request seam,
-        # after the endpoint has extended them over its built request.
-        dispatched = []
+        # after the endpoint has extended them over its built request. The
+        # same call returns the raw response before fetch_ohlcv normalizes it.
+        edge_dispatches = None
         real_request = exchange.request
 
         def recording_request(path, *args, **kwargs):
+            if edge_dispatches is None:
+                return real_request(path, *args, **kwargs)
             api = args[0] if args else kwargs.get('api')
             method = args[1] if len(args) > 1 else kwargs.get('method')
             params = args[2] if len(args) > 2 else kwargs.get('params')
@@ -317,9 +331,10 @@ class CCXTSource(OnlineSource):
                 api = (api,)
             elif isinstance(api, (list, tuple)):
                 api = tuple(api)
-            route = (api, method, path)
-            dispatched.append((route, dict(params) if isinstance(params, dict) else params))
-            return real_request(path, *args, **kwargs)
+            dispatch = _ProbeDispatch((api, method, path), dict(params) if isinstance(params, dict) else params)
+            edge_dispatches.append(dispatch)
+            dispatch.response = real_request(path, *args, **kwargs)
+            return dispatch.response
 
         exchange.request = recording_request
         try:
@@ -350,6 +365,7 @@ class CCXTSource(OnlineSource):
                           if self._bounded_pages and paginate_mode is False else None)
 
             def request(tf, start, end, limit):
+                nonlocal edge_dispatches
                 ccxt_timeframe = self.get_timeframe_ccxt(tf)
                 planned = None
                 if self._bounded_pages and start is not None and not tf.is_calendar:
@@ -383,14 +399,18 @@ class CCXTSource(OnlineSource):
                     page_params = dict(params_clean)
                     for edge_field in fields:
                         page_params[edge_field] = bound
-                expectation = (self._probe_dispatch_expectation(
-                    exchange, symbol, tf, ccxt_timeframe, start, wire_limit,
-                    planned, page_params)
-                    if self.exchange_name in PROBE_IDENTITY_ROUTES else None)
-                dispatched.clear()
-                with guard.observe_edge() as prepared:
-                    ohlcv = exchange.fetch_ohlcv(symbol, ccxt_timeframe, start, wire_limit,
-                                                 params=page_params)
+                market = expectation = None
+                if self.exchange_name in PROBE_IDENTITY_ROUTES:
+                    market = exchange.market(symbol)
+                    expectation = self._probe_dispatch_expectation(
+                        exchange, market, tf, ccxt_timeframe, start, wire_limit, planned, page_params)
+                dispatched = edge_dispatches = []
+                try:
+                    with guard.observe_edge() as prepared:
+                        ohlcv = exchange.fetch_ohlcv(symbol, ccxt_timeframe, start, wire_limit,
+                                                     params=page_params)
+                finally:
+                    edge_dispatches = None
                 # Requests can follow a redirect after CCXT has signed the URL.
                 # Only repeats of the same prepared GET preserve its identity.
                 # Fetch fixtures without adapter sends still prove dispatch below.
@@ -400,8 +420,7 @@ class CCXTSource(OnlineSource):
                 # dispatched carried this market, source timeframe, candle
                 # type and page edge; a foreign or unconfirmed series stays
                 # unknown no matter how well its timestamps fit the window.
-                if expectation is None or not self._dispatch_proves_series(expectation,
-                                                                           dispatched):
+                if expectation is None or not self._dispatch_proves_series(expectation, dispatched, market):
                     return []
                 return ohlcv
 
@@ -413,6 +432,7 @@ class CCXTSource(OnlineSource):
         except _HistoryRequestBudgetExhausted:
             return UNKNOWN
         finally:
+            exchange.request = real_request
             exchange.close()
             exchange.session = None
 
@@ -760,7 +780,7 @@ class CCXTSource(OnlineSource):
             bound = since_ms + limit * tf
         return limit, fields, bound, inclusive
 
-    def _probe_dispatch_expectation(self, exchange, symbol, timeframe, ccxt_timeframe,
+    def _probe_dispatch_expectation(self, exchange, market, timeframe, ccxt_timeframe,
                                     start_ms, wire_limit, planned, probe_params):
         # Builds the accepted shape of one candle dispatch for this client:
         # (API namespace, GET paths, pinned selector values, accepted parameter keys,
@@ -768,7 +788,6 @@ class CCXTSource(OnlineSource):
         # route combination is not verified, so the answer proves nothing.
         # `pins` values are sets of accepted strings, or None for "absent".
         name = self.exchange_name
-        market = exchange.market(symbol)
         price = probe_params.get('price')
         price = price if isinstance(price, str) else None
         bound = planned[2] if planned is not None else None
@@ -948,11 +967,15 @@ class CCXTSource(OnlineSource):
         value, _ = resolver(market, {})
         return value if isinstance(value, str) else None
 
-    def _dispatch_proves_series(self, expectation, observed):
+    def _dispatch_proves_series(self, expectation, observed, market):
         expected_api, paths, pins, allowed, allow_extra = expectation
         if len(observed) != 1:
             return False
-        (api, method, path), params = observed[0]
+        dispatch = observed[0]
+        if dispatch.response is _INCOMPLETE_PROBE_DISPATCH:
+            return False
+        api, method, path = dispatch.route
+        params = dispatch.params
         if api != expected_api or method != 'GET' or path not in paths or not isinstance(params, dict):
             return False
         for key, values in pins.items():
@@ -963,6 +986,42 @@ class CCXTSource(OnlineSource):
                 return False
         if not allow_extra and any(key not in allowed and key not in PROBE_TRANSPORT_NEUTRAL_KEYS for key in params):
             return False
+        return self._probe_response_matches_series(api, path, pins, market, dispatch.response)
+
+    def _probe_response_matches_series(self, api, path, pins, market, response):
+        # CCXT's normalized rows omit these explicit selectors from the response.
+        if self.exchange_name == 'bybit':
+            result = response.get('result') if isinstance(response, dict) else None
+            if not isinstance(result, dict):
+                return False
+            for key in ('symbol', 'category'):
+                value = result.get(key)
+                if not isinstance(value, str) or not value or value not in pins[key]:
+                    return False
+        elif self.exchange_name == 'bitstamp':
+            data = response.get('data') if isinstance(response, dict) else None
+            if isinstance(data, dict) and 'pair' in data:
+                pair = data['pair']
+                if not isinstance(pair, str) or not pair:
+                    return False
+                if pair.lower() == market['id'].lower():
+                    return True
+                info = market.get('info')
+                name = info.get('name') if isinstance(info, dict) else None
+                if name is None and market.get('spot') is True:
+                    base, quote = market.get('baseId'), market.get('quoteId')
+                    if isinstance(base, str) and base and isinstance(quote, str) and quote:
+                        name = f'{base}/{quote}'
+                return isinstance(name, str) and pair.lower() == name.lower()
+        elif api == ('eapiPublic',) and path == 'klines':
+            rows = ccxt.Exchange.to_array(response)
+            if isinstance(rows, list):
+                for row in rows:
+                    if not isinstance(row, dict) or 'interval' not in row:
+                        continue
+                    interval = row['interval']
+                    if not isinstance(interval, str) or not interval or interval not in pins['interval']:
+                        return False
         return True
 
     @staticmethod
