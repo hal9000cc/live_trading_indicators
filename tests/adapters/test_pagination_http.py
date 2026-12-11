@@ -1263,10 +1263,8 @@ def test_ccxt_binance_user_paginate_mode_honours_an_explicit_until(clear_data, s
         assert int(query['endTime']) == bound, query
 
 
-# The controls below pin the option-reading findings of the second
-# independent review. Every expected wire is the published base 946f228
-# transcript of the review controls, and every expected OHLCV comes from the
-# fixed raw rows, never from the candidate output.
+# Keep option parsing consistent with the CCXT client. Request expectations
+# use fixed source rows and do not depend on the result returned by LTI.
 
 ABSENT = object()
 
@@ -1396,7 +1394,7 @@ def test_bitstamp_generic_path_never_validates_the_paginate_option_it_never_read
     # Bitstamp's own fetch_ohlcv never reads `paginate`, so a client-wide
     # defaultPaginate that is not a boolean may not stop LTI's generic plan
     # before HTTP. Both spellings must return the same four candles over the
-    # same two-second-window wire as the base 946f228 transcript, with the
+    # same two request windows, with the
     # caller's own exclude_current_candle flag untouched and no pagination key
     # ever reaching the wire.
     raw = candle_rows(PAST_DAY, range(4))
