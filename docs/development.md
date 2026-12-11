@@ -50,9 +50,14 @@ Arguments that narrow the run are useful for diagnosis, but an incomplete
 report does not pass full validation.
 
 Network access is enabled separately for [public API tests](testing/network-tests.md).
-The ordinary run excludes tests marked `benchmark`. The `slow` and `live`
+The default ordinary run excludes tests marked `benchmark`; the explicit
+Windows profile includes numeric benchmark tests. The `slow` and `live`
 markers neither exclude a test nor enable network access. See
 [test isolation](testing/test-environment.md) for details.
+
+## Preparing a release
+
+Follow the [prerelease checks](testing/release-checks.md) for the exact release-candidate commit.
 
 ## Building
 

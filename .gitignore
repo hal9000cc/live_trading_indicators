@@ -140,3 +140,6 @@ pyvenv.cfg
 *.test_dat
 
 .clinerules
+
+# Local agent instructions
+/AGENTS.md

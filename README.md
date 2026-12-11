@@ -80,7 +80,7 @@ Python kernel. Each file obtains its own public market data over HTTPS.
 
 - [Examples](examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
 - [Indicator showcase](examples_show.ipynb) uses the `plotting` extra.
-- [Benchmark](benchmarks.ipynb) uses the base package and the standard LTI quotation database and is prepared for a full year of one-second ETHUSDT candles over the whole catalogue; the annual run is performed by the user on their host.
+- [Benchmark](benchmarks.ipynb) uses the base package and the standard LTI quotation database and is prepared for a full year of one-second ETHUSDT candles over the whole catalogue. For release candidates, follow the [performance regression check](docs/testing/release-checks.md#performance-regression-check).
 
 See [Published Jupyter notebooks](docs/examples/notebooks.md) for exact
 installation commands, sources and benchmark methodology.

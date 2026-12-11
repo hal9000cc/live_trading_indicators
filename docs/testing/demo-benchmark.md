@@ -11,10 +11,10 @@ reused by LTI itself, and normal downloading of missing keys stays available.
 Install the package, open the notebook and choose **Restart & Run All** in a
 standard kernel. No repository `tools`/`tests`, launcher, `PYTHONPATH` or extra
 dependencies are involved. The annual profile needs substantial network, storage
-and memory, so it is executed by the user on their own host. The committed
-notebook carries no outputs, so this repository claims no annual measurement;
-keep any executed copy outside the repository and never publish small-run
-timings as annual results.
+and memory. For release candidates, follow the
+[performance regression check](release-checks.md#performance-regression-check).
+Keep executed copies outside the repository and label timings with the actual
+date range and bar counts.
 
 The notebook prints the hardware first (CPU model, RAM type and storage type on a
 best-effort basis; whatever the operating system cannot confirm stays `unknown`
