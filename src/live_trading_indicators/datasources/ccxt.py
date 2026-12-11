@@ -24,9 +24,9 @@ MAX_LIMITS = {
 # CCXT candle routes whose served right edge LTI can derive from the adapter's
 # own 4.5.97 parameter rules. Each route decides that edge from the unified
 # `until` (with route-specific aliases), from a native bound CCXT extends over
-# the request, or from the limit CCXT resolves (okx). A planned page must send
-# its own edge through that route's mechanism, and a route without a derivable
-# edge stays on the generic first-N rules.
+# the request, or from the limit CCXT resolves (okx without a native `after`).
+# A planned page must send its own edge through that route's mechanism, and a
+# route without a derivable edge stays on the generic first-N rules.
 CANDLE_BOUND_PAGE_EXCHANGES = ('binance', 'binanceusdm', 'binancecoinm', 'bybit', 'bitget', 'okx')
 
 BINANCE_FAMILY_WIRE_LIMIT = 1000   # binance.py clamps the wire limit to 1000
@@ -237,9 +237,10 @@ class CCXTSource(OnlineSource):
     # the native request key (endTime/end/after) is extended over the built
     # request and wins over the unified `until`; bybit.py resolves the alias
     # `till` only when `until` itself is unreadable (safe_integer_2). Values
-    # are read with CCXT's int(float(value)), so a numeric string bound is not
-    # silently dropped. An unreadable value stays with CCXT and the read loses
-    # the LTI window claim instead of guessing a bound.
+    # are read with the same CCXT resolvers, so a numeric string bound is not
+    # silently dropped and an overflow like `until='inf'` falls through to the
+    # next alias. An unreadable value stays with CCXT and the read loses the
+    # LTI window claim instead of guessing a bound.
     _RIGHT_KEYS = {
         'binance': ('endTime', 'until', None),
         'binanceusdm': ('endTime', 'until', None),
@@ -259,39 +260,21 @@ class CCXTSource(OnlineSource):
     # timestamp; requests then carry no planned window at all.
     _UNKNOWN_RIGHT = object()
 
-    @staticmethod
-    def _ccxt_integer(value):
-        # Mirror of CCXT safe_integer / safe_integer_2 numeric reading.
-        try:
-            return int(float(value))
-        except (TypeError, ValueError):
-            return None
-
     def _paginate_requested(self, params):
-        # Mirror how CCXT resolves delegated pagination for fetchOHLCV through
-        # params and options (handle_option_bool_and_params), not a single
-        # identity check: params override method options, method options
-        # override exchange-wide options. An unreadable value is left to CCXT,
-        # which rejects it in the call itself.
-        value = params.get('paginate')
-        if value is None:
-            value = params.get('defaultPaginate')
-        options = getattr(self.exchange, 'options', None) or {}
-        if value is None:
-            value = (options.get('fetchOHLCV') or {}).get('paginate')
-        if value is None:
-            value = (options.get('fetchOHLCV') or {}).get('defaultPaginate')
-        if value is None:
-            value = options.get('paginate')
-        if value is None:
-            value = options.get('defaultPaginate')
-        if value is None or isinstance(value, bool):
-            return bool(value)
-        if value == 'true' or (isinstance(value, (int, float)) and value == 1):
-            return True
-        if value == 'false' or (isinstance(value, (int, float)) and value == 0):
-            return False
-        return False
+        # Resolve delegated pagination through CCXT's own fetchOHLCV option
+        # machinery (handleOptionBoolAndParams: params over caller-method and
+        # method options over exchange-wide ones, 'true'/'false' spellings
+        # included) instead of an ad-hoc key chain, so the mode matches the one
+        # the client will act on. An unreadable option value raises the same
+        # BadRequest CCXT raises in the call itself. Returns (mode, params)
+        # where mode=None marks a client without the resolver: the user's
+        # params then keep a compatible untouched call and LTI claims no
+        # bounded coverage.
+        resolver = getattr(self.exchange, 'handle_option_bool_and_params', None)
+        if not callable(resolver):
+            return None, dict(params)
+        value, params_clean = resolver(dict(params), 'fetchOHLCV', 'paginate', False)
+        return value is True, params_clean
 
     def _resolve_user_right(self, params):
         # Returns (bound_ms, native_field_or_unified_key, from_unified) for the
@@ -300,25 +283,37 @@ class CCXTSource(OnlineSource):
         native_key, until_key, alias_key = self._RIGHT_KEYS[self.exchange_name]
         if self._LEFT_EDGE_KEYS[self.exchange_name] in params:
             return self._UNKNOWN_RIGHT
-        native = params.get(native_key)
-        if native is not None:
-            value = self._ccxt_integer(native)
+        if params.get(native_key) is not None:
+            # A native bound wins on the wire; LTI may only model it when CCXT
+            # reads it as a timestamp, an arbitrary native string format is not
+            # guaranteed to be a valid server value.
+            value = self.exchange.safe_integer(params, native_key)
             return self._UNKNOWN_RIGHT if value is None else (value, native_key, False)
-        unified = params.get(until_key)
-        alias = params.get(alias_key) if alias_key is not None else None
-        if unified is None and alias is None:
+        has_unified = params.get(until_key) is not None
+        has_alias = alias_key is not None and params.get(alias_key) is not None
+        if not has_unified and not has_alias:
             return None
-        value = self._ccxt_integer(unified) if unified is not None else None
-        if value is None and alias is not None:
-            value = self._ccxt_integer(alias)
+        if alias_key is None:
+            value = self.exchange.safe_integer(params, until_key)
+        else:
+            resolver_2 = getattr(self.exchange, 'safe_integer_2', None)
+            if callable(resolver_2):
+                value = resolver_2(params, until_key, alias_key)
+            else:
+                # Same alias fallthrough without the pair resolver.
+                value = self.exchange.safe_integer(params, until_key)
+                if value is None:
+                    value = self.exchange.safe_integer(params, alias_key)
         if value is None:
             return self._UNKNOWN_RIGHT
         return (value, until_key, True)
 
-    def _bitget_history_endpoint(self, timeframe_ccxt, since_time):
-        # Mirror the CCXT 4.5.97 bitget endpoint routing: candles that opened
-        # before the per-timeframe recent window come from the history endpoint.
-        if self.exchange_params.get('useHistoryEndpoint'):
+    def _bitget_history_endpoint(self, timeframe_ccxt, since_time, params):
+        # Mirror the CCXT 4.5.97 bitget endpoint routing: the flag is a strict
+        # boolean read of the user params (safe_bool, default False), and
+        # candles that opened before the per-timeframe recent window come from
+        # the history endpoint.
+        if self.exchange.safe_bool(params, 'useHistoryEndpoint', False) is True:
             return True
         options = getattr(self.exchange, 'options', None) or {}
         fetch_options = options.get('fetchOHLCV') or {}
@@ -328,7 +323,7 @@ class CCXTSource(OnlineSource):
         return (self._time_ms(since_time) <= self.exchange.milliseconds()
                 - (recent_days - 1) * MILLISECONDS_IN_DAY)
 
-    def _bitget_recent_capacity(self, timeframe_ccxt, symbol):
+    def _bitget_per_timeframe_limit(self, timeframe_ccxt, symbol):
         options = getattr(self.exchange, 'options', None) or {}
         market_key = 'swap' if ':' in symbol else 'spot'
         try:
@@ -338,63 +333,114 @@ class CCXTSource(OnlineSource):
             pass
         timeframe_limits = (((options.get('fetchOHLCV') or {}).get(market_key) or {})
                             .get('maxLimitPerTimeframe') or {})
-        return min(BITGET_RECENT_CAPACITY, timeframe_limits.get(timeframe_ccxt, BITGET_RECENT_CAPACITY))
+        return timeframe_limits.get(timeframe_ccxt)
 
-    def _candle_page(self, symbol, timeframe, timeframe_ccxt, since_time, window_limit, right):
-        # Plans one page by candle openings and returns (limit, field, bound, inclusive),
+    def _bitget_recent_capacity(self, timeframe_ccxt, symbol):
+        per_timeframe = self._bitget_per_timeframe_limit(timeframe_ccxt, symbol)
+        if per_timeframe is None:
+            per_timeframe = BITGET_RECENT_CAPACITY
+        return min(BITGET_RECENT_CAPACITY, per_timeframe)
+
+    def _bitget_uta_history(self, params):
+        # Resolve the UTA flag exactly like bitget's handleUTAandParams does
+        # *before* its account-discovery branch: a value read from params or
+        # options decides, and LTI never makes a private request nor touches
+        # exchange options while planning. None means "unknown": with
+        # credentials CCXT may still discover UTA inside the fetch, so only the
+        # smaller history capacity shared by both account kinds is safe there.
+        resolver = getattr(self.exchange, 'handle_option_and_params', None)
+        if not callable(resolver):
+            return None
+        value, _ = resolver(dict(params), 'fetchOHLCV', 'uta')
+        if value is None:
+            if self.exchange.check_required_credentials(False):
+                return None
+            return False
+        return self.exchange.safe_bool([value], 0) is True
+
+    def _candle_page(self, symbol, timeframe, timeframe_ccxt, since_time, window_limit, right, params):
+        # Plans one page by candle openings and returns (limit, fields, bound, inclusive),
         # or None when the effective right bound leaves no opening to request.
         # `bound` is the page's own wire right edge: `inclusive` routes count an
         # opening exactly at `bound` (binance family, bybit, Bitget recent), the
         # others serve only openings strictly before it (Bitget history, OKX).
-        # `field` is the params key carrying the edge, written per page so the
+        # `fields` are the params keys carrying the edge, written per page so the
         # same key a native user bound uses is clipped instead of stretched over
-        # every request; field=None keeps params untouched, either because CCXT
-        # derives the edge itself (okx before/after from the resolved limit) or
-        # because (limit, None, None, False) marks a first-N page: the route
-        # sends no wire edge and the answer proves nothing about a window edge.
+        # every request; an empty list keeps params untouched, either because CCXT
+        # derives the edge itself (okx before/after from the resolved limit and
+        # until) or because (limit, [], None, False) marks a first-N page: the
+        # route sends no wire edge and the answer proves nothing about a window.
         limit = min(window_limit, self.limit_max)
         if not self._bounded_pages or right is self._UNKNOWN_RIGHT:
-            return limit, None, None, False
+            return limit, [], None, False
 
         tf = timeframe.value
         since_ms = self._time_ms(since_time)
         bound_ms, field, unified = (None, None, None) if right is None else right
+        fields = [] if field is None else [field]
         name = self.exchange_name
         if name == 'bitget':
-            if self._bitget_history_endpoint(timeframe_ccxt, since_time):
-                capacity = (BITGET_UTA_HISTORY_CAPACITY if self.exchange_params.get('uta')
-                            else BITGET_HISTORY_CAPACITY)
+            if self._bitget_history_endpoint(timeframe_ccxt, since_time, params):
+                uta = self._bitget_uta_history(params)
+                if uta is True:
+                    capacity = BITGET_UTA_HISTORY_CAPACITY
+                elif uta is None:
+                    # Unknown UTA with credentials: CCXT may pick the 100-slot
+                    # UTA history route inside the fetch, so plan the smaller
+                    # capacity both account kinds accept.
+                    capacity = BITGET_UTA_HISTORY_CAPACITY
+                else:
+                    capacity = BITGET_HISTORY_CAPACITY
+                # CCXT caps the history wire limit at the per-timeframe recent
+                # cap before the endpoint cap, so the plan must not outgrow it.
+                per_timeframe = self._bitget_per_timeframe_limit(timeframe_ccxt, symbol)
+                if per_timeframe is not None:
+                    capacity = min(capacity, per_timeframe)
                 # The contract history endpoint rejects start-end spans over 90
                 # days; sizing every page inside that span covers both account
                 # kinds without probing account or UTA state outside the fetch.
                 capacity = max(1, min(capacity, BITGET_HISTORY_MAX_SPAN // tf))
                 inclusive = False
+                if not unified and field == 'endTime':
+                    # CCXT derives the history `startTime` from the unified
+                    # `until` and only then extends the native `endTime` over
+                    # the request; both keys must carry the same local exclusive
+                    # end or the pair can invert.
+                    fields = ['until', 'endTime']
+                elif not fields:
+                    fields = ['until']
             else:
                 capacity = self._bitget_recent_capacity(timeframe_ccxt, symbol)
                 inclusive = True
-            field = field or 'until'
+                if not fields:
+                    fields = ['until']
             if unified and bound_ms is not None:
                 # CCXT clamps a unified until to its own clock; native bounds pass.
                 bound_ms = min(bound_ms, self.exchange.milliseconds())
         elif name == 'okx':
             # CCXT derives before = since - 1 and after = since + limit * tf from
             # the limit it resolves under the endpoint cap; a recognized until
-            # only shrinks after and a native after is extended over it. LTI
-            # writes none of those keys: it sizes `limit` to the planned openings
-            # and treats [since, after) as the served window.
+            # only shrinks after and a native after is extended over it. Without
+            # a native override LTI writes none of those keys: it sizes `limit`
+            # to the planned openings and treats [since, after) as the served
+            # window. With a native `after` the page owns that key, so the
+            # request window and the planned window stay the same interval.
             price = self.exchange_params.get('price')
             capacity = (OKX_MARK_INDEX_WIRE_LIMIT if price in ('mark', 'index')
                         else OKX_WIRE_LIMIT)
             inclusive = False
-            field = None
+            if unified:
+                fields = []
         elif name == 'bybit':
             capacity = BYBIT_WIRE_LIMIT
             inclusive = True
-            field = field or 'end'
+            if not fields:
+                fields = ['end']
         else:  # the binance family
             capacity = BINANCE_FAMILY_WIRE_LIMIT
             inclusive = True
-            field = field or 'until'
+            if not fields:
+                fields = ['until']
         limit = min(limit, capacity)
         allowed_exclusive = None
         if bound_ms is not None:
@@ -410,7 +456,7 @@ class CCXTSource(OnlineSource):
             bound = min(since_ms + limit * tf, allowed_exclusive)
         else:
             bound = since_ms + limit * tf
-        return limit, field, bound, inclusive
+        return limit, fields, bound, inclusive
 
     @staticmethod
     def _ohlcv_arrays(ohlcv):
@@ -441,11 +487,14 @@ class CCXTSource(OnlineSource):
         # CCXT's deterministic paginator consumes the user right bound itself and
         # stops before HTTP when a generated page bound equals its cursor, so the
         # delegated mode keeps its params untouched and never receives a plan.
-        user_paginates = self._paginate_requested(params)
+        # The resolver's cleaned copy only feeds local calculations; every fetch
+        # gets a fresh copy of the user's own params, options routing keys
+        # (callerMethodName, paginationCalls) and exact until included.
+        paginate_mode, params_clean = self._paginate_requested(params)
 
         right = None
-        if self._bounded_pages and not user_paginates:
-            right = self._resolve_user_right(params)
+        if self._bounded_pages and paginate_mode is False:
+            right = self._resolve_user_right(params_clean)
             if right is not self._UNKNOWN_RIGHT and right is not None:
                 # A confirmed user bound limits the read window itself. Every
                 # page still carries its own wire edge from the plan, so an
@@ -459,24 +508,25 @@ class CCXTSource(OnlineSource):
 
             while True:
                 plan = self._candle_page(symbol, timeframe, timeframe_ccxt, since_time, window_limit,
-                                         self._UNKNOWN_RIGHT if user_paginates else right)
+                                         self._UNKNOWN_RIGHT if paginate_mode is not False else right,
+                                         params_clean)
                 if plan is None:
                     # The effective right bound is not past the current opening.
                     return self._ohlcv_arrays(ohlcv)
-                limit, field, bound, inclusive = plan
+                limit, fields, bound, inclusive = plan
 
                 since = self._time_ms(since_time)
                 page_params = dict(params)
-                if field is not None:
-                    # The page owns its wire right edge, written into the very key
-                    # the route honours last, so a native user bound is clipped
-                    # page by page instead of extended over every request.
-                    page_params[field] = bound
+                for edge_field in fields:
+                    # The page owns its wire right edge, written into the very
+                    # keys the route honours last, so a native user bound is
+                    # clipped page by page instead of extended over every request.
+                    page_params[edge_field] = bound
 
                 for i_try in range(self.request_trys):
                     try:
                         downloaded_ohlcv = self.exchange.fetch_ohlcv(
-                            symbol, timeframe_ccxt, since, limit, params=page_params)
+                            symbol, timeframe_ccxt, since, limit, params=dict(page_params))
                         break
                     except (TimeoutError, ccxt.NetworkError, ConnectionError, OSError) as error:
                         logging.error(error)
@@ -572,15 +622,12 @@ class CCXTSource(OnlineSource):
                     # else: CCXT can pass a repeated current opening through.
                     # It extends neither the result nor the page cursor.
 
+                # A short answer says nothing about the slots still ahead: a
+                # client-side limit or the endpoint's own window capacity can
+                # truncate any page. The walk advances from the last accepted
+                # opening and ends on an empty answer, a page without accepted
+                # progress, or a cursor past the inclusive request end.
                 since_time = self._shift(timeframe.begin_of_tf(last_open), timeframe.value)
-
-                if bound is None and not user_paginates and self._real_ccxt_client and n_bars < limit:
-                    # Real CCXT routes filter `since` client-side and hand over
-                    # at most the first `limit` openings after it. Fewer openings
-                    # than the requested limit therefore already carry every
-                    # remaining opening of the walk, including one exactly at
-                    # `time_end`; there is nothing left to ask for.
-                    return self._ohlcv_arrays(ohlcv)
                 break
 
         return self._ohlcv_arrays(ohlcv)
