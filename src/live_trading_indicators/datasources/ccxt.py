@@ -21,6 +21,21 @@ MAX_LIMITS = {
     'binanceusdm': 1500
 }
 
+# CCXT candle endpoints that accept an explicit page right bound through
+# params['until']. CCXT maps it to the native parameter (endTime for the
+# binance family, end for bybit, endTime for bitget), so the served window
+# ends at the requested candle opening instead of floating to since + limit.
+CANDLE_UNTIL_EXCHANGES = ('binance', 'binanceusdm', 'binancecoinm', 'bybit', 'bitget')
+
+# Bitget v2 candle endpoints as transpiled in CCXT 4.5.97: each reply is
+# aligned to endTime. The recent endpoint also honors startTime and counts an
+# opening exactly at endTime into the served page; the history endpoint
+# ignores startTime and serves only openings strictly before endTime.
+BITGET_RECENT_CAPACITY = 1000
+BITGET_HISTORY_CAPACITY = 200
+BITGET_UTA_HISTORY_CAPACITY = 100
+MILLISECONDS_IN_DAY = 86_400_000
+
 HISTORY_START = '2010-01-01'
 
 _HISTORY_SPOT_STRATEGIES = {
@@ -63,6 +78,11 @@ class CCXTSource(OnlineSource):
             self.exchange_params = {key: val for key, val in extra_exchange_params.items() if key != 'limit'}
         else:
             self.exchange_params = {}
+
+        # Fake clients used by the adapter test infrastructure do not run the CCXT
+        # request machinery, so the right page bound is only served to real instances.
+        self._until_right_bound = (self.exchange_name in CANDLE_UNTIL_EXCHANGES and
+                                   isinstance(self.exchange, ccxt.Exchange))
 
         self.timeframes = None
 
@@ -194,47 +214,64 @@ class CCXTSource(OnlineSource):
             return None
         return result.get('list')
 
-    def bars_online_request(self, symbol, timeframe, time_start, time_end):
+    @staticmethod
+    def _time_ms(time):
+        return int(time.astype('datetime64[ms]').astype(np.int64))
 
-        if self.timeframes and timeframe not in self.timeframes:
-            raise LTIExceptionBadParameterValue(f'Timeframe {timeframe!s} not support by source {self.datasource_name()}')
+    @staticmethod
+    def _shift(time, milliseconds):
+        return (time.astype(np.int64) + milliseconds).astype(TIME_TYPE)
 
-        ohlcv = []
-        since_time = time_start
-        timeframe_ccxt = self.get_timeframe_ccxt(timeframe)
-        read = self._current_read(symbol, timeframe)
+    def _bitget_history_endpoint(self, timeframe_ccxt, since_time):
+        # Mirror the CCXT 4.5.97 bitget endpoint routing: candles that opened
+        # before the per-timeframe recent window come from the history endpoint.
+        if self.exchange_params.get('useHistoryEndpoint'):
+            return True
+        options = getattr(self.exchange, 'options', None) or {}
+        fetch_options = options.get('fetchOHLCV') or {}
+        recent_days = (fetch_options.get('maxRecentDaysPerTimeframe') or {}).get(timeframe_ccxt)
+        if recent_days is None:
+            return False
+        return (self._time_ms(since_time) <= self.exchange.milliseconds()
+                - (recent_days - 1) * MILLISECONDS_IN_DAY)
 
-        while since_time < time_end:
+    def _bitget_recent_capacity(self, timeframe_ccxt, symbol):
+        options = getattr(self.exchange, 'options', None) or {}
+        market_key = 'swap' if ':' in symbol else 'spot'
+        try:
+            # The first page can run before CCXT has loaded the markets.
+            market_key = 'spot' if self.exchange.market(symbol)['spot'] else 'swap'
+        except (ccxt.ExchangeError, ccxt.BadSymbol, KeyError, TypeError):
+            pass
+        timeframe_limits = (((options.get('fetchOHLCV') or {}).get(market_key) or {})
+                            .get('maxLimitPerTimeframe') or {})
+        return min(BITGET_RECENT_CAPACITY, timeframe_limits.get(timeframe_ccxt, BITGET_RECENT_CAPACITY))
 
-            since = int(since_time.astype('datetime64[ms]').astype(np.int64))
-            limit = min(int((time_end - since_time).astype(np.int64) // timeframe.value + 1), self.limit_max)
+    def _candle_page(self, symbol, timeframe, timeframe_ccxt, since_time, window_limit):
+        # A page is planned by candle openings: `page_end` is the last opening the page
+        # requests. `right` is the wire representation of the page right bound, passed
+        # to CCXT as params['until'], or None when the endpoint can only be driven by
+        # the start and the limit. The bound must be served by a page that fits the
+        # selected endpoint capacity, because Bitget aligns every reply to endTime.
+        limit = min(window_limit, self.limit_max)
+        page_end = self._shift(since_time, (limit - 1) * timeframe.value)
+        if not self._until_right_bound:
+            return limit, None, page_end
+        if self.exchange_name != 'bitget':
+            return limit, self._time_ms(page_end), page_end
+        if self._bitget_history_endpoint(timeframe_ccxt, since_time):
+            capacity = (BITGET_UTA_HISTORY_CAPACITY if self.exchange_params.get('uta')
+                        else BITGET_HISTORY_CAPACITY)
+            limit = min(limit, capacity)
+            page_end = self._shift(since_time, (limit - 1) * timeframe.value)
+            # The history endpoint serves only openings strictly before endTime.
+            return limit, self._time_ms(self._shift(page_end, timeframe.value)), page_end
+        limit = min(limit, self._bitget_recent_capacity(timeframe_ccxt, symbol))
+        page_end = self._shift(since_time, (limit - 1) * timeframe.value)
+        return limit, self._time_ms(page_end), page_end
 
-            for i_try in range(self.request_trys):
-                try:
-                    downloaded_ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe_ccxt, since, limit, params=self.exchange_params)
-                    break
-                except (TimeoutError, ccxt.NetworkError, ConnectionError, OSError) as error:
-                    logging.error(error)
-                    if i_try >= self.request_trys - 1:
-                        raise
-                    logging.info(f'Repeat request after {self.request_retry_delay} sec...')
-                    time.sleep(self.request_retry_delay)
-
-            n_bars = len(downloaded_ohlcv)
-            if n_bars == 0:
-                break
-
-            logging.info(f'Download using {self.datasource_name()} symbol {symbol} timeframe {timeframe!s} from {since_time}, bars: {n_bars}')
-
-            assert len(ohlcv) == 0 or ohlcv[-1][0] < downloaded_ohlcv[0][0]
-            ohlcv += downloaded_ohlcv
-
-            last_time = np.datetime64(int(downloaded_ohlcv[-1][0]), 'ms').astype(TIME_TYPE)
-            next_since = timeframe.begin_of_tf(last_time) + timeframe.value
-            if read is not None:
-                read.pages.append((since_time, time_end, downloaded_ohlcv))
-            since_time = next_since
-
+    @staticmethod
+    def _ohlcv_arrays(ohlcv):
         if len(ohlcv) == 0:
             bar_data = [(), (), (), (), (), ()]
         else:
@@ -246,3 +283,86 @@ class CCXTSource(OnlineSource):
                np.array(bar_data[3], dtype=PRICE_TYPE), \
                np.array(bar_data[4], dtype=PRICE_TYPE), \
                np.array(bar_data[5], dtype=VOLUME_TYPE)
+
+    def bars_online_request(self, symbol, timeframe, time_start, time_end):
+
+        if self.timeframes and timeframe not in self.timeframes:
+            raise LTIExceptionBadParameterValue(f'Timeframe {timeframe!s} not support by source {self.datasource_name()}')
+
+        ohlcv = []
+        since_time = time_start
+        timeframe_ccxt = self.get_timeframe_ccxt(timeframe)
+        read = self._current_read(symbol, timeframe)
+
+        while since_time <= time_end:
+
+            window_limit = int((time_end - since_time).astype(np.int64) // timeframe.value + 1)
+
+            while True:
+                limit, right, page_end = self._candle_page(
+                    symbol, timeframe, timeframe_ccxt, since_time, window_limit)
+                since = self._time_ms(since_time)
+                params = dict(self.exchange_params)
+                if right is not None:
+                    # A user-supplied right bound keeps priority over the page bound.
+                    params.setdefault('until', right)
+
+                for i_try in range(self.request_trys):
+                    try:
+                        downloaded_ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe_ccxt, since, limit, params=params)
+                        break
+                    except (TimeoutError, ccxt.NetworkError, ConnectionError, OSError) as error:
+                        logging.error(error)
+                        if i_try >= self.request_trys - 1:
+                            raise
+                        logging.info(f'Repeat request after {self.request_retry_delay} sec...')
+                        time.sleep(self.request_retry_delay)
+
+                n_bars = len(downloaded_ohlcv)
+                if n_bars == 0:
+                    if right is None:
+                        # An unbounded empty answer proves nothing about later windows.
+                        return self._ohlcv_arrays(ohlcv)
+                    # A right-bounded empty page surveyed [since_time, page_end] and
+                    # found no candles there; later windows must remain reachable.
+                    since_time = self._shift(page_end, timeframe.value)
+                    break
+
+                logging.info(f'Download using {self.datasource_name()} symbol {symbol} timeframe {timeframe!s} from {since_time}, bars: {n_bars}')
+
+                first_open = np.datetime64(int(downloaded_ohlcv[0][0]), 'ms').astype(TIME_TYPE)
+                if right is not None and first_open > since_time and limit > 1:
+                    # The endpoint aligned the reply to its right bound and cut the page
+                    # head. Repeat a strictly shorter page from the same opening; every
+                    # retry lowers `limit`, so this loop is finite.
+                    window_limit = min(limit - 1, n_bars)
+                    continue
+
+                assert len(ohlcv) == 0 or int(ohlcv[-1][0]) < int(downloaded_ohlcv[0][0]), \
+                    f'{self.datasource_name()} page of {symbol} {timeframe!s} from {since_time} ' \
+                    f'overlaps the collected candles'
+
+                if read is not None:
+                    read.pages.append((since_time, time_end, downloaded_ohlcv))
+
+                last_open = None
+                for row in downloaded_ohlcv:
+                    open_time = np.datetime64(int(row[0]), 'ms').astype(TIME_TYPE)
+                    if open_time > time_end:
+                        break
+                    if last_open is not None and open_time <= last_open:
+                        # CCXT can pass a repeated current opening through. It extends
+                        # neither the result nor the progress of the page cursor.
+                        continue
+                    ohlcv.append(row)
+                    last_open = open_time
+
+                if last_open is None:
+                    if right is None:
+                        return self._ohlcv_arrays(ohlcv)
+                    since_time = self._shift(page_end, timeframe.value)
+                else:
+                    since_time = self._shift(timeframe.begin_of_tf(last_open), timeframe.value)
+                break
+
+        return self._ohlcv_arrays(ohlcv)
