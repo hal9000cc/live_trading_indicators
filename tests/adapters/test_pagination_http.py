@@ -324,10 +324,25 @@ def test_native_http_day(monkeypatch, clear_data, symbol, market_id, host, path)
     assert int(query['limit']) == (end - expected[0][0]) // HOUR + 1
 
 
-def direct_ccxt(clear_data, name, params, symbol, market_type, http):
+def direct_ccxt(clear_data, name, params, symbol, market_type, http, market_id='ETHUSDT'):
     indicators = strict_indicators(f'ccxt.{name}', PAST_DAY, clear_data, params=params)
-    install_market(indicators, symbol, 'ETHUSDT', market_type, http)
+    install_market(indicators, symbol, market_id, market_type, http)
     return indicators.source_data.online_source
+
+
+def kraken_ohlc(market_id, rows):
+    # Kraken sends pair, interval and since (one timeframe earlier, in
+    # seconds) and nothing else: the wire has no right bound and no limit.
+    # CCXT sorts, drops openings below `since` and keeps the first N rows.
+    def respond(path, query):
+        assert path == '/0/public/OHLC'
+        assert set(query) == {'pair', 'interval', 'since'}, query
+        assert query['pair'] == market_id and query['interval'] == '60', query
+        data = [[ts // 1000, *map(str, (open_, high, low, close, close, volume)), 1]
+                for ts, open_, high, low, close, volume in rows if ts // 1000 > int(query['since'])]
+        return {'error': [], 'result': {market_id: data, 'last': rows[-1][0] // 1000}}
+
+    return respond
 
 
 def test_short_server_pages_advance_from_last_open(clear_data):
@@ -470,26 +485,56 @@ def test_bitget_user_cap_inside_window_keeps_every_opening(clear_data):
     wire_transcript(http, day)
 
 
-@pytest.mark.parametrize('extra_requested_hours', [0, 3], ids=['same-end', 'inside-window'])
-def test_bitget_history_user_right_bound_keeps_aligned_last_opening(clear_data, extra_requested_hours):
-    # Review blocker 1, history part: the Bitget history endpoint is
-    # exclusive at its wire endTime, so the candle aligned with the user
-    # right bound must survive through the exclusive page bound.
-    raw = candle_rows(PAST_DAY, range(9))
-    right = hour_ms(PAST_DAY, 8)
+# The two controls below correct an earlier wrong expectation about Bitget
+# history. CCXT 4.5.97 translates a recognized unified `until` and a native
+# `endTime` into the same wire `endTime` without a shift, and the history
+# endpoint only serves openings strictly before that bound. The base wire
+# transcript of both spellings at T therefore ends with `endTime=T` and the
+# candles before T; the candle opening exactly at T needs `endTime=T+1ms`,
+# never a grid end past the user bound. The raw fixture keeps later candles
+# available, so a read that widened the bound would show up as extra rows.
+@pytest.mark.parametrize('right_param,shift,cap,wire_hours,wire_limits,served', [
+    pytest.param('until', 0, 3, [3, 6, None], [3, 3, 2], 8, id='until-at-bound'),
+    pytest.param('until', 1, 9, [None], [9], 9, id='until-plus-1ms'),
+    pytest.param('endTime', 0, 9, [None], [8], 8, id='native-at-bound'),
+    pytest.param('endTime', 1, 3, [3, 6, None], [3, 3, 3], 9, id='native-plus-1ms'),
+])
+def test_bitget_history_user_right_bound_is_exclusive_wire_end(
+        clear_data, right_param, shift, cap, wire_hours, wire_limits, served):
+    raw = candle_rows(PAST_DAY, range(12))
+    bound = hour_ms(PAST_DAY, 8) + shift
     http = CandleHTTP(bitget_spot(raw), budget=8)
-    source = direct_ccxt(clear_data, 'bitget', {'limit': 3, 'until': right}, 'ETH/USDT', 'spot', http)
+    source = direct_ccxt(clear_data, 'bitget', {'limit': cap, right_param: str(bound)},
+                         'ETH/USDT', 'spot', http)
     actual = source.bars_online_request(
         'ETH/USDT', Timeframe.t1h,
         np.datetime64(hour_ms(PAST_DAY, 0), 'ms'),
-        np.datetime64(right + extra_requested_hours * HOUR, 'ms'))
-    assert_rows(actual, raw)
-    for _, path, query in http.calls:
+        np.datetime64(hour_ms(PAST_DAY, 11), 'ms'))
+    assert_rows(actual, raw[:served])
+    assert len(http.calls) == len(wire_hours), http.calls
+    for (_, path, query), wire_hour, limit in zip(http.calls, wire_hours, wire_limits, strict=True):
         assert path == '/api/v2/spot/market/history-candles'
+        assert int(query['endTime']) == (bound if wire_hour is None else hour_ms(PAST_DAY, wire_hour))
+        assert int(query['limit']) == limit, query
+    wire_transcript(http, PAST_DAY)
+
+
+def test_bitget_history_without_user_bound_ends_after_last_opening(clear_data):
+    # Without a user right bound the history walk still delivers the last
+    # requested opening: every page ends past its own last planned opening,
+    # and nothing limits the read window itself.
+    raw = candle_rows(PAST_DAY, range(6))
+    http = CandleHTTP(bitget_spot(raw), budget=6)
+    source = direct_ccxt(clear_data, 'bitget', {'limit': 3}, 'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(hour_ms(PAST_DAY, 5), 'ms'))
+    assert_rows(actual, raw)
+    assert len(http.calls) == 2, http.calls
+    for (_, _, query), last_opening in zip(http.calls, (2, 5), strict=True):
         assert int(query['limit']) <= 3, query
-        assert midnight_ms(PAST_DAY) < int(query['endTime']) <= hour_ms(PAST_DAY, 9), query
-    # Reaching the 08:00 opening requires an exclusive endTime beyond it.
-    assert int(http.calls[-1][2]['endTime']) > right, http.calls
+        end = int(query['endTime'])
+        assert hour_ms(PAST_DAY, last_opening) < end <= hour_ms(PAST_DAY, last_opening + 1), query
     wire_transcript(http, PAST_DAY)
 
 
@@ -620,3 +665,236 @@ def test_bybit_missing_first_opening_cost_is_window_independent(clear_data):
     assert_rows(actual, raw)
     transcript = wire_transcript(http, PAST_DAY)
     assert len(http.calls) <= 8, transcript
+
+
+# The controls below pin the routes of the unified CCXT request paths that
+# the earlier bounds handling mixed up: a route without any wire right bound
+# (Kraken), routes where a recognized alias or a native field decides the
+# effective bound (Bybit, Bitget), and OKX, where CCXT derives before/after
+# itself and a native after overlays that window. Every expectation comes
+# from the fixed raw candle rows or from the wire transcript of the base
+# implementation under the same local server.
+
+
+def test_kraken_sparse_openings_survive_on_the_generic_path(clear_data):
+    # Kraken's wire only carries pair, interval and since, so the page slots
+    # planned from `limit` are not a served right bound. The five openings
+    # below are more than three slots apart; first-N pages must be trusted to
+    # the shared end of the read and the cursor must advance from the last
+    # accepted opening, as on the base wire.
+    day = recent_day()
+    raw = candle_rows(day, (0, 1, 6, 9, 10))
+    http = CandleHTTP(kraken_ohlc('XETHZUSD', raw), budget=4)
+    source = direct_ccxt(clear_data, 'kraken', {'limit': 3}, 'ETH/USD', 'spot', http,
+                         market_id='XETHZUSD')
+    actual = source.bars_online_request(
+        'ETH/USD', Timeframe.t1h,
+        np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(hour_ms(day, 11), 'ms'))
+    assert_rows(actual, raw)
+    assert [path for _, path, _ in http.calls] == ['/0/public/OHLC'] * 2, http.calls
+    since_hours = [(int(query['since']) * 1000 - hour_ms(day, 0)) // HOUR
+                   for _, _, query in http.calls]
+    assert since_hours == [-1, 6], http.calls
+
+
+def test_kraken_rows_before_the_window_start_are_returned_in_full(clear_data):
+    # The same generic path on a series whose first trade starts hours after
+    # the requested beginning: an empty right-bounded page proves nothing on
+    # a wire without a right bound, so all three openings must arrive.
+    day = recent_day()
+    raw = candle_rows(day, (6, 7, 9))
+    http = CandleHTTP(kraken_ohlc('XETHZUSD', raw), budget=4)
+    source = direct_ccxt(clear_data, 'kraken', {'limit': 3}, 'ETH/USD', 'spot', http,
+                         market_id='XETHZUSD')
+    actual = source.bars_online_request(
+        'ETH/USD', Timeframe.t1h,
+        np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(hour_ms(day, 11), 'ms'))
+    assert_rows(actual, raw)
+    since_hours = [(int(query['since']) * 1000 - hour_ms(day, 0)) // HOUR
+                   for _, _, query in http.calls]
+    assert since_hours == [-1, 9], http.calls
+
+
+def test_okx_native_after_wins_over_until_and_pages_to_its_bound(clear_data):
+    # OKX lets CCXT build before/after from since and the resolved limit;
+    # `until` may only shrink that window and a native after overlays it
+    # last. Here after=03:00 is the effective exclusive bound, not until=01:00:
+    # openings 00:00-02:00 arrive, the opening exactly at 03:00 stays out of
+    # the result, and no page is requested past the bound.
+    raw = candle_rows(PAST_DAY, range(6))
+    bound = hour_ms(PAST_DAY, 3)
+
+    def okx(path, query):
+        assert path == '/api/v5/market/history-candles'
+        assert set(query) == {'instId', 'bar', 'limit', 'before', 'after'}, query
+        selected = [row for row in raw if int(query['before']) < row[0] < int(query['after'])]
+        selected.sort(key=lambda row: row[0], reverse=True)
+        return {'code': '0', 'msg': '',
+                'data': [[*map(str, row), '0', '0', '1'] for row in selected]}
+
+    http = CandleHTTP(okx, budget=6)
+    source = direct_ccxt(clear_data, 'okx',
+                         {'limit': 2, 'until': str(hour_ms(PAST_DAY, 1)), 'after': str(bound)},
+                         'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(hour_ms(PAST_DAY, 5), 'ms'))
+    assert_rows(actual, raw[:3])
+    assert len(http.calls) == 2, http.calls
+    for _, _, query in http.calls:
+        assert int(query['after']) == bound, query
+        assert int(query['limit']) <= 2, query
+    wire_transcript(http, PAST_DAY)
+
+
+def test_okx_mark_price_page_keeps_the_wire_limit_cap(clear_data):
+    # CCXT caps a mark-candle request at 100 rows and derives after from the
+    # capped limit. With a user limit of 101 the first wire page must show
+    # limit=100 and after=since+100h; the fixture stays tiny on purpose.
+    raw = candle_rows(PAST_DAY, (0, 100))
+
+    def mark(path, query):
+        assert path == '/api/v5/market/history-mark-price-candles'
+        selected = [row for row in raw if int(query['before']) < row[0] < int(query['after'])]
+        selected.sort(key=lambda row: row[0], reverse=True)
+        return {'code': '0', 'msg': '',
+                'data': [[*map(str, row), '0', '0', '1'] for row in selected]}
+
+    http = CandleHTTP(mark, budget=6)
+    source = direct_ccxt(clear_data, 'okx', {'limit': 101, 'price': 'mark'},
+                         'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(hour_ms(PAST_DAY, 124), 'ms'))
+    assert_rows(actual, raw)
+    first_query = http.calls[0][2]
+    assert int(first_query['limit']) == 100, first_query
+    assert int(first_query['after']) == midnight_ms(PAST_DAY) + 100 * HOUR, first_query
+    assert all(int(query['limit']) <= 100 for _, _, query in http.calls), http.calls
+    assert 2 <= len(http.calls) <= 6, http.calls
+    wire_transcript(http, PAST_DAY)
+
+
+def test_bybit_till_numeric_string_is_the_effective_bound(clear_data):
+    # Bybit resolves handle_until_option('end', ...) through
+    # safe_integer_2('until', 'till'), which reads int(float(value)). The
+    # string till below is the effective inclusive wire end: openings
+    # 00:00-05:00 survive with cap 3 in pages ending at 02:00 and 05:00,
+    # and the request keeps no alias of its own on the wire.
+    raw = candle_rows(PAST_DAY, range(12))
+    right = hour_ms(PAST_DAY, 5)
+    http = CandleHTTP(bybit_klines(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bybit', {'limit': 3, 'till': str(right)},
+                         'ETH/USDT:USDT', 'linear', http)
+    actual = source.bars_online_request(
+        'ETH/USDT:USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(hour_ms(PAST_DAY, 8), 'ms'))
+    assert_rows(actual, raw[:6])
+    assert [int(query['end']) for _, _, query in http.calls] == [hour_ms(PAST_DAY, 2), right], \
+        http.calls
+    for _, _, query in http.calls:
+        assert 'till' not in query and 'until' not in query, query
+        assert int(query['limit']) <= 3, query
+    wire_transcript(http, PAST_DAY)
+
+
+def test_bybit_native_end_wins_over_until_and_till(clear_data):
+    # CCXT puts request['end'] from the alias resolution first and extends
+    # the user params over it, so the native end=05:00 governs: neither the
+    # smaller until=03:00 nor the larger till=07:00 may cut or widen it, and
+    # a least-of-all-fields reading would wrongly stop at 03:00.
+    raw = candle_rows(PAST_DAY, range(12))
+    right = hour_ms(PAST_DAY, 5)
+    http = CandleHTTP(bybit_klines(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bybit', {
+        'limit': 3, 'until': str(hour_ms(PAST_DAY, 3)),
+        'till': str(hour_ms(PAST_DAY, 7)), 'end': str(right)},
+        'ETH/USDT:USDT', 'linear', http)
+    actual = source.bars_online_request(
+        'ETH/USDT:USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(hour_ms(PAST_DAY, 8), 'ms'))
+    assert_rows(actual, raw[:6])
+    assert [int(query['end']) for _, _, query in http.calls] == [hour_ms(PAST_DAY, 2), right], \
+        http.calls
+    for _, _, query in http.calls:
+        assert 'till' not in query and 'until' not in query, query
+        assert int(query['limit']) <= 3, query
+    wire_transcript(http, PAST_DAY)
+
+
+@pytest.mark.parametrize('value_style', ['decimal', 'exponent'])
+def test_bitget_recent_numeric_string_until_keeps_the_ccxt_bound(clear_data, value_style):
+    # CCXT reads the unified Bitget right bound through safe_integer, i.e.
+    # int(float(value)), so both numeric string spellings pin the recent
+    # wire endTime to 05:00 and the read stops at that opening even though
+    # the requested window and the cap are larger.
+    day = recent_day()
+    raw = candle_rows(day, range(9))
+    right = hour_ms(day, 5)
+    value = f'{right}.0' if value_style == 'decimal' else f'{right / 10:.1f}e1'
+    http = CandleHTTP(bitget_spot(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bitget', {'limit': 9, 'until': value},
+                         'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(hour_ms(day, 8), 'ms'))
+    assert_rows(actual, raw[:6])
+    assert http.calls
+    for _, path, query in http.calls:
+        assert path == '/api/v2/spot/market/candles'
+        assert int(query['endTime']) <= right, query
+        assert int(query['limit']) <= 9, query
+    assert int(http.calls[-1][2]['endTime']) == right, http.calls
+    wire_transcript(http, day)
+
+
+@pytest.mark.parametrize('cap', [3, 9])
+def test_bitget_recent_native_end_time_wins_over_until(clear_data, cap):
+    # CCXT extends the native endTime over the request built from until, so
+    # the effective recent bound is 08:00 even against the smaller until=05:00.
+    # The read keeps every opening through 08:00 for both caps, and each page
+    # still fits the wire cap and its own right bound.
+    day = recent_day()
+    raw = candle_rows(day, range(12))
+    http = CandleHTTP(bitget_spot(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bitget', {
+        'limit': cap, 'until': str(hour_ms(day, 5)), 'endTime': str(hour_ms(day, 8))},
+        'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(hour_ms(day, 11), 'ms'))
+    assert_rows(actual, raw[:9])
+    assert len(http.calls) >= (3 if cap == 3 else 1), http.calls
+    for _, path, query in http.calls:
+        assert path == '/api/v2/spot/market/candles'
+        assert int(query['endTime']) <= hour_ms(day, 8), query
+        assert int(query['limit']) <= cap, query
+    assert int(http.calls[-1][2]['endTime']) == hour_ms(day, 8), http.calls
+    wire_transcript(http, day)
+
+
+@pytest.mark.parametrize('shift,served', [
+    pytest.param(0, 3, id='until-at-bound'),
+    pytest.param(1, 4, id='until-plus-1ms'),
+])
+def test_ccxt_binance_user_paginate_mode_honours_an_explicit_until(clear_data, shift, served):
+    # The deterministic CCXT paginator consumes the user until itself: the
+    # read stops at a cursor equal to the bound and still requests the
+    # aligned opening one millisecond past it. LTI must hand over the
+    # pagination params untouched; the base wire shows internal limit 1000.
+    day = recent_day()
+    raw = candle_rows(day, range(6))
+    bound = hour_ms(day, 3) + shift
+    http = CandleHTTP(binance_klines(raw), budget=8)
+    source = direct_ccxt(clear_data, 'binance',
+                         {'limit': 1, 'paginate': True, 'paginationCalls': 1, 'until': str(bound)},
+                         'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(hour_ms(day, 5), 'ms'))
+    assert_rows(actual, raw[:served])
+    transcript = wire_transcript(http, day)
+    assert [(path, start, limit) for path, start, _, limit in transcript] == \
+        [('/api/v3/klines', i, 1000) for i in range(served)], transcript
+    for _, _, query in http.calls:
+        assert int(query['endTime']) == bound, query
