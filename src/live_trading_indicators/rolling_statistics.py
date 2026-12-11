@@ -6,8 +6,7 @@ import numba as nb
 
 
 @nb.njit(cache=True)
-def _window_standard_deviation(window, ddof):
-    """Shared variance arithmetic; callers choose which observations form a window."""
+def _scaled_window_standard_deviation(window, ddof):
     # Legacy Bands accepts multidimensional and strided windows; std() flattens them.
     count = window.size
     divisor = count - ddof
@@ -65,6 +64,51 @@ def _window_standard_deviation(window, ddof):
         correction = (updated - squared_sum) - delta
         squared_sum = updated
     return math.ldexp(math.sqrt(squared_sum / divisor), exponent)
+
+
+def _float64_window_standard_deviation(window, ddof):
+    count = len(window)
+    divisor = count - ddof
+    if divisor <= 0 or count == 0:
+        return np.nan
+
+    # Keep the mean relative to the shift to preserve sub-ulp differences.
+    shift = window[0]
+    total = 0.0
+    for j in range(1, count):
+        total += window[j] - shift
+    mean_offset = total / count
+
+    squared_sum = 0.0
+    for j in range(count):
+        deviation = (window[j] - shift) - mean_offset
+        squared_sum += deviation * deviation
+    variance = squared_sum / divisor
+    if np.finfo(np.float64).tiny <= variance < math.inf:
+        return math.sqrt(variance)
+
+    if squared_sum == 0.0:
+        # Squaring tiny deviations can also produce zero.
+        for j in range(1, count):
+            if window[j] != shift:
+                break
+        else:
+            return 0.0
+
+    # The scaled path also handles non-finite observations and offset overflow.
+    return _scaled_window_standard_deviation(window, ddof)
+
+
+def _window_standard_deviation(window, ddof):
+    """Shared variance arithmetic; callers choose which observations form a window."""
+    return _scaled_window_standard_deviation(window, ddof)
+
+
+@nb.extending.overload(_window_standard_deviation, inline='always')
+def _select_window_standard_deviation(window, ddof):
+    if window.ndim == 1 and window.dtype == nb.types.float64:
+        return _float64_window_standard_deviation
+    return _window_standard_deviation
 
 
 @nb.njit(cache=True)
