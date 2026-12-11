@@ -222,6 +222,29 @@ class CCXTSource(OnlineSource):
     def _shift(time, milliseconds):
         return (time.astype(np.int64) + milliseconds).astype(TIME_TYPE)
 
+    # Unified and native query keys through which a user can pin the right
+    # candle bound. CCXT merges user params over the request, so every one of
+    # them can override a planned page bound unless it is consumed first.
+    _USER_RIGHT_KEYS = ('until', 'endTime', 'end')
+
+    def _pop_user_right_bound(self, params):
+        # Consume the user right bounds and return their strictest value in
+        # milliseconds. Values CCXT itself cannot read as an integer stay in
+        # `params` untouched, keeping the prior passthrough behaviour.
+        bound = None
+        for key in self._USER_RIGHT_KEYS:
+            value = params.get(key)
+            if value is None or isinstance(value, bool):
+                continue
+            try:
+                milliseconds = int(value)
+            except (TypeError, ValueError):
+                continue
+            del params[key]
+            if bound is None or milliseconds < bound:
+                bound = milliseconds
+        return bound
+
     def _bitget_history_endpoint(self, timeframe_ccxt, since_time):
         # Mirror the CCXT 4.5.97 bitget endpoint routing: candles that opened
         # before the per-timeframe recent window come from the history endpoint.
@@ -294,6 +317,22 @@ class CCXTSource(OnlineSource):
         timeframe_ccxt = self.get_timeframe_ccxt(timeframe)
         read = self._current_read(symbol, timeframe)
 
+        params = dict(self.exchange_params)
+
+        # CCXT's deterministic paginator consumes the user 'until' itself and
+        # stops before HTTP when a generated page bound equals its cursor, so
+        # the user pagination mode keeps its params and the working base path.
+        user_paginates = params.get('paginate') is True
+
+        if self._until_right_bound and not user_paginates:
+            # A user right bound limits the read window itself. Every page then
+            # sends its own wire bound from the plan, so the endpoint can never
+            # align a short page to the far user bound and drop openings that
+            # fit the windows served by previous pages.
+            user_bound = self._pop_user_right_bound(params)
+            if user_bound is not None:
+                time_end = min(time_end, np.datetime64(user_bound, 'ms').astype(TIME_TYPE))
+
         while since_time <= time_end:
 
             window_limit = int((time_end - since_time).astype(np.int64) // timeframe.value + 1)
@@ -301,15 +340,21 @@ class CCXTSource(OnlineSource):
             while True:
                 limit, right, page_end = self._candle_page(
                     symbol, timeframe, timeframe_ccxt, since_time, window_limit)
+                if user_paginates:
+                    # CCXT owns the wire right bound inside the page.
+                    right = None
+
                 since = self._time_ms(since_time)
-                params = dict(self.exchange_params)
+                page_params = dict(params)
                 if right is not None:
-                    # A user-supplied right bound keeps priority over the page bound.
-                    params.setdefault('until', right)
+                    # The page owns its wire right bound; the user bound has
+                    # already limited the window above.
+                    page_params['until'] = right
 
                 for i_try in range(self.request_trys):
                     try:
-                        downloaded_ohlcv = self.exchange.fetch_ohlcv(symbol, timeframe_ccxt, since, limit, params=params)
+                        downloaded_ohlcv = self.exchange.fetch_ohlcv(
+                            symbol, timeframe_ccxt, since, limit, params=page_params)
                         break
                     except (TimeoutError, ccxt.NetworkError, ConnectionError, OSError) as error:
                         logging.error(error)
@@ -330,39 +375,67 @@ class CCXTSource(OnlineSource):
 
                 logging.info(f'Download using {self.datasource_name()} symbol {symbol} timeframe {timeframe!s} from {since_time}, bars: {n_bars}')
 
-                first_open = np.datetime64(int(downloaded_ohlcv[0][0]), 'ms').astype(TIME_TYPE)
-                if right is not None and first_open > since_time and limit > 1:
-                    # The endpoint aligned the reply to its right bound and cut the page
-                    # head. Repeat a strictly shorter page from the same opening; every
-                    # retry lowers `limit`, so this loop is finite.
-                    window_limit = min(limit - 1, n_bars)
-                    continue
+                # Only openings inside the page the wire actually bound belong
+                # to the result, to the cursor and to the page diagnostics. A
+                # page without a wire right bound keeps its own surveyed lower
+                # edge at the requested opening and its upper edge inside the
+                # user window, as on the base path.
+                page_upper = page_end if right is not None else time_end
+                page_rows = []
+                for row in downloaded_ohlcv:
+                    open_time = np.datetime64(int(row[0]), 'ms').astype(TIME_TYPE)
+                    if since_time <= open_time <= page_upper:
+                        page_rows.append(row)
 
+                # A page whose first served opening overlaps the collected
+                # candles breaks the cursor contract and must fail loudly, as
+                # on the base path; the page-row filter below only protects
+                # data and diagnostics, not this invariant.
                 assert len(ohlcv) == 0 or int(ohlcv[-1][0]) < int(downloaded_ohlcv[0][0]), \
                     f'{self.datasource_name()} page of {symbol} {timeframe!s} from {since_time} ' \
                     f'overlaps the collected candles'
 
                 if read is not None:
-                    read.pages.append((since_time, time_end, downloaded_ohlcv))
+                    # A page vouches only for its own window: the planned right
+                    # bound when the wire carried one, otherwise the openings it
+                    # actually returned.
+                    if right is not None:
+                        read.pages.append((since_time, page_end, page_rows))
+                    elif page_rows:
+                        last_row_open = np.datetime64(int(page_rows[-1][0]), 'ms').astype(TIME_TYPE)
+                        read.pages.append((since_time, last_row_open, page_rows))
+                    else:
+                        read.pages.append((since_time, since_time, page_rows))
+
+                if not page_rows:
+                    if right is None:
+                        # Rows that all fell outside an unbounded page prove
+                        # nothing about the windows after the cursor.
+                        return self._ohlcv_arrays(ohlcv)
+                    # The served rows were all beyond the wire window; that
+                    # window stays surveyed and empty for the cursor.
+                    since_time = self._shift(page_end, timeframe.value)
+                    break
+
+                first_open = np.datetime64(int(page_rows[0][0]), 'ms').astype(TIME_TYPE)
+                if right is not None and first_open > since_time:
+                    # The endpoint aligned the reply to the page right bound and
+                    # cut the page head. Re-request only the uncovered prefix
+                    # before the first served opening; its planned page is
+                    # strictly shorter, so these retries stay finite.
+                    window_limit = int((first_open - since_time).astype(np.int64) // timeframe.value)
+                    continue
 
                 last_open = None
-                for row in downloaded_ohlcv:
+                for row in page_rows:
                     open_time = np.datetime64(int(row[0]), 'ms').astype(TIME_TYPE)
-                    if open_time > time_end:
-                        break
-                    if last_open is not None and open_time <= last_open:
-                        # CCXT can pass a repeated current opening through. It extends
-                        # neither the result nor the progress of the page cursor.
-                        continue
-                    ohlcv.append(row)
-                    last_open = open_time
+                    if last_open is None or open_time > last_open:
+                        ohlcv.append(row)
+                        last_open = open_time
+                    # else: CCXT can pass a repeated current opening through.
+                    # It extends neither the result nor the page cursor.
 
-                if last_open is None:
-                    if right is None:
-                        return self._ohlcv_arrays(ohlcv)
-                    since_time = self._shift(page_end, timeframe.value)
-                else:
-                    since_time = self._shift(timeframe.begin_of_tf(last_open), timeframe.value)
+                since_time = self._shift(timeframe.begin_of_tf(last_open), timeframe.value)
                 break
 
         return self._ohlcv_arrays(ohlcv)
