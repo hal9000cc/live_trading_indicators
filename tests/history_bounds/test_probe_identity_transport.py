@@ -5,10 +5,10 @@ HTTP boundary. Every expectation is derived from the fixed raw series and from
 the endpoint models shared with the pagination suite, never from adapter
 output:
 
-* an answer is evidence only for the market and timeframe the wire actually
-  requested. Native params that replace the resolved market id or the route's
-  timeframe code may still run a compatible request, but a reply of a foreign
-  series (or of a route combination LTI has not verified) must stay unknown;
+* an answer is evidence only for the requested market, timeframe and candle
+  kind. User parameters and redirects may lead to a foreign series whose
+  candles share the requested opening times. Those candles cannot prove
+  either edge;
 * the generic probe's request budget is a limit on physical HTTP sends of its
   cloned transport: redirect hops, CCXT's own retries and failed attempts all
   draw from the same counter, the boundary send is allowed to complete and the
@@ -25,7 +25,8 @@ output:
 
 import copy
 import json
-from urllib.parse import parse_qsl, urlsplit
+import logging
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import ccxt
 import numpy as np
@@ -37,15 +38,19 @@ from urllib3.util import Retry
 
 import live_trading_indicators as lti
 from live_trading_indicators.datasources.history_bounds import BUDGET
+from live_trading_indicators.exceptions import LTIExceptionQuotationDataNotFound
 
 from adapters.test_pagination_http import (
-    HOUR, candle_rows, install_market, midnight_ms, recent_day)
+    FIELDS, HOUR, assert_rows, candle_rows, install_market, midnight_ms, recent_day)
 
 from .assertions import assert_bounds
+
+logger = logging.getLogger(__name__)
 
 BITGET_CANDLES = '/api/v2/spot/market/candles'
 BITGET_HISTORY = '/api/v2/spot/market/history-candles'
 BITGET_V3_CANDLES = '/api/v3/market/candles'
+BITGET_MIX_CANDLES = '/api/v2/mix/market/candles'
 BITSTAMP_OHLC = '/api/v2/ohlc/ethusd/'
 
 PAGINATOR_KEYS = {'paginate', 'paginationCalls', 'maxEntriesPerRequest', 'maxRetries',
@@ -102,7 +107,11 @@ def make_tape(respond, record, *, fail_once=None):
                 status, location, body = payload
             else:
                 status, location, body = 200, None, payload
-            record({'path': url.path, 'query': query, 'sender': id(self), 'status': status})
+            event = {'method': request.method, 'url': request.url, 'path': url.path,
+                     'query': query, 'sender': id(self), 'status': status,
+                     'location': location, 'raw': body}
+            record(event)
+            logger.debug('Local HTTP exchange: %s', event)
             response = json_response(body, status=status, location=location)
             response.url = request.url
             response.request = request
@@ -166,8 +175,76 @@ def recent_day_probes(events, day):
 
 
 # --------------------------------------------------------------------------
-# R1 · the answer must belong to the market and timeframe the wire requested
+# R1 · market, timeframe and candle kind
 # --------------------------------------------------------------------------
+
+def bitget_raw_rows(events):
+    return [tuple(map(int, row[:6])) for event in events for row in event['raw']['data']]
+
+
+@pytest.mark.parametrize('redirect_to', [
+    pytest.param(('SOLUSDT', '1h'), id='foreign-symbol'),
+    pytest.param(('ETHUSDT', '30min'), id='foreign-timeframe'),
+    pytest.param(('ETHUSDT', '1h'), id='same-request'),
+    pytest.param(None, id='direct-target'),
+])
+def test_bitget_candle_redirect_cannot_prove_a_foreign_series(monkeypatch, redirect_to):
+    monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
+    day = recent_day()
+    target = ('ETHUSDT', '1h')
+    served = redirect_to or target
+    series = {target: [] if served != target else series_rows(day, range(4), 500),
+              ('SOLUSDT', '1h'): series_rows(day, range(4), 1200),
+              ('ETHUSDT', '30min'): half_hour_rows(day)}
+    events = []
+    redirected_edges = set()
+    direct_reply = bitget_responder(series)
+
+    def respond(path, query):
+        assert path == BITGET_CANDLES, (path, query)
+        start = query['startTime']
+        if redirect_to and start not in redirected_edges:
+            redirected_edges.add(start)
+            redirected = {**query, 'symbol': served[0], 'granularity': served[1]}
+            return 302, f'{path}?{urlencode(redirected)}', {'data': []}
+        return direct_reply(path, query)
+
+    transport = make_tape(respond, events.append)
+    pool = bitget_pool(day, 0, 2)
+    install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', transport)
+    source = pool.source_data.online_source
+
+    result = pool.history_bounds('ETH/USDT', '1h')
+    logger.debug('Original sender=%s, series=%s, bounds=%s', id(transport), series, result)
+
+    assert [event['status'] for event in events] == ([302, 200] * 2 if redirect_to else [200, 200])
+    assert len({event['sender'] for event in events}) == 1
+    assert all(event['sender'] != id(transport) for event in events)
+    assert source.exchange.session.get_adapter('https://api.bitget.com') is transport
+    assert source.exchange_params == {}
+    initial = events[::2] if redirect_to else events
+    for _path, query, _sender in recent_day_probes(initial, day):
+        assert (query['symbol'], query['granularity']) == target
+    if redirect_to:
+        final = events[1::2]
+        assert bitget_raw_rows(initial) == []
+        for first, last in zip(initial, final, strict=True):
+            assert last['query'] == {**first['query'], 'symbol': served[0],
+                                     'granularity': served[1]}
+            assert last['url'] == f"https://{urlsplit(first['url']).netloc}{first['location']}"
+            if served == target:
+                assert last['url'] == first['url']
+    else:
+        final = initial
+    openings = {midnight_ms(day), midnight_ms(day) + 2 * HOUR}
+    expected = [row for row in series[served] if row[0] in openings]
+    assert len(expected) == 2 and bitget_raw_rows(final) == expected
+
+    if served != target:
+        assert_bounds(result, 'unknown')
+    else:
+        assert_bounds(result, 'known', f'{day}T00:00', f'{day}T02:00')
+
 
 @pytest.mark.parametrize('native', [
     # The wire replaces the resolved market id; the candles answer SOLUSDT.
@@ -183,10 +260,15 @@ def test_foreign_native_selectors_cannot_prove_the_requested_series(
     # candidate these replies produced known(00:00, 02:00).
     monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
     day = recent_day()
-    series = {('SOLUSDT', '1h'): series_rows(day, range(4), 1200),
+    series = {('ETHUSDT', '1h'): [],
+              ('SOLUSDT', '1h'): series_rows(day, range(4), 1200),
               ('ETHUSDT', '30min'): half_hour_rows(day)}
+    params_before = dict(native)
+    symbol = params_before.get('symbol', 'ETHUSDT')
+    granularity = params_before.get('granularity', '1h')
+    foreign_rows = series[symbol, granularity]
     events = []
-    transport = bitget_series_tape(series, lambda event: events.append(event))
+    transport = bitget_series_tape(series, events.append)
     pool = bitget_pool(day, 0, 2, params=native)
     install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', transport)
     source = pool.source_data.online_source
@@ -197,23 +279,51 @@ def test_foreign_native_selectors_cannot_prove_the_requested_series(
     # unknown must come from rejecting the answer, never from silently
     # deleting the selectors on the way to the wire.
     probes = recent_day_probes(events, day)
-    for _path, query, _sender in probes:
-        assert query['symbol'] == native.get('symbol', 'ETHUSDT'), query
-        assert query['granularity'] == native.get('granularity', '1h'), query
+    for _path, query, sender in probes:
+        assert (query['symbol'], query['granularity']) == (symbol, granularity), query
+        assert sender != id(transport)
+    openings = {midnight_ms(day), midnight_ms(day) + 2 * HOUR}
+    assert bitget_raw_rows(events) == [row for row in foreign_rows if row[0] in openings]
 
     # Ordinary loading on the same independent raw keeps honouring the same
     # native params over the original transport.
-    events_before_ordinary = len(events)
-    out = pool.OHLCV('ETH/USDT', '1h', f'{day}T00:00', f'{day}T01:00')
-    ordinary = [event for event in events[events_before_ordinary:]
-                if event['path'] in (BITGET_CANDLES, BITGET_HISTORY)]
-    assert ordinary, events
-    for event in ordinary:
-        assert event['sender'] == id(transport), event
-        assert event['query']['symbol'] == native.get('symbol', 'ETHUSDT'), event
-        assert event['query']['granularity'] == native.get('granularity', '1h'), event
-    assert out.time.size > 0
-    assert source.exchange_params == native
+    def assert_ordinary_wire(new_events):
+        assert bitget_raw_rows(new_events) == foreign_rows
+        for event in new_events:
+            assert event['path'] == BITGET_CANDLES and event['status'] == 200, event
+            assert event['sender'] == id(transport), event
+            query = event['query']
+            assert (query['symbol'], query['granularity']) == (symbol, granularity), event
+        assert source.exchange_params == params_before
+        assert source.exchange.session.get_adapter('https://api.bitget.com') is transport
+
+    start, end = f'{day}T00:00', f'{day}T01:00'
+    before = len(events)
+    if granularity == '30min':
+        with pytest.raises(LTIExceptionQuotationDataNotFound) as failure:
+            pool.OHLCV('ETH/USDT', '1h', start, end)
+        assert_ordinary_wire(events[before:])
+        logger.debug('Ordinary 1h error over sender %s: %r', id(transport), failure.value)
+
+        before = len(events)
+        out = pool.OHLCV('ETH/USDT', '30m', start, end)
+        assert_ordinary_wire(events[before:])
+        values = tuple(getattr(out, name) for name in FIELDS)
+        assert_rows(values, foreign_rows[:3])
+        before = len(events)
+        reread = pool.OHLCV('ETH/USDT', '30m', start, end)
+        assert_rows(tuple(getattr(reread, name) for name in FIELDS), foreign_rows[:3])
+        assert len(events) == before
+        assert source.exchange_params == params_before
+        logger.debug('Ordinary 30m rows=%s, reread sends=%s, params=%s',
+                     values, len(events) - before, source.exchange_params)
+    else:
+        out = pool.OHLCV('ETH/USDT', '1h', start, end)
+        assert_ordinary_wire(events[before:])
+        values = tuple(getattr(out, name) for name in FIELDS)
+        assert_rows(values, foreign_rows[:2])
+        logger.debug('Ordinary 1h rows=%s, sender=%s, params=%s',
+                     values, id(transport), source.exchange_params)
 
 
 def test_matching_native_selectors_keep_proving_the_target_series(monkeypatch):
@@ -258,6 +368,122 @@ def test_unverified_alternate_timeframe_selector_stays_unknown(monkeypatch):
         assert query['interval'] == '1H', query
         assert int(query['limit']) == 1, query
     assert source.exchange_params == {'interval': '1H'}
+
+
+@pytest.mark.parametrize('native, requested, wire', [
+    pytest.param({'uta': True, 'category': 'SPOT'}, 'USDT-FUTURES', 'SPOT',
+                 id='foreign-category'),
+    pytest.param({'uta': True, 'productType': 'SPOT'}, 'USDT-FUTURES', 'SPOT',
+                 id='foreign-product-type'),
+    pytest.param({'uta': True, 'category': 'USDT-FUTURES'}, 'USDT-FUTURES', 'USDT-FUTURES',
+                 id='matching-category'),
+    pytest.param({'kLineType': 'mark'}, 'trade', 'mark', id='foreign-kline-type'),
+    pytest.param({'price': 'mark'}, 'mark', 'mark', id='unified-mark'),
+])
+def test_bitget_family_and_candle_kind_must_match_the_public_request(
+        monkeypatch, native, requested, wire):
+    monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
+    day = recent_day()
+    symbol = 'ETH/USDT:USDT'
+    product = 'USDT-FUTURES'
+    series = {product: series_rows(day, range(4), 500) if requested == wire else [],
+              'SPOT': series_rows(day, range(4), 1700),
+              'trade': [], 'mark': series_rows(day, range(4), 2200)}
+    params_before = dict(native)
+    uta = params_before.get('uta', False)
+    endpoint = BITGET_V3_CANDLES if uta else BITGET_MIX_CANDLES
+    timeframe_key = 'interval' if uta else 'granularity'
+    events = []
+
+    def respond(path, query):
+        assert path == endpoint, (path, query)
+        selector = query['category'] if uta else query.get('kLineType', 'trade')
+        start, end = int(query['startTime']), int(query['endTime'])
+        rows = [row for row in series[selector] if start <= row[0] <= end]
+        extra_columns = ['17000', '17000', '0'] if uta else ['17000', '17000']
+        return {'code': '00000', 'msg': 'success', 'data': [
+            [*map(str, row), *extra_columns] for row in rows[-int(query['limit']):]]}
+
+    transport = make_tape(respond, events.append)
+    pool = bitget_pool(day, 0, 2, params=native)
+    install_market(pool, symbol, 'ETHUSDT', 'linear', transport)
+    source = pool.source_data.online_source
+
+    result = pool.history_bounds(symbol, '1h')
+    logger.debug('Original sender=%s, params=%s, series=%s, bounds=%s',
+                 id(transport), source.exchange_params, series, result)
+
+    openings = [midnight_ms(day), midnight_ms(day) + 2 * HOUR]
+    assert len(events) == 2, events
+    assert len({event['sender'] for event in events}) == 1
+    for event, opening in zip(events, openings, strict=True):
+        assert event['sender'] != id(transport) and event['status'] == 200, event
+        query = event['query']
+        assert query['symbol'] == 'ETHUSDT' and query[timeframe_key] == '1H', query
+        assert query['limit'] == '1' and int(query['startTime']) == opening, query
+        assert opening <= int(query['endTime']) < opening + HOUR, query
+        if uta:
+            assert query['category'] == wire, query
+        else:
+            assert query['productType'] == product and query['kLineType'] == wire, query
+    assert bitget_raw_rows(events) == [row for row in series[wire] if row[0] in openings]
+    assert source.exchange_params == params_before
+    assert source.exchange.session.get_adapter('https://api.bitget.com') is transport
+
+    if requested == wire:
+        assert_bounds(result, 'known', f'{day}T00:00', f'{day}T02:00')
+    else:
+        assert_bounds(result, 'unknown')
+
+
+@pytest.mark.parametrize('market, symbol, namespace, prefix, endpoint, price, base', [
+    pytest.param('spot', 'ETH/USDT', 'public', '/api/v3', 'klines', None, 500, id='spot'),
+    pytest.param('linear', 'ETH/USDT:USDT', 'fapiPublic', '/fapi/v1', 'klines', None, 1300,
+                 id='linear'),
+    pytest.param('linear', 'ETH/USDT:USDT', 'fapiPublic', '/fapi/v1', 'markPriceKlines', 'mark',
+                 2300, id='linear-mark'),
+])
+def test_binance_generic_probe_keeps_the_market_namespace(
+        monkeypatch, market, symbol, namespace, prefix, endpoint, price, base):
+    monkeypatch.setattr(ccxt.binance, 'enableRateLimit', False)
+    day = recent_day()
+    raw = series_rows(day, range(4), base)
+    events, dispatch = [], []
+    real_request = ccxt.binance.request
+
+    def observe_request(exchange, path, api, method, params, **kwargs):
+        parts = (api,) if isinstance(api, str) else tuple(api)
+        event = (parts, method, path, dict(params))
+        dispatch.append(event)
+        logger.debug('CCXT dispatch: %s', event)
+        return real_request(exchange, path, api, method, params, **kwargs)
+
+    monkeypatch.setattr(ccxt.binance, 'request', observe_request)
+
+    def respond(path, query):
+        assert path == f'{prefix}/{endpoint}', (path, query)
+        start, end = int(query['startTime']), int(query['endTime'])
+        return [list(row) for row in raw if start <= row[0] <= end][:int(query['limit'])]
+
+    transport = make_tape(respond, events.append)
+    # Matching custom params select the generic probe even for Binance spot.
+    params = {'symbol': 'ETHUSDT'} if price is None else {'symbol': 'ETHUSDT', 'price': price}
+    pool = lti.Indicators('ccxt.binance', f'{day}T00:00', f'{day}T02:00', exchange_params=params)
+    install_market(pool, symbol, 'ETHUSDT', market, transport)
+
+    result = pool.history_bounds(symbol, '1h')
+    logger.debug('Original sender=%s, bounds=%s', id(transport), result)
+
+    assert len(events) == len(dispatch) == 2
+    for event, (api, method, path, effective), row in zip(
+            events, dispatch, (raw[0], raw[2]), strict=True):
+        assert (api, method, path) == ((namespace,), 'GET', endpoint)
+        assert event['query'] == {key: str(value) for key, value in effective.items()}
+        assert event['query']['symbol'] == 'ETHUSDT' and event['query']['interval'] == '1h'
+        assert event['query']['limit'] == '1' and int(event['query']['startTime']) == row[0]
+        assert event['status'] == 200 and event['raw'] == [list(row)], event
+        assert event['sender'] != id(transport)
+    assert_bounds(result, 'known', f'{day}T00:00', f'{day}T02:00')
 
 
 # --------------------------------------------------------------------------
@@ -327,17 +553,17 @@ def test_gate_cold_discovery_stops_at_the_physical_send_budget(monkeypatch, redi
     source.exchange.options['fetchMarkets'] = {'types': ['option']}
 
     assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'unknown')
+    logger.debug('Gate sends=%s, original sender=%s: %s', len(trace), id(transport), trace)
 
     assert all(event['sender'] != id(transport) for event in trace), trace
+    assert len(trace) == BUDGET, trace
     if redirect:
-        # The redirect path really ran; each blocked or allowed hop is in the
-        # trace. The budget must still cap the total, boundary included.
-        assert any(event['status'] == 302 for event in trace), trace
-        assert len(trace) <= BUDGET, f'HTTP sends including redirects: {len(trace)}'
+        # Two metadata requests and seven redirect pairs consume the budget.
+        # The final redirected request still completes.
+        assert [event['status'] for event in trace] == [200, 200] + [302, 200] * 7
     else:
         # Without redirects the demand is exactly one budget: the 16th allowed
         # send completes and its response is consumed; nothing beyond starts.
-        assert len(trace) == BUDGET, trace
         assert all(event['status'] == 200 for event in trace), trace
 
 
@@ -357,10 +583,14 @@ def test_ccxt_retry_after_timeout_draws_from_the_same_budget(monkeypatch):
     source.exchange.options['maxRetriesOnFailureDelay'] = 0
 
     assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'unknown')
+    logger.debug('Gate sends=%s, original sender=%s: %s', len(trace), id(transport), trace)
 
     timeouts = [event for event in trace if event['status'] == 'ConnectTimeout']
     assert len(timeouts) == 1, trace
     assert len(trace) == BUDGET, trace
+    failed = trace.index(timeouts[0])
+    assert trace[failed + 1] == {**timeouts[0], 'status': 200}
+    assert trace[-1]['status'] == 200
     assert all(event['sender'] != id(transport) for event in trace), trace
 
 
@@ -457,19 +687,18 @@ def test_stock_price_rejection_survives_the_excluded_edge(monkeypatch):
     with pytest.raises(ccxt.BadRequest) as direct:
         exchange.fetch_ohlcv('ETH/USDT', '1h', start, 1,
                              {'price': 'mark', 'paginate': False})
-    assert not candle_probes(events), events
-    events.clear()
+    assert events == []
 
     with pytest.raises(ccxt.BadRequest) as bounded:
         pool.history_bounds('ETH/USDT', '1h')
-    assert not candle_probes(events), events
+    assert events == []
     assert str(bounded.value) == str(direct.value)
 
     # Shared state survived the probe's failure cleanup, and a second probe
     # fails identically: no dry hook or option leaked into the next call.
     with pytest.raises(ccxt.BadRequest):
         pool.history_bounds('ETH/USDT', '1h')
-    assert not candle_probes(events), events
+    assert events == []
     assert exchange.session is session_before
     assert exchange.options == options_before
     assert source.exchange_params == {'price': 'mark', 'until': start - 1}
@@ -506,6 +735,8 @@ def test_excluded_valid_edge_stays_unknown_without_any_candle_http(
 
     # Nothing at all went to the mounted transport: no candle request and no
     # private discovery attempt hiding behind it.
+    assert events == [], events
+    assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'unknown')
     assert events == [], events
     assert exchange.session.get_adapter('https://api.bitget.com') is transport
     assert exchange.options == options_before
