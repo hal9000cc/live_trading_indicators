@@ -421,7 +421,9 @@ def wire_transcript(http, day):
 
 
 @pytest.mark.parametrize('right_param', ['until', 'endTime'])
-def test_bitget_user_right_bound_returns_all_openings_for_both_caps(clear_data, right_param):
+@pytest.mark.parametrize('extra_requested_hours', [0, 3], ids=['same-end', 'inside-window'])
+def test_bitget_user_right_bound_returns_all_openings_for_both_caps(
+        clear_data, right_param, extra_requested_hours):
     # Review blocker 1: the user right bound limits the read window, while
     # every page must still be served and advanced by its own HTTP bound.
     # User limits 3 and 9 over the same window must return the same candles.
@@ -435,7 +437,8 @@ def test_bitget_user_right_bound_returns_all_openings_for_both_caps(clear_data, 
                              'ETH/USDT', 'spot', http)
         actual = source.bars_online_request(
             'ETH/USDT', Timeframe.t1h,
-            np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(right, 'ms'))
+            np.datetime64(hour_ms(day, 0), 'ms'),
+            np.datetime64(right + extra_requested_hours * HOUR, 'ms'))
         assert_rows(actual, raw)
         for _, _, query in http.calls:
             assert int(query['limit']) <= cap, query
@@ -467,7 +470,8 @@ def test_bitget_user_cap_inside_window_keeps_every_opening(clear_data):
     wire_transcript(http, day)
 
 
-def test_bitget_history_user_right_bound_keeps_aligned_last_opening(clear_data):
+@pytest.mark.parametrize('extra_requested_hours', [0, 3], ids=['same-end', 'inside-window'])
+def test_bitget_history_user_right_bound_keeps_aligned_last_opening(clear_data, extra_requested_hours):
     # Review blocker 1, history part: the Bitget history endpoint is
     # exclusive at its wire endTime, so the candle aligned with the user
     # right bound must survive through the exclusive page bound.
@@ -477,7 +481,8 @@ def test_bitget_history_user_right_bound_keeps_aligned_last_opening(clear_data):
     source = direct_ccxt(clear_data, 'bitget', {'limit': 3, 'until': right}, 'ETH/USDT', 'spot', http)
     actual = source.bars_online_request(
         'ETH/USDT', Timeframe.t1h,
-        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(right, 'ms'))
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'),
+        np.datetime64(right + extra_requested_hours * HOUR, 'ms'))
     assert_rows(actual, raw)
     for _, path, query in http.calls:
         assert path == '/api/v2/spot/market/history-candles'
@@ -541,7 +546,7 @@ def test_timeout_evidence_excludes_candle_right_of_page_bounds(clear_data, monke
     def respond(path, query):
         if int(query['startTime']) == raw[0][0]:
             return [binance_row(raw[i]) for i in (0, 1, 6)]
-        raise ConnectTimeout('offline TASK-072 fixture')
+        raise ConnectTimeout('offline page timeout fixture')
 
     http = CandleHTTP(respond, budget=6)
     sleeps = []
