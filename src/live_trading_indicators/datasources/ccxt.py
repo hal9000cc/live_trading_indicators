@@ -161,9 +161,53 @@ class CCXTSource(OnlineSource):
             exchange.load_markets()
             exchange.market(symbol)
 
+            # A probe reads one page at a time, so that page carries its own wire
+            # right edge: a route aligning its reply to the bound it was given
+            # answers with a neighbouring opening otherwise, and the point probe
+            # would lose the very edge it asked about. Planning reuses the candle
+            # page rules accepted for loading, applied to this client, because it
+            # resolved markets and holds the options the fetch will act on. The
+            # page limit also stays inside the window the probe declared, so the
+            # request can never survey more of the series than the answer is
+            # judged against.
+            params = {**self.exchange_params, 'paginate': False}
+            paginate_mode, params_clean = (self._paginate_requested(params, exchange)
+                                           if self._bounded_pages else (None, params))
+            user_right = (self._resolve_user_right(params_clean, exchange)
+                          if self._bounded_pages and paginate_mode is False else None)
+
             def request(tf, start, end, limit):
-                params = {**self.exchange_params, 'paginate': False}
-                return exchange.fetch_ohlcv(symbol, self.get_timeframe_ccxt(tf), start, limit, params=params)
+                ccxt_timeframe = self.get_timeframe_ccxt(tf)
+                planned = None
+                if self._bounded_pages and start is not None and not tf.is_calendar:
+                    # A calendar bucket has no fixed stride to plan a page by,
+                    # so that request keeps the untouched first-N call.
+                    window_limit = limit
+                    if end is not None:
+                        window_limit = max(1, min(limit, (end - start) // tf.value + 1))
+                    planned = self._candle_page(symbol, tf, ccxt_timeframe,
+                                                np.datetime64(start, 'ms').astype(TIME_TYPE),
+                                                window_limit,
+                                                self._UNKNOWN_RIGHT if paginate_mode is not False
+                                                else user_right,
+                                                params_clean, exchange)
+                    if planned is None:
+                        # The effective right bound stops before this opening: the
+                        # page this client would answer is empty by construction,
+                        # and an unbounded request could only report a shifted one.
+                        return []
+                if planned is None:
+                    page_params, wire_limit = dict(params), limit
+                else:
+                    planned_limit, fields, bound, _ = planned
+                    # The probe page never grows past the opening set the caller
+                    # asked for, and a degenerate source limit cannot zero it.
+                    wire_limit = min(limit, max(1, planned_limit))
+                    page_params = dict(params)
+                    for edge_field in fields:
+                        page_params[edge_field] = bound
+                return exchange.fetch_ohlcv(symbol, ccxt_timeframe, start, wire_limit,
+                                           params=page_params)
 
             return exact_bounds(Probe(request), timeframe, time_begin, time_end)
         except _HistoryRequestBudgetExhausted:
@@ -260,7 +304,15 @@ class CCXTSource(OnlineSource):
     # timestamp; requests then carry no planned window at all.
     _UNKNOWN_RIGHT = object()
 
-    def _paginate_requested(self, params):
+    @staticmethod
+    def _planning_client(source_exchange, exchange):
+        # A page plan describes what one specific client will send, so it reads
+        # options and market metadata from that client. The bounds probe plans on
+        # its own copy, which resolved markets inside the probe budget; loading
+        # plans on the client it fetches with.
+        return source_exchange if exchange is None else exchange
+
+    def _paginate_requested(self, params, exchange=None):
         # Resolve delegated pagination through CCXT's own fetchOHLCV option
         # machinery (handleOptionBoolAndParams: params over caller-method and
         # method options over exchange-wide ones, 'true'/'false' spellings
@@ -270,16 +322,18 @@ class CCXTSource(OnlineSource):
         # where mode=None marks a client without the resolver: the user's
         # params then keep a compatible untouched call and LTI claims no
         # bounded coverage.
-        resolver = getattr(self.exchange, 'handle_option_bool_and_params', None)
+        client = self._planning_client(self.exchange, exchange)
+        resolver = getattr(client, 'handle_option_bool_and_params', None)
         if not callable(resolver):
             return None, dict(params)
         value, params_clean = resolver(dict(params), 'fetchOHLCV', 'paginate', False)
         return value is True, params_clean
 
-    def _resolve_user_right(self, params):
+    def _resolve_user_right(self, params, exchange=None):
         # Returns (bound_ms, native_field_or_unified_key, from_unified) for the
         # effective right bound, None when no route right key is present, or
         # _UNKNOWN_RIGHT when a present key cannot be modelled.
+        client = self._planning_client(self.exchange, exchange)
         native_key, until_key, alias_key = self._RIGHT_KEYS[self.exchange_name]
         if self._LEFT_EDGE_KEYS[self.exchange_name] in params:
             return self._UNKNOWN_RIGHT
@@ -287,80 +341,84 @@ class CCXTSource(OnlineSource):
             # A native bound wins on the wire; LTI may only model it when CCXT
             # reads it as a timestamp, an arbitrary native string format is not
             # guaranteed to be a valid server value.
-            value = self.exchange.safe_integer(params, native_key)
+            value = client.safe_integer(params, native_key)
             return self._UNKNOWN_RIGHT if value is None else (value, native_key, False)
         has_unified = params.get(until_key) is not None
         has_alias = alias_key is not None and params.get(alias_key) is not None
         if not has_unified and not has_alias:
             return None
         if alias_key is None:
-            value = self.exchange.safe_integer(params, until_key)
+            value = client.safe_integer(params, until_key)
         else:
-            resolver_2 = getattr(self.exchange, 'safe_integer_2', None)
+            resolver_2 = getattr(client, 'safe_integer_2', None)
             if callable(resolver_2):
                 value = resolver_2(params, until_key, alias_key)
             else:
                 # Same alias fallthrough without the pair resolver.
-                value = self.exchange.safe_integer(params, until_key)
+                value = client.safe_integer(params, until_key)
                 if value is None:
-                    value = self.exchange.safe_integer(params, alias_key)
+                    value = client.safe_integer(params, alias_key)
         if value is None:
             return self._UNKNOWN_RIGHT
         return (value, until_key, True)
 
-    def _bitget_history_endpoint(self, timeframe_ccxt, since_time, params):
+    def _bitget_history_endpoint(self, timeframe_ccxt, since_time, params, exchange=None):
         # Mirror the CCXT 4.5.97 bitget endpoint routing: the flag is a strict
         # boolean read of the user params (safe_bool, default False), and
         # candles that opened before the per-timeframe recent window come from
         # the history endpoint.
-        if self.exchange.safe_bool(params, 'useHistoryEndpoint', False) is True:
+        client = self._planning_client(self.exchange, exchange)
+        if client.safe_bool(params, 'useHistoryEndpoint', False) is True:
             return True
-        options = getattr(self.exchange, 'options', None) or {}
-        fetch_options = self.exchange.safe_dict(options, 'fetchOHLCV', {})
-        recent_days_map = self.exchange.safe_dict(fetch_options, 'maxRecentDaysPerTimeframe', {})
-        recent_days = self.exchange.safe_integer(recent_days_map, timeframe_ccxt)
+        options = getattr(client, 'options', None) or {}
+        fetch_options = client.safe_dict(options, 'fetchOHLCV', {})
+        recent_days_map = client.safe_dict(fetch_options, 'maxRecentDaysPerTimeframe', {})
+        recent_days = client.safe_integer(recent_days_map, timeframe_ccxt)
         if recent_days is None:
             return False
-        return (self._time_ms(since_time) <= self.exchange.milliseconds()
+        return (self._time_ms(since_time) <= client.milliseconds()
                 - (recent_days - 1) * MILLISECONDS_IN_DAY)
 
-    def _bitget_per_timeframe_limit(self, timeframe_ccxt, symbol):
-        options = getattr(self.exchange, 'options', None) or {}
+    def _bitget_per_timeframe_limit(self, timeframe_ccxt, symbol, exchange=None):
+        client = self._planning_client(self.exchange, exchange)
+        options = getattr(client, 'options', None) or {}
         market_key = 'swap' if ':' in symbol else 'spot'
         try:
             # The first page can run before CCXT has loaded the markets.
-            market_key = 'spot' if self.exchange.market(symbol)['spot'] else 'swap'
+            market_key = 'spot' if client.market(symbol)['spot'] else 'swap'
         except (ccxt.ExchangeError, ccxt.BadSymbol, KeyError, TypeError):
             pass
-        fetch_options = self.exchange.safe_dict(options, 'fetchOHLCV', {})
-        market_options = self.exchange.safe_dict(fetch_options, market_key, {})
-        timeframe_limits = self.exchange.safe_dict(market_options, 'maxLimitPerTimeframe', {})
-        return self.exchange.safe_integer(timeframe_limits, timeframe_ccxt)
+        fetch_options = client.safe_dict(options, 'fetchOHLCV', {})
+        market_options = client.safe_dict(fetch_options, market_key, {})
+        timeframe_limits = client.safe_dict(market_options, 'maxLimitPerTimeframe', {})
+        return client.safe_integer(timeframe_limits, timeframe_ccxt)
 
-    def _bitget_recent_capacity(self, timeframe_ccxt, symbol):
-        per_timeframe = self._bitget_per_timeframe_limit(timeframe_ccxt, symbol)
+    def _bitget_recent_capacity(self, timeframe_ccxt, symbol, exchange=None):
+        per_timeframe = self._bitget_per_timeframe_limit(timeframe_ccxt, symbol, exchange)
         if per_timeframe is None:
             per_timeframe = BITGET_RECENT_CAPACITY
         return min(BITGET_RECENT_CAPACITY, per_timeframe)
 
-    def _bitget_uta_history(self, params):
+    def _bitget_uta_history(self, params, exchange=None):
         # Resolve the UTA flag exactly like bitget's handleUTAandParams does
         # *before* its account-discovery branch: a value read from params or
         # options decides, and LTI never makes a private request nor touches
         # exchange options while planning. None means "unknown": with
         # credentials CCXT may still discover UTA inside the fetch, so only the
         # smaller history capacity shared by both account kinds is safe there.
-        resolver = getattr(self.exchange, 'handle_option_and_params', None)
+        client = self._planning_client(self.exchange, exchange)
+        resolver = getattr(client, 'handle_option_and_params', None)
         if not callable(resolver):
             return None
         value, _ = resolver(dict(params), 'fetchOHLCV', 'uta')
         if value is None:
-            if self.exchange.check_required_credentials(False):
+            if client.check_required_credentials(False):
                 return None
             return False
-        return self.exchange.safe_bool([value], 0) is True
+        return client.safe_bool([value], 0) is True
 
-    def _candle_page(self, symbol, timeframe, timeframe_ccxt, since_time, window_limit, right, params):
+    def _candle_page(self, symbol, timeframe, timeframe_ccxt, since_time, window_limit,
+                     right, params, exchange=None):
         # Plans one page by candle openings and returns (limit, fields, bound, inclusive),
         # or None when the effective right bound leaves no opening to request.
         # `bound` is the page's own wire right edge: `inclusive` routes count an
@@ -376,14 +434,15 @@ class CCXTSource(OnlineSource):
         if not self._bounded_pages or right is self._UNKNOWN_RIGHT:
             return limit, [], None, False
 
+        client = self._planning_client(self.exchange, exchange)
         tf = timeframe.value
         since_ms = self._time_ms(since_time)
         bound_ms, field, unified = (None, None, None) if right is None else right
         fields = [] if field is None else [field]
         name = self.exchange_name
         if name == 'bitget':
-            if self._bitget_history_endpoint(timeframe_ccxt, since_time, params):
-                uta = self._bitget_uta_history(params)
+            if self._bitget_history_endpoint(timeframe_ccxt, since_time, params, client):
+                uta = self._bitget_uta_history(params, client)
                 if uta is True:
                     capacity = BITGET_UTA_HISTORY_CAPACITY
                 elif uta is None:
@@ -395,7 +454,7 @@ class CCXTSource(OnlineSource):
                     capacity = BITGET_HISTORY_CAPACITY
                 # CCXT caps the history wire limit at the per-timeframe recent
                 # cap before the endpoint cap, so the plan must not outgrow it.
-                per_timeframe = self._bitget_per_timeframe_limit(timeframe_ccxt, symbol)
+                per_timeframe = self._bitget_per_timeframe_limit(timeframe_ccxt, symbol, client)
                 if per_timeframe is not None:
                     capacity = min(capacity, per_timeframe)
                 # The contract history endpoint rejects start-end spans over 90
@@ -412,13 +471,13 @@ class CCXTSource(OnlineSource):
                 elif not fields:
                     fields = ['until']
             else:
-                capacity = self._bitget_recent_capacity(timeframe_ccxt, symbol)
+                capacity = self._bitget_recent_capacity(timeframe_ccxt, symbol, client)
                 inclusive = True
                 if not fields:
                     fields = ['until']
             if unified and bound_ms is not None:
                 # CCXT clamps a unified until to its own clock; native bounds pass.
-                bound_ms = min(bound_ms, self.exchange.milliseconds())
+                bound_ms = min(bound_ms, client.milliseconds())
         elif name == 'okx':
             # CCXT derives before = since - 1 and after = since + limit * tf from
             # the limit it resolves under the endpoint cap; a recognized until
