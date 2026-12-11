@@ -4,15 +4,20 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 import logging
+from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 
+import ccxt
 import numpy as np
 import pytest
 from requests import Response as HTTPResponse
 from requests.adapters import BaseAdapter
+from requests.exceptions import ConnectTimeout
 
 import live_trading_indicators as lti
-from live_trading_indicators.exceptions import LTIExceptionTooManyEmptyBars
+import live_trading_indicators.datasources.ccxt as lti_ccxt
+from live_trading_indicators.datasources.online_source import _SourceRead
+from live_trading_indicators.exceptions import LTIExceptionTooManyEmptyBars, _OHLCVRequest
 from live_trading_indicators.timeframe import Timeframe
 
 
@@ -384,3 +389,229 @@ def test_bybit_empty_page_before_listing_does_not_hide_later_rows(clear_data):
     assert 'end' in first, first
     assert int(first['end']) < raw[0][0]
     assert len(http.calls) >= 2
+
+
+# The controls below reproduce the three blocking scenarios of the first
+# independent review. Every expectation comes from the fixed raw candle rows
+# logged by candle_rows, or from the wire transcript published by the base
+# implementation. None of them is fitted to the current candidate output.
+
+
+def midnight_ms(day):
+    return int(np.datetime64(day, 'ms').astype('int64'))
+
+
+def hour_ms(day, opening):
+    return midnight_ms(day) + opening * HOUR
+
+
+def wire_transcript(http, day):
+    # (path, start opening, end opening, wire limit) per request, for logs and
+    # failure reports. The end offset floors, so an exclusive bound one
+    # millisecond past an opening reads as the opening itself.
+    transcript = []
+    for _, path, query in http.calls:
+        start = query.get('startTime', query.get('start', query.get('before')))
+        end = query.get('endTime', query.get('end', query.get('after')))
+        def opening(value):
+            return None if value is None else (int(value) - midnight_ms(day)) // HOUR
+        transcript.append((path, opening(start), opening(end), int(query['limit'])))
+    LOG.info('wire transcript: %s', transcript)
+    return transcript
+
+
+@pytest.mark.parametrize('right_param', ['until', 'endTime'])
+def test_bitget_user_right_bound_returns_all_openings_for_both_caps(clear_data, right_param):
+    # Review blocker 1: the user right bound limits the read window, while
+    # every page must still be served and advanced by its own HTTP bound.
+    # User limits 3 and 9 over the same window must return the same candles.
+    day = recent_day()
+    raw = candle_rows(day, range(9))
+    right = hour_ms(day, 8)
+    results = {}
+    for cap in (3, 9):
+        http = CandleHTTP(bitget_spot(raw), budget=8)
+        source = direct_ccxt(clear_data, 'bitget', {'limit': cap, right_param: right},
+                             'ETH/USDT', 'spot', http)
+        actual = source.bars_online_request(
+            'ETH/USDT', Timeframe.t1h,
+            np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(right, 'ms'))
+        assert_rows(actual, raw)
+        for _, _, query in http.calls:
+            assert int(query['limit']) <= cap, query
+            assert int(query['endTime']) <= right, query
+            assert int(query.get('startTime', hour_ms(day, 0))) >= hour_ms(day, 0), query
+        assert len(http.calls) >= 1, http.calls
+        if cap == 3:
+            # Served pages hold at most `cap` rows, so nine rows need >=3 pages.
+            assert len(http.calls) >= 3, http.calls
+        wire_transcript(http, day)
+        results[cap] = actual
+    for cap_values, nine_values in zip(results[3], results[9], strict=True):
+        np.testing.assert_array_equal(cap_values, nine_values)
+
+
+def test_bitget_user_cap_inside_window_keeps_every_opening(clear_data):
+    # Review blocker 1, general window part: a user limit smaller than the
+    # window must cover the window without any explicit right bound.
+    day = recent_day()
+    raw = candle_rows(day, range(9))
+    http = CandleHTTP(bitget_spot(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bitget', {'limit': 3}, 'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(day, 0), 'ms'), np.datetime64(hour_ms(day, 8), 'ms'))
+    assert_rows(actual, raw)
+    assert all(int(query['limit']) <= 3 for _, _, query in http.calls), http.calls
+    assert len(http.calls) >= 3
+    wire_transcript(http, day)
+
+
+def test_bitget_history_user_right_bound_keeps_aligned_last_opening(clear_data):
+    # Review blocker 1, history part: the Bitget history endpoint is
+    # exclusive at its wire endTime, so the candle aligned with the user
+    # right bound must survive through the exclusive page bound.
+    raw = candle_rows(PAST_DAY, range(9))
+    right = hour_ms(PAST_DAY, 8)
+    http = CandleHTTP(bitget_spot(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bitget', {'limit': 3, 'until': right}, 'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(right, 'ms'))
+    assert_rows(actual, raw)
+    for _, path, query in http.calls:
+        assert path == '/api/v2/spot/market/history-candles'
+        assert int(query['limit']) <= 3, query
+        assert midnight_ms(PAST_DAY) < int(query['endTime']) <= hour_ms(PAST_DAY, 9), query
+    # Reaching the 08:00 opening requires an exclusive endTime beyond it.
+    assert int(http.calls[-1][2]['endTime']) > right, http.calls
+    wire_transcript(http, PAST_DAY)
+
+
+def test_ccxt_binance_user_paginate_mode_sends_http_and_keeps_last_bar(clear_data):
+    # Review blocker 2: the working user pagination mode of the real CCXT
+    # Binance client is preserved. The base wire transcript for these
+    # parameters is four requests starting at each opening (see the published
+    # 946f228 control), and the final single bar must arrive through it.
+    day = recent_day()
+    raw = candle_rows(day, range(4))
+    http = CandleHTTP(binance_klines(raw), budget=8)
+    source = direct_ccxt(clear_data, 'binance',
+                         {'limit': 1, 'paginate': True, 'paginationCalls': 1}, 'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h, np.datetime64(hour_ms(day, 0), 'ms'),
+        np.datetime64(hour_ms(day, 4) - 1, 'ms'))
+    assert_rows(actual, raw)
+    transcript = wire_transcript(http, day)
+    assert [(path, start, limit) for path, start, _, limit in transcript] == \
+        [('/api/v3/klines', i, 1000) for i in range(4)], transcript
+    for _, _, query in http.calls:
+        # A generated until == since that skips transport is not a page.
+        assert ('endTime' not in query) or int(query['startTime']) < int(query['endTime']), query
+
+
+def test_candle_right_of_page_bounds_does_not_skip_available_openings(clear_data):
+    # Review blocker 3: an opening right of the actually requested page must
+    # not be trusted, and the openings it appears to cover stay fetched.
+    # Openings 02:00-05:00 remain available on the same local server.
+    raw = candle_rows(PAST_DAY, range(9))
+    normal = binance_klines(raw)
+
+    def respond(path, query):
+        if int(query['startTime']) == raw[0][0]:
+            # The page asked [00:00, 02:00] and additionally received 06:00.
+            return [binance_row(raw[i]) for i in (0, 1, 6)]
+        return normal(path, query)
+
+    http = CandleHTTP(respond, budget=8)
+    source = direct_ccxt(clear_data, 'binance', {'limit': 3}, 'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h, np.datetime64(raw[0][0], 'ms'), np.datetime64(raw[8][0], 'ms'))
+    wire_transcript(http, PAST_DAY)
+    assert_rows(actual, raw)
+
+
+def test_timeout_evidence_excludes_candle_right_of_page_bounds(clear_data, monkeypatch):
+    # Review blocker 3 diagnostics part, through the real _SourceRead and
+    # _OHLCVRequest machinery: when the next page times out, the partial
+    # evidence must not present 06:00, which is outside the surveyed
+    # [00:00, 02:00] page window of the first response.
+    raw = candle_rows(PAST_DAY, range(9))
+
+    def respond(path, query):
+        if int(query['startTime']) == raw[0][0]:
+            return [binance_row(raw[i]) for i in (0, 1, 6)]
+        raise ConnectTimeout('offline TASK-072 fixture')
+
+    http = CandleHTTP(respond, budget=6)
+    sleeps = []
+    # Narrow, explicit exception to the no-wall-clock guard: this control
+    # needs the real retry loop to run twice with a zero configured delay.
+    monkeypatch.setattr(lti_ccxt, 'time', SimpleNamespace(sleep=sleeps.append))
+    indicators = lti.Indicators(
+        'ccxt.binance', PAST_DAY, PAST_DAY, request_timeout=12, request_trys=2, request_retry_delay=0,
+        restore_empty_bars=False, max_empty_bars_consecutive=0, max_empty_bars_fraction=0,
+        exchange_params={'limit': 3}, **clear_data)
+    install_market(indicators, 'ETH/USDT', 'ETHUSDT', 'spot', http)
+    source = indicators.source_data.online_source
+    request = _OHLCVRequest(None, 'ETH/USDT')
+    request.timeframe = Timeframe.t1h
+    request.start, request.end = np.datetime64(raw[0][0], 'ms'), np.datetime64(raw[8][0], 'ms')
+    read = _SourceRead(source, request, 'ETH/USDT', Timeframe.t1h)
+    with pytest.raises(ccxt.RequestTimeout) as failure:
+        read.run(request.start, request.end)
+    wire_transcript(http, PAST_DAY)
+    details = failure.value.details
+    assert details.reason == 'read_failed'
+    assert details.observed_first == np.datetime64(raw[0][0], 'ms')
+    assert details.observed_last == np.datetime64(raw[1][0], 'ms')
+    # The timed-out wire query ran twice with identical parameters.
+    assert len(http.calls) == 3, http.calls
+    assert http.calls[1][2] == http.calls[2][2], http.calls
+    assert sleeps == [0]
+
+
+def test_okx_generic_page_bounds_accumulation(clear_data):
+    # Review blocker 3 on the general path without an LTI right bound: the
+    # page is trusted to its own wired contract (before, after) and the
+    # cursor must stay inside it. Openings 01:00-04:00 stay available.
+    raw = candle_rows(PAST_DAY, range(5))
+    late_opening = candle_rows(PAST_DAY, range(-1, 0))[0]
+
+    def okx(path, query):
+        assert path == '/api/v5/market/history-candles'
+        assert set(query) == {'instId', 'bar', 'limit', 'before', 'after'}
+        if int(query['before']) == midnight_ms(PAST_DAY) - 1:
+            # Anomalous first page: an extra 04:00 right of the wire window
+            # and an extra previous-day opening left of it.
+            selected = sorted((raw[0], raw[4], late_opening), key=lambda row: row[0], reverse=True)
+        else:
+            selected = [row for row in raw if int(query['before']) < row[0] < int(query['after'])]
+            selected.sort(key=lambda row: row[0], reverse=True)
+        return {'code': '0', 'msg': '',
+                'data': [[*map(str, row), '0', '0', '1'] for row in selected]}
+
+    http = CandleHTTP(okx, budget=8)
+    source = direct_ccxt(clear_data, 'okx', {'limit': 2}, 'ETH/USDT', 'spot', http)
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(hour_ms(PAST_DAY, 4), 'ms'))
+    wire_transcript(http, PAST_DAY)
+    assert_rows(actual, raw)
+    assert 3 <= len(http.calls) <= 8, http.calls
+
+
+def test_bybit_missing_first_opening_cost_is_window_independent(clear_data):
+    # Review MEDIUM: a single empty first slot must not cost a number of
+    # requests that grows with the page size. The bound is a generous finite
+    # budget for any bounded prefix survey, not a pinned algorithm.
+    raw = candle_rows(PAST_DAY, range(1, 24))
+    http = CandleHTTP(bybit_klines(raw), budget=40)
+    symbol = 'ETH/USDT:USDT'
+    source = direct_ccxt(clear_data, 'bybit', {'limit': 24}, symbol, 'linear', http)
+    actual = source.bars_online_request(
+        symbol, Timeframe.t1h, np.datetime64(hour_ms(PAST_DAY, 0), 'ms'),
+        np.datetime64(hour_ms(PAST_DAY, 23), 'ms'))
+    assert_rows(actual, raw)
+    transcript = wire_transcript(http, PAST_DAY)
+    assert len(http.calls) <= 8, transcript
