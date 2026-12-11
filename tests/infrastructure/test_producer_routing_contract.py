@@ -185,7 +185,7 @@ def test_bounded_run_executes_current_checkout_ids(bounded_ordinary_run):
 
 def test_bounded_run_leaves_no_routing_projection(bounded_ordinary_run):
     directory, report = bounded_ordinary_run
-    assert_no_history_artifacts(directory, ROOT)
+    assert_no_history_artifacts(directory)
     root = ET.parse(report).getroot()
     properties = [p.get("name", "") for p in root.iter("property")]
     assert not [name for name in properties if name.startswith("lti.")], \
@@ -215,7 +215,7 @@ def test_single_failing_node_does_not_cascade_to_foreign_ids(tmp_path):
         "the injected failure was not confined to its own node ID"
     assert not failed and not skipped, "a single fixture failure multiplied into foreign outcomes"
     assert not (tmp_path / "history-trap.txt").exists()
-    assert_no_history_artifacts(tmp_path, ROOT)
+    assert_no_history_artifacts(tmp_path)
 
 
 def test_source_contexts_collection_is_inert(tmp_path):
@@ -227,7 +227,7 @@ def test_source_contexts_collection_is_inert(tmp_path):
     require_success(result)
     assert not (tmp_path / "history-trap.txt").exists(), \
         "collecting source contexts executed a runner entry point"
-    assert_no_history_artifacts(tmp_path, ROOT)
+    assert_no_history_artifacts(tmp_path)
 
 
 def test_full_collection_only_resolves_to_existing_test_files(tmp_path):
@@ -246,3 +246,29 @@ def test_full_collection_only_resolves_to_existing_test_files(tmp_path):
         assert (ROOT / relative).is_file(), f"collected ID has no file in this checkout: {relative}"
     assert not any("deferred_zigzag.py" in relative for relative in files)
     assert_no_history_artifacts(tmp_path)
+
+
+def test_history_artifact_check_ignores_sidecars_outside_run_directory(tmp_path):
+    tox_directory = tmp_path / ".tox"
+    directory = tox_directory / "current-run"
+    directory.mkdir(parents=True)
+    (directory / "report.xml").write_text("<testsuites/>\n", encoding="utf-8")
+
+    for stale_directory in (tox_directory / "previous-run", tmp_path / "external-reports"):
+        stale_directory.mkdir()
+        (stale_directory / "report.xml.producer.json").write_text("{}\n", encoding="utf-8")
+
+    assert_no_history_artifacts(directory)
+
+
+@pytest.mark.parametrize("sidecar_directory", [".", "nested/reports"],
+                         ids=["next-to-junit", "nested"])
+def test_history_artifact_check_detects_sidecars_inside_run_directory(tmp_path, sidecar_directory):
+    directory = tmp_path / ".tox" / "current-run"
+    sidecar_parent = directory / sidecar_directory
+    sidecar_parent.mkdir(parents=True)
+    (directory / "report.xml").write_text("<testsuites/>\n", encoding="utf-8")
+    (sidecar_parent / "report.xml.producer.json").write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="ordinary run wrote a producer sidecar"):
+        assert_no_history_artifacts(directory)
