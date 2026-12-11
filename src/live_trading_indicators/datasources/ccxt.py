@@ -171,6 +171,8 @@ class CCXTSource(OnlineSource):
             # request can never survey more of the series than the answer is
             # judged against.
             params = {**self.exchange_params, 'paginate': False}
+            # A single-page probe does not use the paginator's call count.
+            params.pop('paginationCalls', None)
             paginate_mode, params_clean = (self._paginate_requested(params, exchange)
                                            if self._bounded_pages else (None, params))
             user_right = (self._resolve_user_right(params_clean, exchange)
