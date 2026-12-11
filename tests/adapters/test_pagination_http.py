@@ -1261,3 +1261,180 @@ def test_ccxt_binance_user_paginate_mode_honours_an_explicit_until(clear_data, s
         [('/api/v3/klines', i, 1000) for i in range(served)], transcript
     for _, _, query in http.calls:
         assert int(query['endTime']) == bound, query
+
+
+# The controls below pin the option-reading findings of the second
+# independent review. Every expected wire is the published base 946f228
+# transcript of the review controls, and every expected OHLCV comes from the
+# fixed raw rows, never from the candidate output.
+
+ABSENT = object()
+
+
+def pin_exchange_clock(exchange, monkeypatch, day, extra_days):
+    # Anchor the client clock so the Bitget recent/history cutoff belongs to
+    # the scenario instead of the machine time.
+    now = midnight_ms(day) + extra_days * 24 * HOUR
+    monkeypatch.setattr(exchange, 'milliseconds', lambda: now)
+
+
+def bitget_history_page(request):
+    host, path, query = request
+    assert (host, path) == ('api.bitget.com', '/api/v2/spot/market/history-candles'), request
+    assert set(query) == {'symbol', 'granularity', 'startTime', 'endTime', 'limit'}, query
+    assert query['symbol'] == 'ETHUSDT' and query['granularity'] == '1h', query
+    return (int(query['startTime']), int(query['endTime']), int(query['limit']))
+
+
+@pytest.mark.parametrize('cap_value,expected_pages', [
+    pytest.param(4, [(0, 4, 4), (4, 8, 4), (8, 9, 1)], id='integer-cap'),
+    pytest.param('4', [(0, 4, 4), (4, 8, 4), (8, 9, 1)], id='string-cap'),
+    pytest.param('four', [(0, 9, 9)], id='unreadable-cap'),
+    pytest.param(ABSENT, [(0, 9, 9)], id='absent-cap'),
+])
+def test_bitget_per_timeframe_cap_is_read_like_the_stock_number_resolver(
+        clear_data, monkeypatch, cap_value, expected_pages):
+    # CCXT 4.5.97 clamps Bitget pages through safe_integer of
+    # spot.maxLimitPerTimeframe[timeframe]: the string spelling behaves
+    # exactly like the integer one, and an unreadable value falls back to the
+    # endpoint capacity just like an absent key. The clock sits 100 days past
+    # the fixed raw, so the stock 60-day cutoff routes the read to history.
+    # The three pages with cap 4 and the single page without a cap are the
+    # published base transcripts for these inputs.
+    raw = candle_rows(PAST_DAY, range(9))
+    http = CandleHTTP(bitget_spot(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bitget', {'limit': 9}, 'ETH/USDT', 'spot', http)
+    pin_exchange_clock(source.exchange, monkeypatch, PAST_DAY, 100)
+    caps = (source.exchange.options['fetchOHLCV']
+            .setdefault('spot', {}).setdefault('maxLimitPerTimeframe', {}))
+    if cap_value is not ABSENT:
+        caps['1h'] = cap_value
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'),
+        np.datetime64(hour_ms(PAST_DAY, 8) + 1, 'ms'))
+    assert_rows(actual, raw)
+    assert [bitget_history_page(call) for call in http.calls] == \
+        [(hour_ms(PAST_DAY, start), hour_ms(PAST_DAY, end), limit)
+         for start, end, limit in expected_pages], http.calls
+    wire_transcript(http, PAST_DAY)
+
+
+def bitget_recent_page(request):
+    host, path, query = request
+    assert (host, path) == ('api.bitget.com', '/api/v2/spot/market/candles'), request
+    assert set(query) == {'symbol', 'granularity', 'startTime', 'endTime', 'limit'}, query
+    assert query['symbol'] == 'ETHUSDT' and query['granularity'] == '1h', query
+    return (int(query['startTime']), int(query['endTime']), int(query['limit']))
+
+
+@pytest.mark.parametrize('clock_days,age_value,route', [
+    pytest.param(100, 30, 'history', id='int-age-plus-100d'),
+    pytest.param(100, '30', 'history', id='string-age-plus-100d'),
+    pytest.param(40, ABSENT, 'recent', id='absent-age-plus-40d'),
+    pytest.param(40, 'thirty', 'recent', id='unreadable-age-plus-40d'),
+    pytest.param(40, 30, 'history', id='int-age-plus-40d'),
+])
+def test_bitget_recent_days_option_routes_like_the_stock_number_resolver(
+        clear_data, monkeypatch, clock_days, age_value, route):
+    # CCXT 4.5.97 switches a Bitget 1h read to the history endpoint through
+    # safe_integer of maxRecentDaysPerTimeframe['1h']: the string spelling
+    # must route like the integer one, and an unreadable value must behave
+    # exactly like an absent key. The unreadable and absent fallbacks stay on
+    # the recent route at clock +40 days with an inclusive end at 08:00,
+    # while a readable 30 at the same clock already picks one history query
+    # ending at 09:00; +100 days keeps both readable spellings on history.
+    # Each single wire is the published base transcript for these inputs.
+    raw = candle_rows(PAST_DAY, range(9))
+    http = CandleHTTP(bitget_spot(raw), budget=8)
+    source = direct_ccxt(clear_data, 'bitget', {'limit': 9}, 'ETH/USDT', 'spot', http)
+    pin_exchange_clock(source.exchange, monkeypatch, PAST_DAY, clock_days)
+    ages = source.exchange.options['fetchOHLCV'].setdefault('maxRecentDaysPerTimeframe', {})
+    if age_value is ABSENT:
+        ages.pop('1h', None)
+    else:
+        ages['1h'] = age_value
+    actual = source.bars_online_request(
+        'ETH/USDT', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'),
+        np.datetime64(hour_ms(PAST_DAY, 8) + 1, 'ms'))
+    assert_rows(actual, raw)
+    if route == 'history':
+        pages = [bitget_history_page(call) for call in http.calls]
+        expected = (hour_ms(PAST_DAY, 0), hour_ms(PAST_DAY, 9), 9)
+    else:
+        pages = [bitget_recent_page(call) for call in http.calls]
+        expected = (hour_ms(PAST_DAY, 0), hour_ms(PAST_DAY, 8), 9)
+    assert pages == [expected], http.calls
+    wire_transcript(http, PAST_DAY)
+
+
+def bitstamp_ohlc(rows):
+    # The v2 endpoint answers every opening inside the seconds window
+    # [start, end] that the very request carried, oldest first, and applies
+    # its own wire limit before the reply leaves the server.
+    def respond(path, query):
+        assert path == '/api/v2/ohlc/ethusd/', path
+        assert set(query) == {'step', 'start', 'end', 'limit', 'exclude_current_candle'}, query
+        assert query['step'] == '3600' and query['exclude_current_candle'] == 'true', query
+        start, end = int(query['start']), int(query['end'])
+        selected = [row for row in rows if start <= row[0] // 1000 <= end]
+        return {'data': {'pair': 'ETH/USD', 'ohlc': [
+            {'timestamp': str(row[0] // 1000), 'open': str(row[1]), 'high': str(row[2]),
+             'low': str(row[3]), 'close': str(row[4]), 'volume': str(row[5])}
+            for row in selected[:int(query['limit'])]]}}
+
+    return respond
+
+
+@pytest.mark.parametrize('default_paginate', [
+    pytest.param(ABSENT, id='option-absent'),
+    pytest.param('auto', id='option-unreadable-auto'),
+])
+def test_bitstamp_generic_path_never_validates_the_paginate_option_it_never_reads(
+        clear_data, default_paginate):
+    # Bitstamp's own fetch_ohlcv never reads `paginate`, so a client-wide
+    # defaultPaginate that is not a boolean may not stop LTI's generic plan
+    # before HTTP. Both spellings must return the same four candles over the
+    # same two-second-window wire as the base 946f228 transcript, with the
+    # caller's own exclude_current_candle flag untouched and no pagination key
+    # ever reaching the wire.
+    raw = candle_rows(PAST_DAY, range(4))
+    http = CandleHTTP(bitstamp_ohlc(raw), budget=3)
+    source = direct_ccxt(clear_data, 'bitstamp',
+                         {'limit': 2, 'exclude_current_candle': 'true'},
+                         'ETH/USD', 'spot', http, market_id='ethusd')
+    if default_paginate is not ABSENT:
+        source.exchange.options.setdefault('fetchOHLCV', {})['defaultPaginate'] = default_paginate
+    actual = source.bars_online_request(
+        'ETH/USD', Timeframe.t1h,
+        np.datetime64(hour_ms(PAST_DAY, 0), 'ms'),
+        np.datetime64(hour_ms(PAST_DAY, 3) + 1, 'ms'))
+    assert_rows(actual, raw)
+    pages = [(host, path, tuple(int(query[key]) for key in ('start', 'end', 'limit')))
+             for host, path, query in http.calls]
+    assert pages == [
+        ('www.bitstamp.net', '/api/v2/ohlc/ethusd/', (1704067200, 1704074399, 2)),
+        ('www.bitstamp.net', '/api/v2/ohlc/ethusd/', (1704074400, 1704081599, 2)),
+    ], http.calls
+
+
+def test_binance_unreadable_default_paginate_fails_like_the_stock_call(clear_data):
+    # Parity control on a modelled route: with a non-boolean client-wide
+    # defaultPaginate, LTI must surface exactly the ccxt.BadRequest that the
+    # real prepared Binance client raises for the same option, before any
+    # candle request. The local server carries a zero budget, so any HTTP
+    # attempt from either call fails the test instead of answering.
+    http = CandleHTTP(binance_klines(candle_rows(PAST_DAY, range(4))), budget=0)
+    source = direct_ccxt(clear_data, 'binance', {'limit': 1}, 'ETH/USDT', 'spot', http)
+    source.exchange.options.setdefault('fetchOHLCV', {})['defaultPaginate'] = 'auto'
+    with pytest.raises(ccxt.BadRequest) as lti_failure:
+        source.bars_online_request(
+            'ETH/USDT', Timeframe.t1h,
+            np.datetime64(hour_ms(PAST_DAY, 0), 'ms'), np.datetime64(hour_ms(PAST_DAY, 3), 'ms'))
+    assert not http.calls, http.calls
+    with pytest.raises(ccxt.BadRequest) as stock_failure:
+        source.exchange.fetch_ohlcv('ETH/USDT', '1h', hour_ms(PAST_DAY, 0), 2)
+    assert not http.calls, http.calls
+    assert 'paginate' in str(lti_failure.value)
+    assert str(lti_failure.value) == str(stock_failure.value)
