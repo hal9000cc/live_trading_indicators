@@ -1382,3 +1382,27 @@ def test_fix2_underflow_in_bands_preserves_finite_percent_and_policy(policy):
         assert np.geterr() == before
     np.testing.assert_array_equal(np.isnan(out.bbtrend), np.isnan(expected))
     np.testing.assert_allclose(out.bbtrend, expected, atol=ATOL, rtol=RTOL, equal_nan=True)
+
+
+def test_bands_preserve_adjacent_large_price_width_around_a_gap():
+    level = 1e14
+    step = math.ulp(level)
+    closes = [level, math.nextafter(level, math.inf), math.nan, level, level]
+    pool = offline_pool(valid_ohlc(closes), restore_empty_bars=False)
+    result = pool.BollingerBands(period=2, deviation=4)
+    np.testing.assert_array_equal(np.isnan(result.mid_line), [True, False, True, True, False])
+    # The half-step midpoint rounds to level, while four population stds are two steps.
+    np.testing.assert_array_equal(result.up_line, [math.nan, level + 2 * step,
+                                                   math.nan, math.nan, level])
+    np.testing.assert_array_equal(result.down_line, [math.nan, level - 2 * step,
+                                                     math.nan, math.nan, level])
+
+
+def test_bbtrend_retains_width_when_squared_deviations_are_subnormal():
+    volumes = [value * 2.0**-538 for value in (2.0, 5.0, 5.0, 2.0, 2.0)]
+    pool = offline_pool(volume_frame(volumes))
+    result = pool.BBTrend(period_short=1, period_long=2, deviation=0.5, value='volume')
+    expected = bbtrend_oracle(volumes, 1, 2, 0.5)
+    np.testing.assert_array_equal(np.isnan(result.bbtrend), [True, False, False, False, False])
+    assert expected[1] > 0 > expected[3]
+    assert not series_problems(result.bbtrend, arr(expected))

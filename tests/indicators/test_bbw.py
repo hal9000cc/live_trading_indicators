@@ -1362,3 +1362,18 @@ def test_nan_at_warmup_boundary_holds_the_previous_published_value(high_length, 
             np.testing.assert_array_equal(getattr(result[2:], name), expected[2:])
         else:
             assert name not in result.data
+
+
+def test_bbw_retains_width_when_squared_deviations_are_subnormal():
+    unit = 2.0**-538
+    source = np.array([2.0, 5.0, 5.0, np.nan, 2.0, 5.0]) * unit
+    frame = volume_frame(np.ones(source.size))
+    frame.loc[:, ['open', 'high', 'low', 'close']] = source[:, None].repeat(4, axis=1)
+    pool = offline_pool(frame, restore_empty_bars=False)
+    np.testing.assert_array_equal(pool.OHLCV.full_data(None, pool.offline_timeframe).close,
+                                  source)
+    result = pool.BBW(period=2, deviation=2).bbw
+    np.testing.assert_array_equal(np.isnan(result), [True, False, False, True, True, False])
+    # Each mixed pair has mid 3.5 * unit and band distance 6 * unit.
+    np.testing.assert_allclose(result[[1, 2, 5]], [1200 / 7, 0.0, 1200 / 7],
+                               rtol=1e-14, atol=0)

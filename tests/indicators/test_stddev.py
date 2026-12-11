@@ -33,6 +33,7 @@ import live_trading_indicators as lti
 from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
 from live_trading_indicators.indicators_set import Indicators
 from live_trading_indicators.indicators_set.BollingerBands import calc_std_deviations
+from live_trading_indicators.rolling_statistics import calc_std_deviations_skip_nan
 from support.source import LocalSource
 
 SYMBOL = 'stddev/test'
@@ -1212,3 +1213,84 @@ def test_legacy_bands_multidimensional_windows_preserve_flattened_std(shape, lay
         np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0, equal_nan=True)
     assert values.tobytes() == before
     assert not values.flags.writeable
+
+
+@pytest.mark.parametrize('ddof', [0, 1])
+def test_stddev_recovers_adjacent_price_spread_when_outlier_leaves(ddof):
+    level = 1e14
+    neighbor = math.nextafter(level, math.inf)
+    closes = [math.nan, level + 2.0**40, level, math.nan, neighbor, level,
+              math.nan, level, level, level]
+    pool = offline_pool(make_frame(closes=closes), restore_empty_bars=False)
+    np.testing.assert_array_equal(offline_ohlcv(pool).close, closes)
+    actual = pool.StdDev(period=3, ddof=ddof).stddev
+    expected = std_oracle(closes, 3, ddof)
+    np.testing.assert_array_equal(np.isnan(actual), [True] * 4 + [False] * 6)
+    assert 0 < expected[5] < math.ulp(level)
+    np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
+    assert actual[6] == actual[5]
+    np.testing.assert_array_equal(actual[-2:], [0.0, 0.0])
+
+
+@pytest.mark.parametrize('pair', [
+    pytest.param((0.0, 3 * 2.0**-538), id='subnormal-squares'),
+    pytest.param((0.0, 3 * 2.0**-600), id='squares-round-to-zero'),
+    pytest.param((0.0, 16 * math.ulp(0.0)), id='subnormal-std'),
+    pytest.param((0.0, 1e200), id='squares-overflow'),
+    pytest.param((-1e308, 1e308), id='opposite-finite-extremes'),
+])
+def test_rolling_helpers_preserve_representable_std_across_exponents(pair):
+    left, right = pair
+    source = np.array([left, right, math.nan, right, right])
+    expected_std = statistics.pstdev(pair)
+    assert 0 < expected_std < math.inf
+    consecutive = calc_std_deviations(source, 2)
+    np.testing.assert_array_equal(np.isnan(consecutive), [True, False, True, True, False])
+    np.testing.assert_allclose(consecutive[[1, 4]], [expected_std, 0.0], rtol=1e-14, atol=0)
+
+    for ddof in (0, 1):
+        expected = std_oracle(source, 2, ddof)
+        skipped = calc_std_deviations_skip_nan(source, 2, ddof)
+        np.testing.assert_array_equal(np.isnan(skipped), [True, False, False, False, False])
+        np.testing.assert_allclose(skipped, expected, rtol=1e-14, atol=0)
+
+
+def test_rolling_skip_distinguishes_overflow_from_an_invalid_divisor():
+    maximum = float.fromhex('0x1.fffffffffffffp+1023')
+    source = np.array([-maximum, maximum, math.nan, maximum])
+    actual = calc_std_deviations_skip_nan(source, 2, 1)
+    np.testing.assert_array_equal(actual, [math.nan, math.inf, math.inf, 0.0])
+    for ddof in (2, 3):
+        assert np.isnan(calc_std_deviations_skip_nan(source, 2, ddof)).all()
+
+
+@pytest.mark.parametrize('dtype, tape', [
+    (np.float64, [1e14, math.nextafter(1e14, math.inf), math.nan, 1e14, 1e14]),
+    (np.float32, [8.0, 8.000001, math.nan, 9.0, 9.0]),
+    (np.uint64, [2**63, 2**64 - 4096, 2**63, 4096, 0]),
+    (np.int64, [-2**63, 2**63 - 4096, -2**63, 4096, 0]),
+])
+def test_bands_helper_accepts_negative_stride_readonly_vectors(dtype, tape):
+    storage = np.array(tape, dtype=dtype)
+    source = storage[::-1]
+    source.flags.writeable = False
+    result = calc_std_deviations(values=source, period=2)
+    expected = legacy_std_oracle(source, 2)
+    assert result.dtype == np.float64 and result.shape == source.shape
+    np.testing.assert_array_equal(np.isnan(result), np.isnan(expected))
+    np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0)
+    np.testing.assert_array_equal(storage, np.array(tape, dtype=dtype))
+    assert not source.flags.writeable
+
+
+def test_bands_helper_flattens_negative_stride_windows_with_nan():
+    storage = np.array([[1.0, 4.0, 12.0], [3.0, math.nan, 8.0],
+                        [11.0, 7.0, 5.0], [10.0, 2.0, 6.0]])
+    source = storage[::-1, ::-1]
+    source.flags.writeable = False
+    expected = [math.nan, statistics.pstdev([6.0, 2.0, 10.0, 5.0, 7.0, 11.0]),
+                math.nan, math.nan]
+    result = calc_std_deviations(source, 2)
+    assert result.dtype == np.float64 and result.shape == (4,)
+    np.testing.assert_array_equal(np.isnan(result), [True, False, True, True])
+    np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0)
