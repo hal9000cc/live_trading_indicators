@@ -375,12 +375,20 @@ class CCXTSource(OnlineSource):
 
                 logging.info(f'Download using {self.datasource_name()} symbol {symbol} timeframe {timeframe!s} from {since_time}, bars: {n_bars}')
 
-                # Only openings inside the page the wire actually bound belong
-                # to the result, to the cursor and to the page diagnostics. A
-                # page without a wire right bound keeps its own surveyed lower
-                # edge at the requested opening and its upper edge inside the
-                # user window, as on the base path.
-                page_upper = page_end if right is not None else time_end
+                # Only openings inside the page the wire actually surveyed
+                # belong to the result, to the cursor and to the page
+                # diagnostics. With a plan right bound the edge is that bound;
+                # on a generic wire CCXT itself maps (since, limit) onto the
+                # endpoint window (okx: since - 1ms < row < since + limit * TF),
+                # so the planned page end is the real surveyed edge. The
+                # deterministic paginator owns its internal window, and the
+                # calendar grid has no millisecond page end to vouch for.
+                if right is not None:
+                    page_upper = page_end
+                elif user_paginates or timeframe.is_calendar:
+                    page_upper = time_end
+                else:
+                    page_upper = page_end
                 page_rows = []
                 for row in downloaded_ohlcv:
                     open_time = np.datetime64(int(row[0]), 'ms').astype(TIME_TYPE)
