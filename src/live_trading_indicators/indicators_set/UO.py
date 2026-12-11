@@ -47,6 +47,89 @@ def _period(name, value):
     return int(value)
 
 
+@njit(inline='always')
+def _add_compensated(total, correction, value):
+    updated = total + value
+    if abs(total) >= abs(value):
+        correction += (total - updated) + value
+    else:
+        correction += (value - updated) + total
+    return updated, correction
+
+
+@njit(cache=True)
+def _ring_uo(high, low, close, periods):
+    n_bars = len(close)
+    result = np.full(n_bars, np.nan, dtype=np.float64)
+    offsets = (0, periods[0], periods[0] + periods[1])
+    rings = np.empty((2, sum(periods)), dtype=np.float64)
+    counts = np.zeros((2, 3), dtype=np.int64)
+    slots = np.zeros((2, 3), dtype=np.int64)
+    totals = np.zeros((2, 3), dtype=np.float64)
+    corrections = np.zeros((2, 3), dtype=np.float64)
+    nonzero_counts = np.zeros((2, 3), dtype=np.int64)
+    smallest = np.full(2, np.inf, dtype=np.float64)
+    largest = np.zeros(2, dtype=np.float64)
+
+    # Bar zero has no previous close. BP and TR may have different gaps on later bars.
+    for index in range(1, n_bars):
+        previous = close[index - 1]
+        lower = np.minimum(low[index], previous)
+        values = (close[index] - lower, np.maximum(high[index], previous) - lower)
+        for series in range(2):
+            value = values[series]
+            if np.isnan(value):
+                continue
+            if value != 0.0:
+                # Bound cancellation within each series and the scale of their ratios.
+                if value < 2.0 ** -400 or value > 2.0 ** 400:
+                    return None
+                smallest[series] = min(smallest[series], value)
+                largest[series] = max(largest[series], value)
+                if largest[series] > smallest[series] * 2.0 ** 24:
+                    return None
+
+            for window in range(3):
+                period = periods[window]
+                slot = slots[series, window]
+                start = offsets[window]
+                position = start + slot
+                total = totals[series, window]
+                correction = corrections[series, window]
+                if counts[series, window] == period:
+                    outgoing = rings[series, position]
+                    total, correction = _add_compensated(total, correction, -outgoing)
+                    nonzero_counts[series, window] -= outgoing != 0.0
+                else:
+                    counts[series, window] += 1
+                rings[series, position] = value
+                nonzero_counts[series, window] += value != 0.0
+                total, correction = _add_compensated(total, correction, value)
+
+                wrapped = slot + 1 == period
+                if nonzero_counts[series, window] == 0:
+                    total, correction = 0.0, 0.0
+                elif wrapped:
+                    # Bound accumulated error by rebuilding once per full turn.
+                    total, correction = 0.0, 0.0
+                    for position in range(start, start + period):
+                        total, correction = _add_compensated(total, correction, rings[series, position])
+                totals[series, window] = total
+                corrections[series, window] = correction
+                slots[series, window] = 0 if wrapped else slot + 1
+
+        weighted = 0.0
+        for window in range(3):
+            denominator = totals[1, window] + corrections[1, window]
+            if counts[0, window] != periods[window] or counts[1, window] != periods[window] or denominator <= 0.0:
+                break
+            numerator = totals[0, window] + corrections[0, window]
+            weighted += (4 >> window) * (numerator / denominator)
+        else:
+            result[index] = weighted * 100.0 / 7.0
+    return result
+
+
 @njit(cache=True)
 def _pine_sum(source, period):
 
@@ -132,15 +215,7 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end,
         time_begin, time_end)
 
 
-def _calculate(indicators, symbol, timeframe, out_for_grow,
-               period_fast=7, period_mid=14, period_slow=28):
-
-    ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
-
-    high = ohlcv.high
-    low = ohlcv.low
-    close = ohlcv.close
-
+def _stable_uo(high, low, close, periods):
     # The previous close is unknown on the very first bar of the whole history, so its
     # borders, and with them BP and TR, stay NaN there. NumPy minimum and maximum carry
     # a missing bar or a missing close into both borders of that bar.
@@ -152,14 +227,23 @@ def _calculate(indicators, symbol, timeframe, out_for_grow,
         bp = np.ascontiguousarray(close - lower)
         tr = np.ascontiguousarray(upper - lower)
 
-    n_bars = len(ohlcv.time)
-    a_fast = _window_fraction(bp, tr, period_fast, n_bars)
-    a_mid = _window_fraction(bp, tr, period_mid, n_bars)
-    a_slow = _window_fraction(bp, tr, period_slow, n_bars)
+    return _weighted_percentage(*(_window_fraction(bp, tr, period, len(close)) for period in periods))
 
-    # Weights 4, 2 and 1 belong to the argument names, not to the period magnitudes.
-    # Keep the computed row without clipping, including independently aligned gaps.
-    uo = _weighted_percentage(a_fast, a_mid, a_slow)
+
+def _calculate(indicators, symbol, timeframe, out_for_grow,
+               period_fast=7, period_mid=14, period_slow=28):
+
+    ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
+    periods = (period_fast, period_mid, period_slow)
+    n_bars = len(ohlcv.time)
+    # Only bars after the first can fill a window. Keep arbitrarily large Python
+    # periods out of the JIT and avoid allocating rings for impossible warmup.
+    if max(periods) >= n_bars:
+        uo = np.full(n_bars, np.nan, dtype=np.float64)
+    else:
+        uo = _ring_uo(ohlcv.high, ohlcv.low, ohlcv.close, periods)
+        if uo is None:
+            uo = _stable_uo(ohlcv.high, ohlcv.low, ohlcv.close, periods)
     assert uo.dtype == np.float64
 
     return IndicatorData({
