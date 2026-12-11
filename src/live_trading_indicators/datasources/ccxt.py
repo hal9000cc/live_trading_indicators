@@ -1,8 +1,11 @@
 import numpy as np
 import logging
+import re
 import time
 from copy import copy, deepcopy
 from requests import Session
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from packaging import version
 import ccxt
 from ..exceptions import *
@@ -46,6 +49,105 @@ BITGET_HISTORY_MAX_SPAN = 90 * MILLISECONDS_IN_DAY  # contract start-end window 
 
 HISTORY_START = '2010-01-01'
 
+# Controls of CCXT's delegated paginator as read by the 4.5.97 fetchOHLCV
+# option machinery and fetchPaginatedCallDeterministic: a single-page probe
+# forces pagination off, so none of these keys may reach a candle wire. The
+# 'default…' spellings belong to the same resolver. Transport retry options
+# (maxRetriesOnFailure, maxRetriesOnFailureDelay) are a separate group and
+# stay untouched.
+PAGINATOR_CONTROL_KEYS = frozenset(('paginationCalls', 'maxEntriesPerRequest', 'maxRetries',
+                                    'paginationDirection', 'useHistoryEndpointForPagination'))
+PAGINATOR_CONTROL_PARAMS = frozenset(
+    key for control in PAGINATOR_CONTROL_KEYS
+    for key in (control, 'default' + control[:1].upper() + control[1:]))
+
+# Routes whose 4.5.97 fetchOHLCV reads the `paginate` option through the
+# standard resolver and therefore consumes it from the request. Only those
+# may be given LTI's forced-off flag: a route like Bitstamp never reads the
+# option, so an injected flag would become a new wire field.
+PAGINATE_CONSUMING_PROBE_ROUTES = frozenset(CANDLE_BOUND_PAGE_EXCHANGES) | {'gate', 'kraken'}
+
+# Read and consumed by CCXT's fetch2 transport machinery before the request
+# is signed: these spellings may appear at the dispatch seam but can never
+# reach the wire and cannot select a series.
+PROBE_TRANSPORT_NEUTRAL_KEYS = frozenset(('maxRetriesOnFailure', 'defaultMaxRetriesOnFailure',
+                                          'maxRetriesOnFailureDelay',
+                                          'defaultMaxRetriesOnFailureDelay'))
+
+# Candle routes whose exact request shape in CCXT 4.5.97 is studied well
+# enough to confirm the dispatched market, source timeframe and candle type
+# after CCXT has extended the user params over the built request. A reply on
+# any other route is served through the untouched compatible call but never
+# becomes a bounds witness.
+PROBE_IDENTITY_ROUTES = ('bitget', 'binance', 'binanceusdm', 'binancecoinm',
+                         'bybit', 'okx', 'kraken', 'gate', 'bitstamp')
+
+_MINUTE_MS = 60 * 1000
+_HOUR_MS = 60 * _MINUTE_MS
+_DAY_MS = 24 * _HOUR_MS
+_WEEK_MS = 7 * _DAY_MS
+
+# Timeframes whose dispatch code is not a fixed duration; their only accepted
+# spellings are the requested label and the exchange's canonical unit letter.
+_PROBE_MONTH_CODES = frozenset(('M', '1M', '1Mutc', '43200', '30d'))
+
+
+def _probe_timeframe_code_ms(code, bare_minutes):
+    # Parses one dispatched timeframe code into milliseconds, or None when
+    # the value is not a recognised fixed duration. `bare_minutes` covers the
+    # plain minute counts of Bybit and Kraken; Bitget's '30min', OKX's '1H',
+    # Binance's '1h' and Gate's '7d' share the number-plus-unit grammar, and
+    # the 'utc' suffix marks UTC-timed day buckets. Months are calendar
+    # units and never parse here.
+    text = str(code)
+    if text.endswith('utc'):
+        text = text[:-3]
+    match = re.fullmatch(r'(\d+)(min|s|m|h|H|d|D|w|W|M)?', text)
+    if match is None:
+        return None
+    amount = int(match.group(1))
+    unit = match.group(2)
+    if unit is None:
+        return amount * _MINUTE_MS if bare_minutes else None
+    if unit == 'min':
+        return amount * _MINUTE_MS
+    if unit == 's':
+        return amount * 1000
+    if unit == 'm':
+        return amount * _MINUTE_MS
+    if unit == 'h' or unit == 'H':
+        return amount * _HOUR_MS
+    if unit == 'd' or unit == 'D':
+        return amount * _DAY_MS
+    if unit == 'w' or unit == 'W':
+        return amount * _WEEK_MS
+    return None  # 'M' months have no fixed millisecond length
+
+
+def _probe_timeframe_acceptable_codes(timeframe_map, label, timeframe, bare_minutes):
+    # A dispatched timeframe selector proves the requested source timeframe
+    # only when it equals the requested label or the client's own map value
+    # for that label, and that value still denotes the same duration. A
+    # mutated map pointing the label at another period or at an unreadable
+    # value leaves the answer unproven instead of vouching for the series.
+    codes = {str(label)}
+    if not isinstance(timeframe_map, dict):
+        return codes
+    mapped = timeframe_map.get(str(label))
+    if mapped is None:
+        return codes
+    text = str(mapped)
+    if timeframe.is_calendar:
+        stem = text[:-3] if text.endswith('utc') else text
+        if (timeframe == Timeframe.t1M and (text == str(label) or stem in _PROBE_MONTH_CODES
+                                            or stem == str(label))):
+            codes.add(text)
+        return codes
+    milliseconds = _probe_timeframe_code_ms(text, bare_minutes)
+    if milliseconds is not None and milliseconds == timeframe.value:
+        codes.add(text)
+    return codes
+
 _HISTORY_SPOT_STRATEGIES = {
     ('binance', 'spot'): binance_spot_bounds,
     ('bybit', 'spot'): bybit_spot_bounds,
@@ -54,6 +156,39 @@ _HISTORY_SPOT_STRATEGIES = {
 
 class _HistoryRequestBudgetExhausted(Exception):
     pass
+
+
+class _ProbeDispatchBlocked(Exception):
+    # Raised from inside a local validation pass instead of letting the
+    # cloned transport start a real send; never a proof, never a budget unit.
+    pass
+
+
+class _TransportSendGuard:
+    # One physical HTTP budget for the cloned transport of a single bounds
+    # call. Every mounted adapter send reserves a unit before delegating, so
+    # redirect hops, CCXT's own retries and failed attempts all draw from the
+    # same counter and the refused send never reaches the network. During the
+    # local validation pass of an excluded edge no send may start at all.
+    def __init__(self, budget):
+        self.remaining = budget
+        self.exhausted = False
+        self.dry = False
+
+    def reserve(self):
+        if self.dry:
+            raise _ProbeDispatchBlocked('bounds validation pass blocks the transport')
+        if self.remaining <= 0:
+            self.exhausted = True
+            raise _HistoryRequestBudgetExhausted()
+        self.remaining -= 1
+
+    def guard(self, adapter_send):
+        def guarded_send(request, *args, **kwargs):
+            self.reserve()
+            return adapter_send(request, *args, **kwargs)
+
+        return guarded_send
 
 if version.parse(ccxt.__version__) < version.parse(CCXT_VERSION_REQUIRED):
     raise LTIException(f'Requires a version of ccxt at least {CCXT_VERSION_REQUIRED}')
@@ -134,8 +269,9 @@ class CCXTSource(OnlineSource):
         return strategy(probe, timeframe, time_begin, time_end, self._history_left, key, observed_at)
 
     def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end):
-        # Generic market discovery may paginate internally. Account for real
-        # requests, keeping CCXT's normal OHLCV settings and markets separate.
+        # Generic market discovery may paginate internally. Every physical
+        # send of the cloned transport pays into one shared budget, keeping
+        # CCXT's normal OHLCV settings and markets separate.
         exchange = copy(self.exchange)
         # CCXT's destructor closes its session. A copied exchange must own a
         # separate transport, including when discovery or a probe raises.
@@ -144,19 +280,28 @@ class CCXTSource(OnlineSource):
             exchange.session = Session()
             exchange.session.__setstate__(deepcopy(self.exchange.session.__getstate__()))
         exchange.options = deepcopy(exchange.options)
+        # A fetch-history log on the source client must not absorb entries
+        # recorded by the throw-away clone, in either direction.
+        if isinstance(getattr(exchange, 'fetch_history_cache', None), list):
+            exchange.fetch_history_cache = list(exchange.fetch_history_cache)
+        guard = _TransportSendGuard(BUDGET)
+        if self.exchange.session is not None:
+            self._meter_cloned_transport(exchange.session, guard)
         if self._history_request_timeout is not None:
             exchange.timeout = min(exchange.timeout, int(float(self._history_request_timeout) * 1000))
-        fetch = exchange.fetch
-        remaining = BUDGET
 
-        def bounded_fetch(*args, **kwargs):
-            nonlocal remaining
-            if not remaining:
-                raise _HistoryRequestBudgetExhausted()
-            remaining -= 1
-            return fetch(*args, **kwargs)
+        # Observation of the actual dispatch: every implicit endpoint funnels
+        # its final merged params through the instance-level request seam,
+        # after the endpoint has extended them over its built request.
+        dispatched = []
+        real_request = exchange.request
 
-        exchange.fetch = bounded_fetch
+        def recording_request(path, *args, **kwargs):
+            params = args[2] if len(args) > 2 else kwargs.get('params')
+            dispatched.append((path, dict(params) if isinstance(params, dict) else params))
+            return real_request(path, *args, **kwargs)
+
+        exchange.request = recording_request
         try:
             exchange.load_markets()
             exchange.market(symbol)
@@ -170,11 +315,17 @@ class CCXTSource(OnlineSource):
             # page limit also stays inside the window the probe declared, so the
             # request can never survey more of the series than the answer is
             # judged against.
-            params = {**self.exchange_params, 'paginate': False}
-            # A single-page probe does not use the paginator's call count.
-            params.pop('paginationCalls', None)
-            paginate_mode, params_clean = (self._paginate_requested(params, exchange)
-                                           if self._bounded_pages else (None, params))
+            base_params = dict(self.exchange_params)
+            if self.exchange_name in PAGINATE_CONSUMING_PROBE_ROUTES:
+                base_params['paginate'] = False
+            paginate_mode, params_clean = (self._paginate_requested(base_params, exchange)
+                                           if self.exchange_name in PAGINATE_CONSUMING_PROBE_ROUTES
+                                           else (None, base_params))
+            # One copy feeds planning and every probe fetch: the controls of
+            # the paginator the probe never runs are gone from the wire, and
+            # what stays is the caller's own compatible call.
+            params_clean = {key: value for key, value in params_clean.items()
+                            if key not in PAGINATOR_CONTROL_PARAMS}
             user_right = (self._resolve_user_right(params_clean, exchange)
                           if self._bounded_pages and paginate_mode is False else None)
 
@@ -197,26 +348,88 @@ class CCXTSource(OnlineSource):
                         # The effective right bound stops before this opening: the
                         # page this client would answer is empty by construction,
                         # and an unbounded request could only report a shifted one.
+                        # CCXT's own local validation still runs on the blocked
+                        # clone, so stock parameter errors stay visible as errors.
+                        self._dry_validate_edge(exchange, guard, symbol, ccxt_timeframe,
+                                                start, limit, params_clean)
                         return []
                 if planned is None:
-                    page_params, wire_limit = dict(params), limit
+                    page_params, wire_limit = dict(params_clean), limit
                 else:
                     planned_limit, fields, bound, _ = planned
                     # The probe page never grows past the opening set the caller
                     # asked for, and a degenerate source limit cannot zero it.
                     wire_limit = min(limit, max(1, planned_limit))
-                    page_params = dict(params)
+                    page_params = dict(params_clean)
                     for edge_field in fields:
                         page_params[edge_field] = bound
-                return exchange.fetch_ohlcv(symbol, ccxt_timeframe, start, wire_limit,
-                                           params=page_params)
+                expectation = (self._probe_dispatch_expectation(
+                    exchange, symbol, tf, ccxt_timeframe, start, wire_limit,
+                    planned, page_params)
+                    if self.exchange_name in PROBE_IDENTITY_ROUTES else None)
+                dispatched.clear()
+                ohlcv = exchange.fetch_ohlcv(symbol, ccxt_timeframe, start, wire_limit,
+                                             params=page_params)
+                # A reply is a witness only when the request CCXT actually
+                # dispatched carried this market, source timeframe, candle
+                # type and page edge; a foreign or unconfirmed series stays
+                # unknown no matter how well its timestamps fit the window.
+                if expectation is None or not self._dispatch_proves_series(expectation,
+                                                                           dispatched):
+                    return []
+                return ohlcv
 
-            return exact_bounds(Probe(request), timeframe, time_begin, time_end)
+            result = exact_bounds(Probe(request), timeframe, time_begin, time_end)
+            if guard.exhausted:
+                # A refused send means CCXT saw an incomplete exchange.
+                return UNKNOWN
+            return result
         except _HistoryRequestBudgetExhausted:
             return UNKNOWN
         finally:
             exchange.close()
             exchange.session = None
+
+    @staticmethod
+    def _meter_cloned_transport(session, guard):
+        # Wrap the send of every cloned mounted adapter exactly once, before
+        # discovery starts, so requests followed from a redirect or issued
+        # through response.connection draw from the same counter. A cloned
+        # standard HTTPAdapter must not repeat inside one counted send either;
+        # the originals and their mounts stay as their owner configured them.
+        guarded = set()
+        for adapter in list(session.adapters.values()):
+            if id(adapter) in guarded:
+                continue
+            guarded.add(id(adapter))
+            if isinstance(adapter, HTTPAdapter):
+                adapter.max_retries = Retry(0, read=False)
+            adapter.send = guard.guard(adapter.send)
+
+    def _dry_validate_edge(self, exchange, guard, symbol, ccxt_timeframe, start_ms, limit,
+                           probe_params):
+        # The page plan excludes this opening, so no candle request may leave
+        # the clone. The original call still runs through CCXT so its local
+        # parameter validation raises exactly as in a direct call; reaching
+        # the blocked dispatch means the parameters are fine and the edge is
+        # simply unprovable under this cutoff. Dry flags, UTA-style caches and
+        # option writes live only for this call, keeping later probes honest.
+        saved_options = deepcopy(exchange.options)
+        saved_cache = getattr(exchange, 'fetch_history_cache', None)
+        scratch_cache = list(saved_cache) if isinstance(saved_cache, list) else None
+        if scratch_cache is not None:
+            exchange.fetch_history_cache = scratch_cache
+        guard.dry = True
+        try:
+            exchange.fetch_ohlcv(symbol, ccxt_timeframe, start_ms, limit,
+                                 params=dict(probe_params))
+        except _ProbeDispatchBlocked:
+            pass
+        finally:
+            guard.dry = False
+            exchange.options = saved_options
+            if scratch_cache is not None:
+                exchange.fetch_history_cache = saved_cache
 
     def _history_bounds_spot_market(self, symbol):
         if (self.exchange_name, 'spot') not in _HISTORY_SPOT_STRATEGIES:
@@ -520,6 +733,209 @@ class CCXTSource(OnlineSource):
         else:
             bound = since_ms + limit * tf
         return limit, fields, bound, inclusive
+
+    def _probe_dispatch_expectation(self, exchange, symbol, timeframe, ccxt_timeframe,
+                                    start_ms, wire_limit, planned, probe_params):
+        # Builds the accepted shape of one candle dispatch for this client:
+        # (endpoint paths, pinned selector values, accepted parameter keys,
+        # whether caller extras keep the route compatible). None means the
+        # route combination is not verified, so the answer proves nothing.
+        # `pins` values are sets of accepted strings, or None for "absent".
+        name = self.exchange_name
+        market = exchange.market(symbol)
+        price = probe_params.get('price')
+        price = price if isinstance(price, str) else None
+        bound = planned[2] if planned is not None else None
+        seconds = None if timeframe.is_calendar else timeframe.value // 1000
+        if name == 'bitget':
+            return self._bitget_dispatch_expectation(exchange, market, timeframe,
+                                                     ccxt_timeframe, start_ms, wire_limit,
+                                                     planned, bound, price, probe_params)
+        if name in ('binance', 'binanceusdm', 'binancecoinm'):
+            if price is None:
+                paths = {'klines'}
+            elif price == 'mark' and market.get('spot') is True:
+                paths = {'klines'}  # the route ignores price on spot and serves trade candles
+            elif price == 'mark' and (market.get('linear') is True
+                                      or market.get('inverse') is True):
+                paths = {'markPriceKlines'}
+            else:
+                return None  # index spellings move to other keys and endpoints
+            pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)},
+                    'interval': _probe_timeframe_acceptable_codes(exchange.timeframes,
+                                                                  ccxt_timeframe,
+                                                                  timeframe, False)}
+            if bound is not None:
+                pins['startTime'] = {str(start_ms)}
+                pins['endTime'] = {str(bound)}
+            return paths, pins, {'symbol', 'interval', 'startTime', 'endTime', 'limit'}, False
+        if name == 'bybit':
+            if market.get('spot') is True:
+                category, paths = 'spot', {'v5/market/kline'}
+            elif market.get('linear') is True:
+                category = 'linear'
+            elif market.get('inverse') is True:
+                category = 'inverse'
+            else:
+                return None
+            if category != 'spot':
+                paths = {None: 'v5/market/kline', 'mark': 'v5/market/mark-price-kline',
+                         'index': 'v5/market/index-price-kline'}.get(price)
+                if paths is None:
+                    return None
+                paths = {paths}
+            pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)}, 'category': {category},
+                    'interval': _probe_timeframe_acceptable_codes(exchange.timeframes,
+                                                                  ccxt_timeframe,
+                                                                  timeframe, True)}
+            if bound is not None:
+                pins['start'] = {str(start_ms)}
+                pins['end'] = {str(bound)}
+            return (paths, pins,
+                    {'symbol', 'interval', 'start', 'end', 'limit', 'category', 'price'}, False)
+        if name == 'okx':
+            paths = {None: ('market/candles', 'market/history-candles'),
+                     'mark': ('market/mark-price-candles',
+                              'market/history-mark-price-candles')}.get(price)
+            if paths is None:
+                return None
+            codes = _probe_timeframe_acceptable_codes(exchange.timeframes, ccxt_timeframe,
+                                                      timeframe, False)
+            if not timeframe.is_calendar:
+                codes |= {code + 'utc' for code in codes}
+            pins = {'instId': {market['id']}, 'bar': codes, 'limit': {str(wire_limit)}}
+            if bound is not None and start_ms > 1:
+                pins['before'] = {str(start_ms - 1)}
+            if bound is not None:
+                pins['after'] = {str(bound)}
+            return paths, pins, {'instId', 'bar', 'limit', 'before', 'after'}, False
+        if name == 'kraken':
+            pins = {'pair': {market['id']},
+                    'interval': _probe_timeframe_acceptable_codes(exchange.timeframes,
+                                                                  ccxt_timeframe,
+                                                                  timeframe, True)}
+            if seconds is not None:
+                pins['since'] = {str(start_ms // 1000 - seconds)}
+            return {'OHLC'}, pins, {'pair', 'interval', 'since'}, True
+        if name == 'gate':
+            if market.get('spot') is not True:
+                return None
+            pins = {'currency_pair': {market['id']},
+                    'interval': _probe_timeframe_acceptable_codes(exchange.timeframes,
+                                                                  ccxt_timeframe,
+                                                                  timeframe, False)}
+            if seconds is not None:
+                pins['from'] = {str(start_ms // 1000)}
+            return ({'candlesticks'}, pins,
+                    {'currency_pair', 'interval', 'from', 'to', 'limit', 'price'}, True)
+        if name == 'bitstamp':
+            step = (exchange.timeframes or {}).get(str(ccxt_timeframe), str(ccxt_timeframe))
+            if seconds is None or not str(step).isdigit() or int(step) != seconds:
+                return None  # an unreadable or shifted step proves nothing
+            pins = {'pair': {market['id']}, 'step': {str(step)}, 'limit': {str(wire_limit)},
+                    'start': {str(start_ms // 1000)}}
+            if seconds is not None:
+                pins['end'] = {str(start_ms // 1000 + seconds * wire_limit - 1)}
+            return {'ohlc/{pair}/'}, pins, {'pair', 'step', 'start', 'end', 'limit'}, True
+        return None
+
+    def _bitget_dispatch_expectation(self, exchange, market, timeframe, ccxt_timeframe,
+                                     start_ms, wire_limit, planned, bound, price,
+                                     probe_params):
+        stock_spot = bool(market.get('stock')) and market.get('spot') is True
+        uta = self._bitget_uta_history(probe_params, exchange)
+        if uta is None and not stock_spot and exchange.check_required_credentials(False):
+            return None  # the account-kind route cannot be resolved here
+        history = self._bitget_history_endpoint(ccxt_timeframe,
+                                                np.datetime64(start_ms, 'ms').astype(TIME_TYPE),
+                                                probe_params, exchange)
+        fetch_options = (exchange.options or {}).get('fetchOHLCV') or {}
+        timeframe_maps = fetch_options.get('timeframes') or {}
+        if stock_spot or uta is True:
+            paths = {'v3/market/history-candles' if history else 'v3/market/candles'}
+            product_type = self._bitget_product_type(exchange, market, price, probe_params)
+            if product_type is None:
+                return None
+            pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)},
+                    'category': {product_type},
+                    'interval': _probe_timeframe_acceptable_codes(
+                        timeframe_maps.get('uta'), ccxt_timeframe, timeframe, False)}
+            allowed = {'symbol', 'interval', 'category', 'type', 'startTime', 'endTime',
+                       'limit', 'useHistoryEndpoint'}
+            if not stock_spot:  # stock spot rejects an explicit price before any dispatch
+                type_code = {None: None, 'mark': {'MARK'}, 'index': {'INDEX'}}.get(price)
+                if price is not None and type_code is None:
+                    return None
+                pins['type'] = type_code
+        elif market.get('spot') is True:
+            paths = {'v2/spot/market/candles' if not history
+                     else 'v2/spot/market/history-candles'}
+            pins = {'symbol': {market['id']}, 'limit': {str(wire_limit)},
+                    'granularity': _probe_timeframe_acceptable_codes(
+                        timeframe_maps.get('spot'), ccxt_timeframe, timeframe, False)}
+            allowed = {'symbol', 'granularity', 'startTime', 'endTime', 'limit',
+                       'useHistoryEndpoint'}
+        else:
+            product_type = self._bitget_product_type(exchange, market, price, probe_params)
+            if product_type is None:
+                return None
+            if price is None:
+                paths = {'v2/mix/market/candles' if not history
+                         else 'v2/mix/market/history-candles'}
+                pins = {'productType': {product_type}}
+            elif price in ('mark', 'index') and history:
+                paths = {'mark': {'v2/mix/market/history-mark-candles'},
+                         'index': {'v2/mix/market/history-index-candles'}}[price]
+                pins = {'productType': {product_type}}
+            elif price in ('mark', 'index'):
+                paths, pins = {'v2/mix/market/candles'}, {'productType': {product_type},
+                                                          'kLineType': {price}}
+            else:
+                return None
+            pins.update({'symbol': {market['id']}, 'limit': {str(wire_limit)},
+                         'granularity': _probe_timeframe_acceptable_codes(
+                             timeframe_maps.get('swap'), ccxt_timeframe, timeframe, False)})
+            allowed = {'symbol', 'granularity', 'productType', 'kLineType', 'startTime',
+                       'endTime', 'limit', 'useHistoryEndpoint'}
+        if bound is not None:
+            pins['endTime'] = {str(bound)}
+            if not history:
+                pins['startTime'] = {str(start_ms)}
+        return paths, pins, allowed, False
+
+    @staticmethod
+    def _bitget_product_type(exchange, market, price, probe_params):
+        # CCXT derives the product type locally from the market and the
+        # caller's (price-cleaned) params; replay it to know what the built
+        # request must carry.
+        resolver = getattr(exchange, 'handle_product_type_and_params', None)
+        if not callable(resolver):
+            return None
+        params = {key: value for key, value in probe_params.items() if key != 'price'}
+        try:
+            value, _ = resolver(market, params)
+        except Exception:
+            return None
+        return value if isinstance(value, str) else None
+
+    def _dispatch_proves_series(self, expectation, observed):
+        paths, pins, allowed, allow_extra = expectation
+        if not observed:
+            return False
+        for path, params in observed:
+            if path not in paths or not isinstance(params, dict):
+                return False
+            for key, values in pins.items():
+                if values is None:
+                    if key in params:
+                        return False
+                elif key not in params or str(params[key]) not in values:
+                    return False
+            if not allow_extra:
+                for key in params:
+                    if key not in allowed and key not in PROBE_TRANSPORT_NEUTRAL_KEYS:
+                        return False
+        return True
 
     @staticmethod
     def _ohlcv_arrays(ohlcv):
