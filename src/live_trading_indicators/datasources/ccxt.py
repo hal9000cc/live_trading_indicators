@@ -316,8 +316,9 @@ class CCXTSource(OnlineSource):
         if self.exchange.safe_bool(params, 'useHistoryEndpoint', False) is True:
             return True
         options = getattr(self.exchange, 'options', None) or {}
-        fetch_options = options.get('fetchOHLCV') or {}
-        recent_days = (fetch_options.get('maxRecentDaysPerTimeframe') or {}).get(timeframe_ccxt)
+        fetch_options = self.exchange.safe_dict(options, 'fetchOHLCV', {})
+        recent_days_map = self.exchange.safe_dict(fetch_options, 'maxRecentDaysPerTimeframe', {})
+        recent_days = self.exchange.safe_integer(recent_days_map, timeframe_ccxt)
         if recent_days is None:
             return False
         return (self._time_ms(since_time) <= self.exchange.milliseconds()
@@ -331,9 +332,10 @@ class CCXTSource(OnlineSource):
             market_key = 'spot' if self.exchange.market(symbol)['spot'] else 'swap'
         except (ccxt.ExchangeError, ccxt.BadSymbol, KeyError, TypeError):
             pass
-        timeframe_limits = (((options.get('fetchOHLCV') or {}).get(market_key) or {})
-                            .get('maxLimitPerTimeframe') or {})
-        return timeframe_limits.get(timeframe_ccxt)
+        fetch_options = self.exchange.safe_dict(options, 'fetchOHLCV', {})
+        market_options = self.exchange.safe_dict(fetch_options, market_key, {})
+        timeframe_limits = self.exchange.safe_dict(market_options, 'maxLimitPerTimeframe', {})
+        return self.exchange.safe_integer(timeframe_limits, timeframe_ccxt)
 
     def _bitget_recent_capacity(self, timeframe_ccxt, symbol):
         per_timeframe = self._bitget_per_timeframe_limit(timeframe_ccxt, symbol)
@@ -490,7 +492,9 @@ class CCXTSource(OnlineSource):
         # The resolver's cleaned copy only feeds local calculations; every fetch
         # gets a fresh copy of the user's own params, options routing keys
         # (callerMethodName, paginationCalls) and exact until included.
-        paginate_mode, params_clean = self._paginate_requested(params)
+        # Generic routes keep their own option semantics inside fetch_ohlcv.
+        paginate_mode, params_clean = (self._paginate_requested(params)
+                                       if self._bounded_pages else (None, params))
 
         right = None
         if self._bounded_pages and paginate_mode is False:
