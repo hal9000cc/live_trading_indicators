@@ -38,7 +38,9 @@ python -m pytest tests/scenarios -q
 ```
 
 [Full offline validation](testing/final-validation.md) checks JUnit against the
-actual test inventory of the current checkout. It runs neither the historical
+actual test inventory of the current checkout. See the
+[Windows test procedure](testing/windows-tests.md) for a native PowerShell run.
+Ordinary validation runs neither the historical
 reference-data generator nor any other maintenance command; the explicit
 replay is described in [source-context checks](testing/source-contexts.md).
 

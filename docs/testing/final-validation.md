@@ -81,6 +81,10 @@ In another shell, run both commands and check both exit codes.
 Use `python -m tox` for the supported CPython matrix. A missing interpreter
 or pytest error does not count as a successful check.
 
+On Windows, use the [native Windows procedure](windows-tests.md#run-and-verify)
+for the small workflow check and full Windows suite. Both profiles use an
+exact checkout and retain the pytest and checker outcomes.
+
 ## Report validation
 
 `tools/testing/check_offline_run.py` performs a fresh collection with the same
@@ -91,6 +95,12 @@ and benchmark exclusions are allowed only under the ordinary suite's actual
 markers and rules. The report covers exactly the current checkout's tests; no
 sidecar files, historical contexts or extra evidence directories are part of
 this gate.
+
+The Windows full profile includes numeric pytest benchmarks. Its only offline
+exclusions are explicitly listed notebook cases with verified collection marks
+and JUnit skip reasons. The existing network opt-in stays separate. Windows
+reports must include a row for each in-scope test, including each authorized
+skip.
 
 Empty original pointer files are tracked in the
 [test location map](test-migration-map.md).
