@@ -11,8 +11,7 @@ reused by LTI itself, and normal downloading of missing keys stays available.
 Install the package, open the notebook and choose **Restart & Run All** in a
 standard kernel. No repository `tools`/`tests`, launcher, `PYTHONPATH` or extra
 dependencies are involved. The annual profile needs substantial network, storage
-and memory. For release candidates, follow the
-[performance regression check](release-checks.md#performance-regression-check).
+and memory.
 Keep executed copies outside the repository and label timings with the actual
 date range and bar counts.
 

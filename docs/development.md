@@ -55,10 +55,6 @@ Windows profile includes numeric benchmark tests. The `slow` and `live`
 markers neither exclude a test nor enable network access. See
 [test isolation](testing/test-environment.md) for details.
 
-## Preparing a release
-
-Follow the [prerelease checks](testing/release-checks.md) for the exact release-candidate commit.
-
 ## Building
 
 Build a wheel in the active environment without rebuilding dependencies:

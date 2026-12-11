@@ -104,9 +104,8 @@ marks and reasons against an exact node list, verifies the existing network
 marks, and requires a JUnit row for each in-scope node, including each authorized
 skip. It rejects missing tests, extra skips or xfails, and incomplete reports.
 The [benchmark notebook](demo-benchmark.md) has its own procedure and currently
-has no pytest item. Follow the [prerelease checks](release-checks.md) for release
-validation, including the separate [performance regression check](release-checks.md#performance-regression-check).
-The Linux suite keeps its existing procedure. Run [network checks](network-tests.md) separately.
+has no pytest item. The Linux suite and its separate performance runs use their
+existing procedures. Run [network checks](network-tests.md) separately.
 
 When diagnosing a Windows failure, retain the original report and group
 failures by cause. Fix the platform-specific behavior or use an equivalent
