@@ -28,6 +28,8 @@ keywords = ["trading", "indicators", "technical-analysis", "crypto", "binance", 
 dependencies = [
     "numba>=0.60.0",
     "lz4>=4.4.3",
+    "numpy==2.4.6; python_version < '3.15'",
+    "numpy; python_version >= '3.15'",
 ]
 
 [project.optional-dependencies]
