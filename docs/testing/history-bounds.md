@@ -26,6 +26,9 @@ itself. The response is still checked for the exact opening and verified series;
 an unsuitable row or unconfirmed series identity leaves `unknown`. When valid
 custom bounds exclude the examined opening, no candle HTTP request is sent.
 CCXT's local parameter validation still runs, and its errors remain visible.
+Verified generic routes also check the API namespace and effective selectors.
+A change to the prepared method or URL during one candle request leaves that
+edge unconfirmed, including changes made by HTTP redirects.
 
 Timestamps are checked for interval membership, ordering, uniqueness and
 alignment. Zero volume is valid. Rows with NaN, missing fields, nonpositive
