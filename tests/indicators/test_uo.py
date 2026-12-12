@@ -1955,3 +1955,197 @@ def test_zero_pressure_window_does_not_suppress_other_weighted_windows(monkeypat
     np.testing.assert_array_equal(time_of(result), time_of(table))
     np.testing.assert_array_equal(np.isnan(result.uo), np.isnan(expected))
     np.testing.assert_allclose(result.uo, expected, rtol=1e-12, atol=0., equal_nan=True)
+
+
+def pool_with_verified_prices(frame):
+    """Disable restoration and verify the submitted rows at the public OHLCV boundary."""
+    pool = offline_pool(frame, restore_empty_bars=False)
+    table = offline_ohlcv(pool)
+    np.testing.assert_array_equal(time_of(table), time_of(frame))
+    for field in VALUES:
+        np.testing.assert_array_equal(column_of(table, field), frame[field])
+    return pool
+
+
+def strict_uo_call(pool, periods, policy='raise'):
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        with np.errstate(all=policy):
+            caller_policy = np.geterr()
+            result = call(pool, periods)
+            assert np.geterr() == caller_policy
+    return result
+
+
+def test_staggered_gaps_across_window_turns_and_repeated_periods():
+    frame = continuous_frame(79)
+    for position in (2, 11, 12, 27, 38, 50, 67):
+        frame.loc[position, 'high'] = math.nan
+    for position in (5, 18, 30, 43, 62):
+        frame.loc[position, 'close'] = math.nan
+    pool = pool_with_verified_prices(frame)
+    columns = columns_of(frame)
+    bp, tr = bar_bounds(*(columns[field] for field in INPUTS))
+    assert math.isnan(tr[2]) and math.isfinite(bp[2])
+    assert math.isnan(bp[5]) and math.isfinite(tr[5])
+    assert math.isnan(bp[6]) and math.isnan(tr[6])
+    values = []
+    for periods in ((2, 7, 7), (7, 2, 7), (7, 7, 2)):
+        result = strict_uo_call(pool, periods)
+        assert_uo(result, columns, periods, time_axis=time_of(frame), label=str(periods))
+        np.testing.assert_array_equal(np.flatnonzero(np.isnan(result.uo)), np.arange(9))
+        values.append(result.uo)
+    # A sorting or deduplication error must change a distinguishable public answer.
+    for left, right in itertools.combinations(values, 2):
+        assert np.any(np.abs(left[9:] - right[9:]) > 1e-6)
+
+
+def test_all_zero_windows_then_recovery_on_the_same_history():
+    frame = frame_of([0, 8, 8, 8, 8, 8, 0, 0, 0, 0, 8, 8, 8, 8, 8],
+                     [0] * 15, [0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0])
+    pool = pool_with_verified_prices(frame)
+    periods = (2, 4, 3)
+    result = strict_uo_call(pool, periods)
+    assert_uo(result, columns_of(frame), periods, time_axis=time_of(frame), label='zero windows')
+    np.testing.assert_array_equal(np.flatnonzero(np.isnan(result.uo)), [0, 1, 2, 3, 7, 8, 9])
+    np.testing.assert_array_equal(result.uo[[5, 6, 14]], [0., 0., 0.])
+    assert result.uo[10] == 25.
+
+
+@pytest.mark.parametrize('count, periods, first_known', [
+    (2, (1, 1, 1), 1),
+    (4, (4, 1, 2), None),
+    (5, (4, 1, 2), 4),
+    (5, (2, 1 << 200, 1), None),
+])
+def test_first_bar_and_unreachable_warmup(count, periods, first_known):
+    frame = continuous_frame(count)
+    pool = pool_with_verified_prices(frame)
+    result = strict_uo_call(pool, periods)
+    assert_uo(result, columns_of(frame), periods, time_axis=time_of(frame), label=str(periods))
+    known = [] if first_known is None else list(range(first_known, count))
+    np.testing.assert_array_equal(np.flatnonzero(np.isfinite(result.uo)), known)
+
+
+def independent_scale_frame(series, typical, outlier):
+    """Price rows with adjustable BP and TR, and no variation in the other series."""
+    count = 33
+    pressure = [0.] * count
+    span = [2.] * count
+    if series == 'BP':
+        # The missing highs admit BP independently even when it exceeds nearby TR.
+        for index in range(1, count, 2):
+            pressure[index] = outlier if index == 17 else typical
+            span[index] = math.nan
+    else:
+        pressure = [1.] * count
+        span = [outlier if index == 17 else typical for index in range(count)]
+        # Keep low at 0 to represent even the smallest TR. Insert independent BP
+        # on alternating rows with a missing high, as on the BP fixture above.
+        for index in range(count):
+            if index % 2:
+                pressure[index] = 0.
+            else:
+                span[index] = math.nan
+    return frame_of(span, [-value for value in pressure], [0.] * count, opens=[0.] * count)
+
+
+SCALE_CASES = [
+    pytest.param(2.**-400, math.nextafter(2.**-400, 0.), id='below-min'),
+    pytest.param(2.**-400, 2.**-400, id='at-min'),
+    pytest.param(2.**-400, math.nextafter(2.**-400, math.inf), id='above-min'),
+    pytest.param(2.**400, math.nextafter(2.**400, 0.), id='below-max'),
+    pytest.param(2.**400, 2.**400, id='at-max'),
+    pytest.param(2.**400, math.nextafter(2.**400, math.inf), id='above-max'),
+    pytest.param(1., math.nextafter(2.**24, 0.), id='below-ratio'),
+    pytest.param(1., 2.**24, id='at-ratio'),
+    pytest.param(1., math.nextafter(2.**24, math.inf), id='above-ratio'),
+]
+
+
+@pytest.mark.parametrize('series', ['BP', 'TR'])
+@pytest.mark.parametrize('typical, outlier', SCALE_CASES)
+def test_scale_boundaries_and_outlier_eviction(series, typical, outlier):
+    frame = independent_scale_frame(series, typical, outlier)
+    columns = columns_of(frame)
+    bp, tr = bar_bounds(*(columns[field] for field in INPUTS))
+    target, other = (bp, tr) if series == 'BP' else (tr, bp)
+    assert target[17] == outlier
+    assert {v for v in target if math.isfinite(v) and v != 0.} == {typical, outlier}
+    assert len({v for v in other if math.isfinite(v) and v != 0.}) == 1
+
+    periods = (3, 5, 2)
+    result = strict_uo_call(pool_with_verified_prices(frame), periods)
+    expected = oracle_of(columns, periods)
+    assert result.uo.dtype == np.dtype('float64')
+    np.testing.assert_array_equal(time_of(result), time_of(frame))
+    np.testing.assert_array_equal(np.isnan(result.uo), np.isnan(expected))
+    # A relative comparison is necessary for the nonzero pressures near 2**-400.
+    np.testing.assert_allclose(result.uo, expected, rtol=1e-12, atol=0.)
+    reference = oracle_of(columns_of(independent_scale_frame(series, typical, typical)), periods)
+    np.testing.assert_allclose(result.uo[27:], reference[27:], rtol=1e-12, atol=0.)
+
+
+@pytest.mark.parametrize('policy', ['warn', 'raise'])
+@pytest.mark.parametrize('anomaly, changed, expected', [
+    pytest.param('negative BP', (4., -1., -2.), (0., 12.5, 60.), id='negative-bp'),
+    pytest.param('infinite TR', (math.inf, -1., 0.), (math.nan, math.nan, 50.), id='infinite-tr'),
+    pytest.param('infinite BP', (math.nan, -math.inf, 0.), (math.nan, math.nan, 50.),
+                 id='infinite-bp'),
+    pytest.param('overflowing TR', (1.5e308, -1.5e308, 0.), (math.nan, math.nan, 50.),
+                 id='overflowed-tr'),
+])
+def test_late_anomaly_preserves_prefix_and_recovers_after_eviction(policy, anomaly, changed,
+                                                                   expected):
+    frame = frame_of([1.] * 12, [-1.] * 12, [0.] * 12, opens=[0.] * 12)
+    # A different prefix checks that the result covers the whole original history.
+    frame.loc[2, 'high'] = 3.
+    expected_prefix = oracle_of(columns_of(frame.iloc[:7]), (2, 2, 2))
+    frame.loc[7, list(INPUTS)] = list(changed)
+    pool = pool_with_verified_prices(frame)
+    result = strict_uo_call(pool, (2, 2, 2), policy)
+    full_expected = np.r_[expected_prefix, expected, 50., 50.]
+    assert result.uo.dtype == np.dtype('float64'), anomaly
+    np.testing.assert_array_equal(time_of(result), time_of(frame))
+    np.testing.assert_array_equal(np.isnan(result.uo), np.isnan(full_expected))
+    np.testing.assert_allclose(result.uo, full_expected, rtol=1e-12, atol=0.)
+
+
+@pytest.mark.parametrize('period, large_count, small_count, large, small', [
+    pytest.param(72770, 32768, 40000, 2.**24, float.fromhex('0x1.0003fffffffffp+0'), id='72770'),
+    pytest.param(131076, 65536, 65536, 2.**23, float.fromhex('0x1.0003000000001p+0'), id='131076'),
+])
+def test_long_window_recovers_after_eviction(period, large_count, small_count, large, small):
+    # Two positive BP blocks of different magnitudes, then one surviving unit of BP.
+    last_small = large_count + small_count
+    last = period + last_small
+    close = np.full(last + 1, 2.)
+    close[:large_count + 1] += large
+    low = close.copy()
+    high = close.copy()
+    low[1:large_count + 1] -= large
+    small_block = slice(large_count + 1, last_small + 1)
+    low[small_block] -= small
+    high[small_block] = math.nextafter(4. - small, math.inf)
+    low[last_small + 1], high[last_small + 1] = 1., 3.
+    assert np.all((0. < low) & (low <= close) & (close <= high))
+    frame = frame_of(high, low, close, opens=close)
+    pool = pool_with_verified_prices(frame)
+    periods = (period,) * 3
+
+    bp, tr = bar_bounds(high, low, close)
+    # Check only selected windows so work stays linear as the periods grow.
+    last_large_in_window = period + large_count - 1
+    rows = [period - 1, period, last_large_in_window, last_large_in_window + 1, last - 1, last]
+    expected = [combine([pine_ratio(bp, tr, row, period)] * 3) for row in rows]
+    assert expected[-1] == 50.
+
+    result = strict_uo_call(pool, periods)
+    assert result.uo.dtype == np.dtype('float64')
+    np.testing.assert_array_equal(time_of(result), time_of(frame))
+    np.testing.assert_array_equal(np.isnan(result.uo), np.arange(len(frame)) < period)
+    actual = result.uo[rows]
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-12, atol=1e-12,
+        err_msg=f'rows={rows}, last UO={actual[-1]:.17g}, expected={expected[-1]:.17g}',
+    )
