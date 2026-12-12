@@ -121,6 +121,13 @@ observed. The method leaves the OHLCV window and quote cache untouched.
 See the [proof rules and smoke checks](docs/testing/history-bounds.md).
 
 ### Export in pandas dataframe
+
+Install the `pandas` extra for DataFrame export and examples that read quotes into pandas:
+
+```sh
+python -m pip install "live_trading_indicators[pandas]"
+```
+
 ```python
 dataframe = ohlcv.pandas()
 print(dataframe.head())
@@ -135,6 +142,13 @@ print(dataframe.head())
 4 2022-07-01 16:00:00  1056.86  1083.10  1054.82  1067.91  158796.2248
 ```
 ### Example of getting indicator data from Bybit quotes via ccxt (online / cache)
+
+Install both extras to use the CCXT source and export the result to pandas:
+
+```sh
+python -m pip install "live_trading_indicators[ccxt,pandas]"
+```
+
 ```python
 import live_trading_indicators as lti
 
@@ -186,7 +200,12 @@ print(macd[40:].pandas().head())
 4 2022-08-15 00:44:00  3.763257  3.354183  0.409074
 ```
 ### Plotting indicators charts
-Plotting uses matplotlib. These are optional features, so matplotlib must be installed separately.
+Install the `plotting` extra to use the Matplotlib charts:
+
+```sh
+python -m pip install "live_trading_indicators[plotting]"
+```
+
 There are two methods for plotting: plot() and show(). plot() returns the drawn figure, show() returns None. For a Jupyter notebook, use show(), since plot() can display a figure twice.
 ```python
 indicators = lti.Indicators('binance', '2022-07-01', '2022-07-15')
@@ -195,7 +214,7 @@ bb.show()
 ```
 ###### Result:
 ![live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h](https://raw.githubusercontent.com/hal9000cc/live_trading_indicators/stable/images/bb_show_example.png "live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h")
-You can find other examples of charts [here](https://github.com/hal9000cc/live_trading_indicators/blob/stable/examples_show.ipynb).
+You can find other examples of charts in the [indicator showcase](examples_show.ipynb).
 
 `VolumeClusters` plots the volume distribution estimated from lower-timeframe OHLCV.
 Each column spans the actual bar interval, including calendar bars. Candles and
@@ -353,8 +372,18 @@ sma = indicators.SMA('ethusdt', '1h', period=9)
 macd = indicators.MACD('ethusdt', '1h', '2022-07-01', '2022-07-30', period_short=15, period_long=26, period_signal=9)
 ```
 #### Example (offline)
+
+Read the first six columns of a local Binance kline archive and convert its
+millisecond timestamps to UTC before creating the indicator pool.
+
 ```python
-dataframe = pandas.readcsv('ETHUSDT-1m-2022-08-15.zip')
+import pandas as pd
+import live_trading_indicators as lti
+
+columns = ['time', 'open', 'high', 'low', 'close', 'volume']
+dataframe = pd.read_csv('ETHUSDT-1m-2022-08-15.zip', compression='zip',
+                        header=None, usecols=range(6), names=columns)
+dataframe['time'] = pd.to_datetime(dataframe['time'], unit='ms', utc=True).dt.tz_localize(None)
 indicators = lti.Indicators(dataframe)
 macd = indicators.MACD(period_short=15, period_long=26, period_signal=9)
 sma = indicators.SMA('2022-08-15T03:00', '2022-08-15T06:00', period=9)
@@ -366,7 +395,7 @@ print(lti.help())
 ```
 - AC(period_fast=5, period_slow=34, period_signal=5) - Accelerator oscillator: the Awesome oscillator minus a simple moving average of itself.
 - ADL(ma_period=None, ma_type='sma') - Accumulation/distribution line.
-- ADX(period=14, smooth=14, ma_type='mma') - Average directional movement index.
+- ADX(period=14, smooth=None, ma_type='mma') - Average directional movement index. Smoothing defaults to `period`.
 - ATR(smooth=14, ma_type='mma') - Average true range.
 - Aroon(period=14) - Aroon oscillator.
 - Awesome(period_fast=5, period_slow=34, ma_type_fast='sma', ma_type_slow='sma', normalized=False) - Awesome oscillator.
@@ -695,10 +724,11 @@ Delay between repeated attempts to download quotes, seconds. Default: 1.
 #### quotation_database
 Path to the sqlite3 database for storing quotes. Saving a day whose key (source, symbol, timeframe, day) is already stored keeps the previously saved row unchanged and the save completes successfully; other database errors are reported to the caller.
 #### compression_type
-The algorithm for compressing quotes when saving to the database. Can be gzip, bz2, lz4 and auto:
+The algorithm for compressing quotes when saving to the database. Supported values are `bz2`, `gzip`, `lz4`, `no`, and `auto`.
 - bz2 - good compression, slow
 - gzip - medium compression, medium speed
 - lz4 - low compression, high speed
+- no - store without compression
 - auto - automatic selection
 
 Default: auto
