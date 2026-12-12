@@ -6,7 +6,7 @@ aliases imported by indicators_set) resolve that name dynamically.
 """
 
 import atexit
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from importlib.abc import Loader, MetaPathFinder
 from importlib.machinery import PathFinder
@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 @dataclass(frozen=True)
@@ -102,18 +103,44 @@ class TestEnvironment:
         atexit.register(self.close)
 
     @contextmanager
+    def _track_sqlite_connections(self, paths):
+        from live_trading_indicators.datasources.sqlite_cache import Sqlite3Cache
+
+        root = paths.root.resolve()
+        original_init = Sqlite3Cache.__init__
+        with ExitStack() as connections:
+            def open_cache(cache, config):
+                original_init(cache, config)
+                if self.paths is not paths:
+                    return
+
+                connection = cache.sl3base
+                try:
+                    _, _, filename = connection.execute("PRAGMA database_list").fetchall()[0]
+                    if filename and Path(filename).resolve().is_relative_to(root):
+                        # Keep only the connection, even if the cache or pool has already gone away.
+                        connections.callback(connection.close)
+                except BaseException:
+                    connection.close()
+                    raise
+
+            with patch.object(Sqlite3Cache, "__init__", open_cache):
+                yield
+
+    @contextmanager
     def test_scope(self):
         previous_paths, previous_cwd = self.paths, Path.cwd()
         with TemporaryDirectory(prefix="case-", dir=self.root) as directory:
-            self.paths = EnvironmentPaths(Path(directory))
-            try:
-                self.paths.prepare()
-                os.chdir(self.paths.work)
-                yield self.paths
-            finally:
-                os.chdir(previous_cwd)
-                _close_logs(self.paths.root)
-                self.paths = previous_paths
+            paths = EnvironmentPaths(Path(directory))
+            self.paths = paths
+            with ExitStack() as cleanup:
+                cleanup.callback(setattr, self, "paths", previous_paths)
+                cleanup.callback(_close_logs, paths.root)
+                cleanup.callback(os.chdir, previous_cwd)
+                paths.prepare()
+                os.chdir(paths.work)
+                cleanup.enter_context(self._track_sqlite_connections(paths))
+                yield paths
 
     def close(self):
         if self._closed:
