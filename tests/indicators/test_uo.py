@@ -2109,3 +2109,43 @@ def test_late_anomaly_preserves_prefix_and_recovers_after_eviction(policy, anoma
     np.testing.assert_array_equal(time_of(result), time_of(frame))
     np.testing.assert_array_equal(np.isnan(result.uo), np.isnan(full_expected))
     np.testing.assert_allclose(result.uo, full_expected, rtol=1e-12, atol=0.)
+
+
+@pytest.mark.parametrize('period, large_count, small_count, large, small', [
+    pytest.param(72770, 32768, 40000, 2.**24, float.fromhex('0x1.0003fffffffffp+0'), id='72770'),
+    pytest.param(131076, 65536, 65536, 2.**23, float.fromhex('0x1.0003000000001p+0'), id='131076'),
+])
+def test_long_window_recovers_after_eviction(period, large_count, small_count, large, small):
+    # Two positive BP blocks of different magnitudes, then one surviving unit of BP.
+    last_small = large_count + small_count
+    last = period + last_small
+    close = np.full(last + 1, 2.)
+    close[:large_count + 1] += large
+    low = close.copy()
+    high = close.copy()
+    low[1:large_count + 1] -= large
+    small_block = slice(large_count + 1, last_small + 1)
+    low[small_block] -= small
+    high[small_block] = math.nextafter(4. - small, math.inf)
+    low[last_small + 1], high[last_small + 1] = 1., 3.
+    assert np.all((0. < low) & (low <= close) & (close <= high))
+    frame = frame_of(high, low, close, opens=close)
+    pool = pool_with_verified_prices(frame)
+    periods = (period,) * 3
+
+    bp, tr = bar_bounds(high, low, close)
+    # Check only selected windows so work stays linear as the periods grow.
+    last_large_in_window = period + large_count - 1
+    rows = [period - 1, period, last_large_in_window, last_large_in_window + 1, last - 1, last]
+    expected = [combine([pine_ratio(bp, tr, row, period)] * 3) for row in rows]
+    assert expected[-1] == 50.
+
+    result = strict_uo_call(pool, periods)
+    assert result.uo.dtype == np.dtype('float64')
+    np.testing.assert_array_equal(time_of(result), time_of(frame))
+    np.testing.assert_array_equal(np.isnan(result.uo), np.arange(len(frame)) < period)
+    actual = result.uo[rows]
+    np.testing.assert_allclose(
+        actual, expected, rtol=1e-12, atol=1e-12,
+        err_msg=f'rows={rows}, last UO={actual[-1]:.17g}, expected={expected[-1]:.17g}',
+    )
