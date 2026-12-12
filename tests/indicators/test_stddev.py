@@ -1294,3 +1294,42 @@ def test_bands_helper_flattens_negative_stride_windows_with_nan():
     assert result.dtype == np.float64 and result.shape == (4,)
     np.testing.assert_array_equal(np.isnan(result), [True, False, True, True])
     np.testing.assert_allclose(result, expected, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize('period', [16, 17])
+@pytest.mark.parametrize('level', [0.0, 2000.0, 1e14])
+def test_rolling_window_selection_and_precision_across_gaps(period, level):
+    step = math.ulp(level) if level == 1e14 else 0.125
+    values = [level + step * ((index * 19) % 43 - 20) for index in range(75)]
+    values[0] = values[23] = values[54] = math.nan
+    values[29] = math.inf
+    source = np.array(values)
+    known = []
+    consecutive_expected = []
+    skipped_expected = {0: [], 1: []}
+
+    for index, value in enumerate(values):
+        if not math.isnan(value):
+            known.append(value)
+        consecutive = values[max(0, index + 1 - period):index + 1]
+        skipped = known[-period:]
+        consecutive_expected.append(
+            statistics.pstdev(consecutive)
+            if len(consecutive) == period and all(map(math.isfinite, consecutive)) else math.nan
+        )
+        valid_skipped = len(skipped) == period and all(map(math.isfinite, skipped))
+        skipped_expected[0].append(statistics.pstdev(skipped) if valid_skipped else math.nan)
+        skipped_expected[1].append(statistics.stdev(skipped) if valid_skipped else math.nan)
+
+    with np.errstate(all='raise'):
+        policy = np.geterr()
+        actual_consecutive = calc_std_deviations(source, period)
+        actual_skipped = {ddof: calc_std_deviations_skip_nan(source, period, ddof)
+                          for ddof in skipped_expected}
+        assert np.geterr() == policy
+
+    for actual, expected in [(actual_consecutive, consecutive_expected),
+                             *((actual_skipped[d], expected) for d, expected in skipped_expected.items())]:
+        assert actual.dtype == np.float64 and actual.shape == source.shape
+        np.testing.assert_array_equal(np.isnan(actual), np.isnan(expected))
+        np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
