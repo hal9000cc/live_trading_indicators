@@ -73,14 +73,32 @@ def _float64_window_standard_deviation(window, ddof):
         return np.nan
 
     # Keep the mean relative to the shift to preserve sub-ulp differences.
+    # Independent partial sums shorten the dependency chains in both passes.
     shift = window[0]
-    total = 0.0
-    for j in range(1, count):
+    stop = count - count % 4
+    total0 = total1 = total2 = total3 = 0.0
+    for j in range(0, stop, 4):
+        total0 += window[j] - shift
+        total1 += window[j + 1] - shift
+        total2 += window[j + 2] - shift
+        total3 += window[j + 3] - shift
+    total = (total0 + total1) + (total2 + total3)
+    for j in range(stop, count):
         total += window[j] - shift
     mean_offset = total / count
 
-    squared_sum = 0.0
-    for j in range(count):
+    square0 = square1 = square2 = square3 = 0.0
+    for j in range(0, stop, 4):
+        deviation0 = (window[j] - shift) - mean_offset
+        deviation1 = (window[j + 1] - shift) - mean_offset
+        deviation2 = (window[j + 2] - shift) - mean_offset
+        deviation3 = (window[j + 3] - shift) - mean_offset
+        square0 += deviation0 * deviation0
+        square1 += deviation1 * deviation1
+        square2 += deviation2 * deviation2
+        square3 += deviation3 * deviation3
+    squared_sum = (square0 + square1) + (square2 + square3)
+    for j in range(stop, count):
         deviation = (window[j] - shift) - mean_offset
         squared_sum += deviation * deviation
     variance = squared_sum / divisor
@@ -142,6 +160,7 @@ def calc_std_deviations_skip_nan(values, period, ddof):
         return result
 
     window = np.empty(period)
+    use_short_moments = 0 < period <= 16
     count = 0
     oldest = 0  # Ring position of the oldest observation, replaced by the next one.
     for i in range(values_len):
@@ -157,6 +176,23 @@ def calc_std_deviations_skip_nan(values, period, ddof):
         if count < period:
             result[i] = np.nan
             continue
+
+        if use_short_moments:
+            # A single pass suffices for short windows with a small mean, such
+            # as log returns. Bound cancellation by retaining at least 7/8 of
+            # the sum of squares. Near-flat prices use the centered path below.
+            total = 0.0
+            squared_sum = 0.0
+            for j in range(period):
+                observation = window[j]
+                total += observation
+                squared_sum += observation * observation
+            correction = total * (total / period)
+            if correction <= squared_sum * 0.125:
+                variance = (squared_sum - correction) / divisor
+                if np.finfo(np.float64).tiny <= variance < math.inf:
+                    result[i] = math.sqrt(variance)
+                    continue
 
         result[i] = _window_standard_deviation(window, ddof)
 
