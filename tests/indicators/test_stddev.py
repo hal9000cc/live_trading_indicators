@@ -1333,3 +1333,34 @@ def test_rolling_window_selection_and_precision_across_gaps(period, level):
         assert actual.dtype == np.float64 and actual.shape == source.shape
         np.testing.assert_array_equal(np.isnan(actual), np.isnan(expected))
         np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize('mode, ddof', [('consecutive', 0), ('skip', 0), ('skip', 1)])
+def test_rolling_preserves_small_variance_contributions_in_long_window(mode, ddof):
+    period = 4096
+    prices = [2e8] * 4 + [3e8, 1e8, 3e8, 1e8] + [2e8 + 1, 2e8 - 1] * 2044
+    values = [math.nan, *prices, math.nan, 2e8 + 2, 2e8 - 2]
+    source = np.array(values, dtype=np.float64)
+    std = statistics.stdev if ddof else statistics.pstdev
+    expected = np.full(source.shape, math.nan)
+
+    for end in range(period, len(values) + 1):
+        if mode == 'consecutive':
+            window = values[end - period:end]
+            if any(map(math.isnan, window)):
+                continue
+        else:
+            window = [value for value in values[:end] if not math.isnan(value)][-period:]
+            if len(window) < period:
+                continue
+        expected[end - 1] = std(window)
+
+    with np.errstate(all='raise'):
+        if mode == 'consecutive':
+            actual = calc_std_deviations(source, period)
+        else:
+            actual = calc_std_deviations_skip_nan(source, period, ddof)
+
+    assert actual.dtype == np.float64 and actual.shape == source.shape
+    np.testing.assert_array_equal(np.isnan(actual), np.isnan(expected))
+    np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
