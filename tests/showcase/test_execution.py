@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import platform
 import signal
 import subprocess
 import sys
@@ -21,20 +22,27 @@ from tape import SMALL_NAMES, digest, write_snapshot
 
 
 def hardware_facts():
-    """Current-machine facts that hardware_markdown() cross-checks live, plus explicit unknowns."""
-    cpu_model = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
-                      if line.startswith("model name")), "unknown")
-    memory_bytes = int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
-                            if line.startswith("MemTotal:"))) * 1024
-    pretty = next((line.partition("=")[2].strip().strip('"') for line in
-                   Path("/etc/os-release").read_text().splitlines() if line.startswith("PRETTY_NAME=")), "unknown")
-    system = os.uname()
+    """Keep live Linux stand facts and record unavailable portable facts as unknown."""
+    system = platform.uname()
+    cpu_model = "unknown"
+    memory_bytes = None
+    pretty = system.system or "unknown"
+    if system.system == "Linux":
+        cpu_model = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                          if line.startswith("model name")), "unknown")
+        memory_bytes = int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
+                                if line.startswith("MemTotal:"))) * 1024
+        try:
+            pretty = platform.freedesktop_os_release().get("PRETTY_NAME", pretty)
+        except OSError:
+            pass
     return {
         "hardware": {
             "collectedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "cpu": {"model": cpu_model},
             "memory": {"totalBytes": memory_bytes},
-            "operatingSystem": {"pretty": pretty, "kernel": system.release, "machine": system.machine},
+            "operatingSystem": {"pretty": pretty, "kernel": system.release or "unknown",
+                                "machine": system.machine or "unknown"},
             "virtualization": {"detected": "unknown", "note": "not probed by the small isolated test profile"},
             "blockDevices": [],
         }

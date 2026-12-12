@@ -14,16 +14,19 @@ FIXTURE_IDENTITY = ("-c", "user.name=Test Fixture", "-c", "user.email=fixture@ex
                     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.devnull)
 
 
-def _environment():
+def _environment(repo):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+    # Older Git also needs isolated home paths to avoid reading the user's config.
+    config_home = str(Path(repo).resolve() / ".git" / "fixture-home")
+    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
+                       HOME=config_home, XDG_CONFIG_HOME=config_home)
     return environment
 
 
 def git(repo, *arguments, input_bytes=None):
     """Run one fixture-local Git command and return trimmed stdout."""
     result = subprocess.run(["git", *FIXTURE_IDENTITY, "-C", str(repo), *map(str, arguments)],
-                            input=input_bytes, capture_output=True, env=_environment(), check=False)
+                            input=input_bytes, capture_output=True, env=_environment(repo), check=False)
     if result.returncode != 0:
         raise RuntimeError(f"fixture git {arguments!r} failed: "
                            f"{result.stderr.decode(errors='replace')}")
@@ -43,8 +46,8 @@ def create_repo(path, files, message="disposable fixture snapshot"):
     """Initialize a repository at ``path``, commit ``files`` and return the HEAD SHA."""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=False)
-    subprocess.run(["git", *FIXTURE_IDENTITY, "init", "--quiet", "--initial-branch=main", str(path)],
-                   capture_output=True, env=_environment(), check=True)
+    git(path, "init", "--quiet", "--template=")
+    git(path, "symbolic-ref", "HEAD", "refs/heads/main")
     write_files(path, files)
     git(path, "add", "-A")
     git(path, "commit", "--quiet", "-m", message)

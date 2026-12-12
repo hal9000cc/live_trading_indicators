@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -71,9 +72,12 @@ runpy.run_module("pytest", run_name="__main__")
 
 @pytest.fixture
 def nested(tmp_path):
-    suite = tmp_path / "suite"
+    suite = tmp_path / "policy suite"
     test_dir = suite / "tests"
     test_dir.mkdir(parents=True)
+    config = suite / "pytest.ini"
+    config.write_text("[pytest]\n", encoding="utf-8")
+    pythonpath = shlex.join((test_dir.as_posix(), (PROJECT / "src").as_posix()))
     shutil.copytree(TESTS / "support", test_dir / "support",
                     ignore=shutil.ignore_patterns("__pycache__"))
     bootstrap = (TESTS / "conftest.py").read_text()
@@ -91,9 +95,9 @@ def nested(tmp_path):
             bootstrap + "\n" + TRANSPORT_SENTINEL + "\n" + textwrap.dedent(extra_conftest))
         for name, contents in (files or {}).items():
             (test_dir / name).write_text(textwrap.dedent(contents))
-        args = [sys.executable, "-c", DRIVER, "-c", "/dev/null",
+        args = [sys.executable, "-c", DRIVER, "-c", str(config),
                 "--rootdir", str(suite), "--confcutdir", str(suite),
-                "-o", f"pythonpath={test_dir} {PROJECT / 'src'}",
+                "-o", f"pythonpath={pythonpath}",
                 "-o", "markers=network: explicit network test\nbenchmark: performance\nslow: slow\nlive: live",
                 "-o", "addopts=", "-p", "no:cacheprovider", "-q", "-rs", "--disable-warnings",
                 *options, str(test_dir)]
