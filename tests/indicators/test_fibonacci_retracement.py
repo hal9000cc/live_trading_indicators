@@ -142,6 +142,7 @@ import importlib
 import json
 import math
 import sys
+from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
 
@@ -1002,28 +1003,47 @@ def test_result_keeps_the_actual_parameters(params, want):
 @pytest.mark.parametrize('descending', [False, True], ids=['forward-order', 'reverse-order'])
 def test_distinct_accepted_deviations_keep_exact_values_in_cached_metadata(kind, descending):
     """Numeric rounding for the formula must not erase the accepted argument or its cache key."""
+    native_subnormals = ()
     if kind == 'large-integers':
         pair = (2 ** 53, 2 ** 53 + 1)
     else:
-        with np.errstate(under='ignore'):
-            pair = (np.longdouble(0), np.nextafter(np.longdouble(0), np.longdouble(1)))
-    assert pair[0] != pair[1]
+        info = np.finfo(np.longdouble)
+        double = np.finfo(np.float64)
+        subnormal = np.longdouble(info.smallest_subnormal)
+        assert Fraction(*subnormal.as_integer_ratio()) == Fraction(2) ** (info.minexp - info.nmant)
+        if info.minexp - info.nmant < double.minexp - double.nmant:
+            pair = (np.longdouble(0), subnormal)
+        else:
+            # The native subnormal survives float conversion. The mixed pair supplies the collision.
+            native_subnormals = (subnormal,)
+            assert 0.0 < float(subnormal) < np.finfo(np.float64).tiny
+            pair = (np.longdouble(2 ** 54), 2 ** 54 + 1)
+    exact_pair = tuple(Fraction(*value.as_integer_ratio()) for value in pair)
+    assert exact_pair[0] != exact_pair[1]
     assert float(pair[0]) == float(pair[1]), 'the inputs deliberately share one float64 value'
     ordered = tuple(reversed(pair)) if descending else pair
-    pool = offline_pool(csv_frame())
+    frame = csv_frame()
+    time = frame['time'].to_numpy('datetime64[ms]')
+    pool = offline_pool(frame)
     results = []
-    for value in (*ordered, *ordered):
+    for value in (*ordered, *ordered, *native_subnormals, *native_subnormals):
         out = pool.FibonacciRetracement(deviation=value)
         saved = out.data['parameters']['deviation']
-        assert saved == value, (kind, descending, str(value), str(saved))
-        results.append((out, value))
-    keys = [key for key in pool.cache if key[0] == 'FibonacciRetracement']
-    assert len(keys) == 2, 'unequal accepted arguments must have separate cached metadata'
-    for out, value in results:
-        assert out.data['parameters']['deviation'] == value
-        np.testing.assert_array_equal(out.time, csv_frame()['time'].to_numpy('datetime64[ms]'))
+        exact = Fraction(*value.as_integer_ratio())
+        assert Fraction(*saved.as_integer_ratio()) == exact, (kind, descending, exact)
+        results.append((out, exact))
+    keys = _fib_cache_keys(pool)
+    assert len(keys) == 2 + len(native_subnormals), 'unequal arguments must have separate cached metadata'
+    for out, exact in results:
+        saved = out.data['parameters']['deviation']
+        assert Fraction(*saved.as_integer_ratio()) == exact
+        np.testing.assert_array_equal(out.time, time)
     for name in LEVEL_NAMES:
         np.testing.assert_array_equal(results[0][0].data[name], results[1][0].data[name])
+    if native_subnormals:
+        expected = oracle_frame_levels(*csv_columns(), deviation=float(subnormal))
+        for out, _ in results[-2:]:
+            assert_levels_equal_rows(expected, len(time), out, where='native longdouble subnormal')
 
 
 @pytest.mark.parametrize('descending', [False, True], ids=['forward-order', 'reverse-order'])
@@ -1058,13 +1078,14 @@ def test_equal_deviations_of_different_numeric_types_share_one_cache_entry():
 @pytest.mark.parametrize('longdouble_first', [False, True],
                          ids=['int-first', 'longdouble-first'])
 def test_equal_exact_int_and_longdouble_share_one_cache_entry(longdouble_first):
-    integer = 2 ** 53 + 1
-    extended = np.longdouble('9007199254740993')
-    if np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant:
-        pytest.skip('longdouble needs more precision than float64 for this exact pair')
+    wide = np.finfo(np.longdouble).nmant > np.finfo(np.float64).nmant
+    lower = 2 ** 53
+    integer, neighbor = (lower + 1, lower) if wide else (lower, lower + 1)
+    extended = np.longdouble(str(integer))
     assert extended.as_integer_ratio() == (integer, 1)
-    neighbor = float(2 ** 53)
-    assert neighbor.as_integer_ratio() == (integer - 1, 1)
+    assert neighbor != integer and float(neighbor) == float(extended)
+    # Keep the original float neighbor on the wide ABI, and request its exact int too.
+    neighbors = (float(neighbor), float(neighbor), neighbor, neighbor) if wide else (neighbor, neighbor)
 
     pair = (extended, integer) if longdouble_first else (integer, extended)
     frame = csv_frame()
@@ -1073,10 +1094,13 @@ def test_equal_exact_int_and_longdouble_share_one_cache_entry(longdouble_first):
     pool = offline_pool(frame)
     outputs = []
     counts = []
-    # The nearby float64 has the same rounded value and needs its own entry.
-    for requested in (*pair, *pair, neighbor, neighbor):
+    cached = {}
+    # The neighboring number shares the rounded formula input and needs its own cache entry.
+    for requested in (*pair, *pair, *neighbors):
         out = pool.FibonacciRetracement(deviation=requested)
-        counts.append(sum(key[0] == 'FibonacciRetracement' for key in pool.cache))
+        assert all(pool.cache[key] is item for key, item in cached.items())
+        cached = {key: pool.cache[key] for key in _fib_cache_keys(pool)}
+        counts.append(len(cached))
         outputs.append((out, requested.as_integer_ratio()))
         assert out.time.dtype == time.dtype
         np.testing.assert_array_equal(out.time, time)
@@ -1088,7 +1112,7 @@ def test_equal_exact_int_and_longdouble_share_one_cache_entry(longdouble_first):
         saved = out.data['parameters']['deviation']
         exact = (int(saved), 1) if isinstance(saved, (int, np.integer)) else saved.as_integer_ratio()
         assert exact == expected
-    assert counts == [1, 1, 1, 1, 2, 2]
+    assert counts == [1, 1, 1, 1] + [2] * len(neighbors)
 
 
 # ================================================================ product: frozen anchor tables
@@ -1795,33 +1819,34 @@ def test_cache_isolates_parameter_triples_and_repeats_are_identical():
 
 # ============================================================== product: parameter validation
 
-def negative_value_that_narrows_to_negative_zero():
-    """A supported finite NEGATIVE number that `float()` turns into -0.0, or None.
+class NegativeFloatWithZeroConversion(float):
+    """Validation-order probe for an ABI with no native value below the float64 minimum."""
 
-    Returns (label, value) whose value has all three properties this defect turns on: it is
-    finite, it is strictly negative in its own type (`value < 0` with the sign bit set), and
-    narrowing it to a Python float loses the sign completely (`float(value) == 0.0`). A check
-    performed after such a narrowing can only see a zero.
+    def __float__(self):
+        return -0.0
 
-    None means the platform cannot express such a value: where `np.longdouble` has no exponent
-    range beyond `float64`, the narrowest negative magnitude is already a normal float64 and no
-    supported finite negative number narrows to -0.0. Callers must state that fact instead of
-    skipping, and the integer-beyond-the-float-range controls are unaffected either way.
-    """
-    long_double = np.longdouble
-    candidates = (
-        ('longdouble nextafter zero', -np.nextafter(long_double(0), long_double(1))),
-        ('longdouble half of float64 tiny', -(long_double(np.finfo(np.float64).tiny) / 2)),
-        ('longdouble half of the smallest float64 subnormal',
-         -(long_double(np.nextafter(np.float64(0.0), np.float64(1.0))) / 2)),
-    )
-    for label, value in candidates:
-        if np.isfinite(value) and value < 0 and float(value) == 0.0:
-            return label, value
-    return None
+    def __str__(self):
+        raise AssertionError('deviation must be rejected without formatting its value')
+
+    __repr__ = __str__
+
+    def __format__(self, spec):
+        return self.__str__()
 
 
-EXTENDED_NEGATIVE_DEVIATION = negative_value_that_narrows_to_negative_zero()
+NEGATIVE_DOUBLE_SUBNORMAL = -1e-320
+
+
+def negative_deviation_with_zero_conversion():
+    """Use a native rounding witness where possible and a controlled conversion otherwise."""
+    extended = np.finfo(np.longdouble)
+    double = np.finfo(np.float64)
+    if extended.minexp - extended.nmant < double.minexp - double.nmant:
+        return -np.longdouble(extended.smallest_subnormal)
+    return NegativeFloatWithZeroConversion(NEGATIVE_DOUBLE_SUBNORMAL)
+
+
+NEGATIVE_DEVIATION_WITH_ZERO_CONVERSION = negative_deviation_with_zero_conversion()
 # a 5001-digit integer: outside the float range, so float(value) raises OverflowError. Nothing
 # in this file ever formats it (CPython refuses int -> str above 4300 digits and every parameter
 # id below is literal), which is what the message-shape node pins.
@@ -1836,13 +1861,11 @@ BAD_DEVIATION = [
     pytest.param('3.0', id='str-3.0'),
     pytest.param('', id='str-empty'),
     pytest.param([3.0], id='list'),
-    pytest.param(-1e-320, id='negative-double-subnormal'),
+    pytest.param(NEGATIVE_DOUBLE_SUBNORMAL, id='negative-double-subnormal'),
     pytest.param(HUGE_INT, id='huge-int-positive'),
     pytest.param(-HUGE_INT, id='huge-int-negative'),
+    pytest.param(NEGATIVE_DEVIATION_WITH_ZERO_CONVERSION, id='negative-rounds-to-negative-zero'),
 ]
-if EXTENDED_NEGATIVE_DEVIATION is not None:
-    BAD_DEVIATION.append(pytest.param(EXTENDED_NEGATIVE_DEVIATION[1],
-                                      id='negative-rounds-to-negative-zero'))
 
 BAD_PIVOT_LEGS = [
     pytest.param(True, id='bool-True'),
@@ -1902,27 +1925,29 @@ def assert_deviation_rejected_before_data_access(tape, pool, value, stage):
     'warm' against a pool whose valid Fibonacci result is already cached, so a fix that checks
     the parameter only on the cache-miss path cannot pass this helper.
     """
-    reads_before = len(tape.source.requests)
-    keys_before = _fib_cache_keys(pool)
+    reads_before = tuple(tape.source.requests)
+    cache_before = pool.cache.copy()
     with pytest.raises(LTIExceptionBadParameterValue) as error:
         pool.FibonacciRetracement(SYMBOL, '1h', deviation=value)
     message = str(error.value)
     assert 'deviation' in message, (stage, message[:120])
-    assert len(tape.source.requests) == reads_before, \
+    assert len(message) < 200, (stage, len(message))
+    if value is NEGATIVE_DEVIATION_WITH_ZERO_CONVERSION and isinstance(value, np.longdouble):
+        assert str(value) not in message and '-0.0' not in message
+    assert tuple(tape.source.requests) == reads_before, \
         f'{stage}: an invalid multiplier must never reach the source'
-    assert _fib_cache_keys(pool) == keys_before, \
+    assert tuple(pool.cache) == tuple(cache_before), \
         f'{stage}: an invalid multiplier must never enter the cache'
+    assert all(pool.cache[key] is cached for key, cached in cache_before.items())
 
 
 INVALID_DEVIATIONS_BEFORE_DATA = [
-    pytest.param(('negsub', -1e-320), id='negative-double-subnormal'),
+    pytest.param(('negsub', NEGATIVE_DOUBLE_SUBNORMAL), id='negative-double-subnormal'),
     pytest.param(('hugeintpos', HUGE_INT), id='huge-int-positive'),
     pytest.param(('hugeintneg', -HUGE_INT), id='huge-int-negative'),
+    pytest.param(('roundnegzero', NEGATIVE_DEVIATION_WITH_ZERO_CONVERSION),
+                 id='negative-rounds-to-negative-zero'),
 ]
-if EXTENDED_NEGATIVE_DEVIATION is not None:
-    INVALID_DEVIATIONS_BEFORE_DATA.append(
-        pytest.param(('roundnegzero', EXTENDED_NEGATIVE_DEVIATION[1]),
-                     id='negative-rounds-to-negative-zero'))
 
 
 @pytest.mark.parametrize('case', INVALID_DEVIATIONS_BEFORE_DATA)
@@ -1948,31 +1973,24 @@ def test_rejected_deviation_never_touches_the_source_or_the_cache(case, online_t
 
 def test_extended_precision_negative_deviation_is_rejected_before_the_float_narrowing(
         online_tapes):
-    """A finite negative multiplier that rounds to -0.0 is still a negative multiplier.
-
-    Two steps, neither of them reading the product first. The value itself is pinned: finite,
-    `value < 0` and a set sign bit in its own wider type, `float(value) == 0.0` while
-    `math.copysign` still reports the sign the narrowing threw away — so a sign check placed
-    after the narrowing can only see a zero and would accept the value. The product then has to
-    refuse it with LTIExceptionBadParameterValue naming `deviation`, before any read and before
-    the cache, on a cold and on a warmed pool.
-
-    Where `np.longdouble` has no exponent range beyond `float64`, no supported finite negative
-    value narrows to -0.0; this node then states and verifies that platform fact instead of
-    skipping, and the integer-beyond-float-range controls keep running in their own nodes.
-    """
-    if EXTENDED_NEGATIVE_DEVIATION is None:
-        assert np.finfo(np.longdouble).minexp == np.finfo(np.float64).minexp, (
-            'this build does have a wider longdouble exponent range, so the negative value that '
-            'narrows to -0.0 must be constructible and the checks below must run')
-        return
-    label, value = EXTENDED_NEGATIVE_DEVIATION
-    assert np.isfinite(value) and value < 0 and np.signbit(value), label
-    assert float(value) == 0.0 and math.copysign(1.0, float(value)) < 0.0, label
+    """Reject the original negative value before conversion, on both cold and warm paths."""
+    value = NEGATIVE_DEVIATION_WITH_ZERO_CONVERSION
+    assert -np.finfo(np.float64).tiny < NEGATIVE_DOUBLE_SUBNORMAL < 0.0
+    if isinstance(value, NegativeFloatWithZeroConversion):
+        extended = np.finfo(np.longdouble)
+        double = np.finfo(np.float64)
+        assert (extended.minexp, extended.nmant) == (double.minexp, double.nmant)
+        underlying = float.__float__(value)
+        assert math.isfinite(underlying) and underlying == NEGATIVE_DOUBLE_SUBNORMAL
+        assert math.copysign(1.0, underlying) < 0.0
+    else:
+        assert isinstance(value, np.longdouble) and np.isfinite(value) and np.signbit(value)
+    assert value < 0
+    assert float(value).hex() == '-0x0.0p+0'
     tape, pool = deviation_probe_pool(online_tapes, 'roundnegwarm')
     assert tape.source.requests == [], 'the pool starts without any read'
     assert_deviation_rejected_before_data_access(tape, pool, value, 'cold')
-    out = pool.FibonacciRetracement(SYMBOL, '1h')
+    out = pool.FibonacciRetracement(SYMBOL, '1h', deviation=0)
     assert len(out) == DEV_PROBE_BARS and len(_fib_cache_keys(pool)) == 1
     assert_deviation_rejected_before_data_access(tape, pool, value, 'warm')
     assert len(_fib_cache_keys(pool)) == 1
