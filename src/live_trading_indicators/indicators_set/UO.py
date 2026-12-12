@@ -194,7 +194,15 @@ def _weighted_percentage(fast, mid, slow):
         mid_value = np.ldexp(mid[0], mid[1] - exponent)
         slow_value = np.ldexp(slow[0], slow[1] - exponent)
         percentage = (4.0 * fast_value + 2.0 * mid_value + slow_value) * 100.0 / 7.0
-        return np.ldexp(percentage, exponent).astype(np.float64)
+
+        # Windows NumPy ldexp can round incorrectly when the scaling power is
+        # subnormal. Split that power so the final multiplication rounds the output.
+        float64 = np.finfo(np.float64)
+        subnormal_scale = exponent < float64.minexp
+        exponent = np.where(subnormal_scale, exponent - float64.minexp, exponent)
+        scaled = np.ldexp(percentage, exponent)
+        scaled[subnormal_scale] *= float64.tiny
+        return scaled.astype(np.float64)
 
 
 def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end,

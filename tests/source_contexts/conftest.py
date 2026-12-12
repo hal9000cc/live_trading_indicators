@@ -16,7 +16,7 @@ def parent_repo():
     root = Path(__file__).resolve().parents[2]
     toplevel = subprocess.check_output(['git', '-C', str(root), 'rev-parse', '--show-toplevel'],
                                        text=True).strip()
-    assert toplevel == str(root)
+    assert Path(toplevel) == root
     return root
 
 

@@ -161,7 +161,7 @@ def _inventory(root):
                 raw, kind = path.read_bytes(), 'file'
             files[path.relative_to(root).as_posix()] = {
                 'sha256': _hash(raw), 'mode': mode, 'size': len(raw), 'mtime_ns': info.st_mtime_ns, 'kind': kind}
-    index = Path(_git_text(root, 'rev-parse', '--path-format=absolute', '--git-path', 'index'))
+    index = root / _git_text(root, 'rev-parse', '--git-path', 'index')
     return {'head': _git_text(root, 'rev-parse', 'HEAD'), 'src_tree': _git_text(root, 'rev-parse', 'HEAD:src'),
             'index_sha256': _digest(index), 'index_entries': _git(root, 'ls-files', '--stage', '-v').decode(),
             'files': files}

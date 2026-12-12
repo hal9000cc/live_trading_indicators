@@ -41,7 +41,8 @@ def trace(frame, event, arg):
 sys.setprofile(trace)
 
 def _audit(event, args):
-    if event.startswith("socket.") and event not in {"socket.__new__"}:
+    # platform.uname() uses a local hostname lookup on Windows.
+    if event.startswith("socket.") and event not in {"socket.__new__", "socket.gethostname"}:
         raise AssertionError('ORDINARY_RUN_OPENED_SOCKET: ' + event)
     if event == 'open' or event in {'os.listdir', 'os.scandir', 'os.mkdir'}:
         for value in args:

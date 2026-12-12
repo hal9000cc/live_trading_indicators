@@ -26,7 +26,8 @@ NO_NETWORK = '''
 import sys
 
 def guard(event, args):
-    if event.startswith('socket.') and event != 'socket.__new__':
+    # platform.uname() uses a local hostname lookup on Windows.
+    if event.startswith('socket.') and event not in {'socket.__new__', 'socket.gethostname'}:
         raise AssertionError('network forbidden in Python matrix contract: ' + event)
 
 sys.addaudithook(guard)
@@ -119,9 +120,21 @@ def test_tox_default_matrix_is_exactly_the_five_supported_versions(tox_configura
     assert tuple(config["tox"]["env_list"].split()) == ENVIRONMENTS
 
 
+def split_resolved_command(line):
+    if sys.platform != "win32":
+        return shlex.split(line)
+
+    # Tox renders Windows paths with literal backslashes and double-quotes paths with spaces.
+    lexer = shlex.shlex(line, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = lexer.escape = ""
+    lexer.quotes = '"'
+    return list(lexer)
+
+
 def command_contract(section):
     lines = section["commands"].splitlines() + section["commands_post"].splitlines()
-    commands = [shlex.split(line) for line in lines if line.strip()]
+    commands = [split_resolved_command(line) for line in lines if line.strip()]
     assert len(commands) == 2, commands
     pytest_command, checker_command = commands
     assert pytest_command[:3] == ["python", "-m", "pytest"], commands

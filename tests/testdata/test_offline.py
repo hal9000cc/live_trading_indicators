@@ -98,8 +98,9 @@ def test_versioned_corpus_validates_offline_and_is_not_mutated(reference):
     assert not covered & unresolved and covered | unresolved == expected_names
     assert len(expected_names) == 362
     assert len({name.split('-')[0] for name in expected_names}) == report['families'] == 25
-    assert {str(p.relative_to(reference)) for p in (reference / 'expected').rglob('*.npz') if p.parent.name == 'expected'} == {
-        e['expected_path'] for e in report['expected_files']}
+    expected_paths = {p.relative_to(reference).as_posix()
+                      for p in (reference / 'expected').rglob('*.npz') if p.parent.name == 'expected'}
+    assert expected_paths == {e['expected_path'] for e in report['expected_files']}
     for entry in report['expected_files']:
         path = reference / entry['expected_path']
         assert digest(path) == entry['expected_sha256']

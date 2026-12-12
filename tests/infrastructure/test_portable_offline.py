@@ -35,6 +35,7 @@ TRANSPORT_SENTINEL = '''
 import builtins
 import os
 import pathlib
+import shlex
 import sys
 
 class TransportReached(RuntimeError):
@@ -43,7 +44,8 @@ class TransportReached(RuntimeError):
 builtins.TransportReached = TransportReached
 
 def _block_socket(event, args):
-    if event.startswith("socket.") and event not in {"socket.__new__"}:
+    # platform.uname() uses a local hostname lookup on Windows.
+    if event.startswith("socket.") and event not in {"socket.__new__", "socket.gethostname"}:
         raise TransportReached("TRANSPORT_SENTINEL(socket): " + event)
 
 _personal = pathlib.Path(os.environ.get("LTI_ORIGINAL_HOME", str(pathlib.Path.home()))) / ".lti"
@@ -62,8 +64,17 @@ def _block_personal_cache(event, args):
 def _block_git_subtransport(event, args):
     if event == "subprocess.Popen":
         command = args[1]
-        words = [str(word) for word in command] if isinstance(command, (list, tuple)) else [str(command)].split()
-        if words and pathlib.Path(words[0]).name in {"git", "git.exe"}:
+        if isinstance(command, (list, tuple)):
+            words = [str(word) for word in command]
+        else:
+            lexer = shlex.shlex(str(command), posix=True)
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            if os.name == "nt":
+                lexer.escape = ""
+                lexer.quotes = '"'
+            words = list(lexer)
+        if words and pathlib.Path(words[0]).name.lower() in {"git", "git.exe"}:
             rest = words[1:]
             # Network transport is always forbidden; local disposable clones of
             # fixture repositories stay allowed, cloned URL remotes are not.
@@ -127,13 +138,13 @@ def export_historyless_checkout(directory):
     checkout = directory / "checkout"
     checkout.mkdir(parents=True)
     archive = subprocess.run(["git", "-C", str(ROOT), "archive", "HEAD"], capture_output=True, check=True)
-    tar = subprocess.run(["tar", "-x", "-C", str(checkout)], input=archive.stdout, check=True)
+    tar = subprocess.run(["tar", "-x", "-f", "-", "-C", str(checkout)], input=archive.stdout, check=True)
     assert tar.returncode == 0
     git_env = os.environ.copy()
     git_env.update(GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_NOSYSTEM="1",
                    HOME=str(directory / "githome"))
     (directory / "githome").mkdir(exist_ok=True)
-    for argv in (["init", "-q"], ["add", "-A"],
+    for argv in (["init", "-q"], ["config", "--local", "core.longpaths", "true"], ["add", "-A"],
                  ["-c", "user.name=Portable Fixture", "-c", "user.email=fixture@example.invalid",
                   "commit", "-q", "-m", "synthetic portable fixture history"]):
         result = subprocess.run(["git", *argv], cwd=checkout, env=git_env, capture_output=True, text=True)

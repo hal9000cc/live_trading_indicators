@@ -135,7 +135,7 @@ def scan_tests(root):
         source_bytes = subprocess.check_output(['git', '-C', str(root), 'show', BASE_COMMIT + ':' + relative])
         tree = ast.parse(source_bytes)
         for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name.startswith('test_')):
-            node = f'{path.relative_to(root)}::{function.name}@{function.lineno}'
+            node = f'{path.relative_to(root).as_posix()}::{function.name}@{function.lineno}'
             tests.append({'node': node, 'source_sha256': hashlib.sha256(source_bytes).hexdigest(),
                           'categories': category(path, function),
                           'parameters': [ast.unparse(d) for d in function.decorator_list],
