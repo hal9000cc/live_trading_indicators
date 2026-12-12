@@ -423,6 +423,44 @@ def test_rsi_flat_then_moving_close_never_attempts_a_zero_division():
         'the moving section must answer from the formula, not from the zero mask'
 
 
+def test_rsi_sma_mixed_denominators_preserve_exact_values_and_axis():
+    close = [10, 10, 10, 11, 9, 9, 9, 10]
+    frame = flat_frame(rows=len(close), value=close)
+    pool = lti.Indicators(frame)
+    with np.errstate(**POLICY_RAISE):
+        before = np.geterr()
+        result = pool.RSI(period=2, ma_type='sma')
+        assert np.geterr() == before
+
+    # Changes +1 and -2 give mean gain 0.5 and total mean change magnitude 1.5.
+    expected = [np.nan, np.nan, 100.0, 100.0, (1.0 / 3.0) * 100.0, 0.0, 100.0, 100.0]
+    assert result.rsi.dtype == np.dtype(np.float64)
+    np.testing.assert_array_equal(result.time, frame['time'].to_numpy())
+    np.testing.assert_array_equal(result.rsi, expected)
+
+
+def test_rsi_sma_preserves_underflow_policy_for_nonzero_denominator():
+    close = [1e200, 1e-200, 2e-200]
+    frame = flat_frame(rows=len(close), value=close)
+    warn_pool = lti.Indicators(frame)
+    raise_pool = lti.Indicators(frame)
+
+    # The last quotient is about 1e-400, below the float64 range.
+    with np.errstate(**POLICY_WARN):
+        before = np.geterr()
+        with pytest.warns(RuntimeWarning, match='underflow encountered in divide') as caught:
+            result = warn_pool.RSI(period=2, ma_type='sma')
+        assert np.geterr() == before
+    assert len(caught) == 1
+    np.testing.assert_array_equal(result.rsi, [np.nan, np.nan, 0.0])
+
+    with np.errstate(**POLICY_RAISE):
+        before = np.geterr()
+        with pytest.raises(FloatingPointError, match='underflow encountered in divide'):
+            raise_pool.RSI(period=2, ma_type='sma')
+        assert np.geterr() == before
+
+
 # ------------------------------------------------------- the varying-close numeric locks
 
 
