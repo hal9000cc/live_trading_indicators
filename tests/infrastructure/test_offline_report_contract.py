@@ -8,6 +8,7 @@ Controls are black-box: the public ``collect_inventory``/``validate_report``
 API, the CLI exit status and the absence of sidecar artifacts.
 """
 
+import codecs
 import json
 import os
 from pathlib import Path
@@ -113,6 +114,69 @@ def invoke(argv, directory, *, label, cwd=ROOT, timeout=180):
 
 def require_success(result):
     assert result.returncode == 0, f"exit={result.returncode}\n{result.stdout}\n{result.stderr}"
+
+
+def test_python_child_keeps_utf8_failure_diagnostics(tmp_path):
+    child_dir = tmp_path / "проверка"
+    child_dir.mkdir()
+    ini = child_dir / "pytest.ini"
+    ini.write_text("[pytest]\n", encoding="utf-8")
+    child_test = child_dir / "test_child_utf8.py"
+    child_test.write_text(
+        """import json
+import os
+from pathlib import Path
+import sys
+
+import pytest
+
+
+def test_failure():
+    print(f"Вывод: {Path.cwd().name}", flush=True)
+    print(f"Ошибка: {Path(__file__).parent.name}", file=sys.stderr, flush=True)
+    print(json.dumps({
+        "declared": os.environ.get("PYTHONIOENCODING"),
+        "stdout": sys.stdout.encoding,
+        "stderr": sys.stderr.encoding,
+        "stdout_errors": sys.stdout.errors,
+    }))
+    pytest.fail("Преднамеренный сбой", pytrace=False)
+""",
+        encoding="utf-8",
+    )
+    report = child_dir / "child.xml"
+    argv = [sys.executable, "-B", "-m", "pytest", "-q", "-s", "-p", "no:cacheprovider",
+            "--noconftest", "-c", str(ini), f"--junitxml={report}", str(child_test)]
+    result = invoke(argv, tmp_path, label="child", cwd=child_dir)
+    assert result.returncode == 1
+    process = json.loads((tmp_path / "child.process.json").read_text(encoding="utf-8"))
+    assert process == {"argv": argv, "cwd": str(child_dir), "exit": 1}
+
+    stdout = (tmp_path / "child.stdout").read_text(encoding="utf-8")
+    stderr = (tmp_path / "child.stderr").read_text(encoding="utf-8")
+    assert (stdout, stderr) == (result.stdout, result.stderr)
+    stdout_lines = stdout.splitlines()
+    assert "Вывод: проверка" in stdout_lines
+    assert stderr == "Ошибка: проверка\n"
+    assert "Преднамеренный сбой" in stdout_lines
+    for diagnostic in ("UnicodeDecodeError", "PytestUnhandledThreadExceptionWarning"):
+        assert diagnostic not in stdout + stderr
+    encoding_record, = (json.loads(line) for line in stdout_lines if line.startswith("{"))
+    assert encoding_record["declared"], "The child needs an explicit stream encoding"
+    for encoding in (encoding_record["declared"].split(":")[0],
+                     encoding_record["stdout"], encoding_record["stderr"]):
+        assert codecs.lookup(encoding).name == "utf-8"
+    assert encoding_record["stdout_errors"] == "strict"
+
+    suite, = ET.parse(report).getroot().findall("testsuite")
+    assert {key: suite.get(key) for key in ("tests", "failures", "errors", "skipped")} == {
+        "tests": "1", "failures": "1", "errors": "0", "skipped": "0",
+    }
+    case, = suite.findall("testcase")
+    assert (case.get("classname"), case.get("name")) == ("test_child_utf8", "test_failure")
+    failure, = list(case)
+    assert failure.tag == "failure"
+    assert failure.get("message") == "Failed: Преднамеренный сбой"
 
 
 def recount(root):
