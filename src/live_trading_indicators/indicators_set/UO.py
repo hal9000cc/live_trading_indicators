@@ -49,12 +49,9 @@ def _period(name, value):
 
 @njit(inline='always')
 def _add_compensated(total, correction, value):
-    updated = total + value
-    if abs(total) >= abs(value):
-        correction += (total - updated) + value
-    else:
-        correction += (value - updated) + total
-    return updated, correction
+    adjusted = value - correction
+    updated = total + adjusted
+    return updated, (updated - total) - adjusted
 
 
 @njit(cache=True)
@@ -63,11 +60,11 @@ def _ring_uo(high, low, close, periods):
     result = np.full(n_bars, np.nan, dtype=np.float64)
     offsets = (0, periods[0], periods[0] + periods[1])
     rings = np.empty((2, sum(periods)), dtype=np.float64)
-    counts = np.zeros((2, 3), dtype=np.int64)
+    filled = np.zeros((2, 3), dtype=np.bool_)
     slots = np.zeros((2, 3), dtype=np.int64)
     totals = np.zeros((2, 3), dtype=np.float64)
     corrections = np.zeros((2, 3), dtype=np.float64)
-    nonzero_counts = np.zeros((2, 3), dtype=np.int64)
+    window_sums = np.zeros((2, 3), dtype=np.float64)
     smallest = np.full(2, np.inf, dtype=np.float64)
     largest = np.zeros(2, dtype=np.float64)
 
@@ -81,7 +78,7 @@ def _ring_uo(high, low, close, periods):
             if np.isnan(value):
                 continue
             if value != 0.0:
-                # Bound cancellation within each series and the scale of their ratios.
+                # Keep the guarded input scale and dynamic range of each series.
                 if value < 2.0 ** -400 or value > 2.0 ** 400:
                     return None
                 smallest[series] = min(smallest[series], value)
@@ -94,36 +91,34 @@ def _ring_uo(high, low, close, periods):
                 slot = slots[series, window]
                 start = offsets[window]
                 position = start + slot
-                total = totals[series, window]
-                correction = corrections[series, window]
-                if counts[series, window] == period:
-                    outgoing = rings[series, position]
-                    total, correction = _add_compensated(total, correction, -outgoing)
-                    nonzero_counts[series, window] -= outgoing != 0.0
-                else:
-                    counts[series, window] += 1
+                total, correction = _add_compensated(totals[series, window], corrections[series, window], value)
                 rings[series, position] = value
-                nonzero_counts[series, window] += value != 0.0
-                total, correction = _add_compensated(total, correction, value)
 
                 wrapped = slot + 1 == period
-                if nonzero_counts[series, window] == 0:
+                window_sums[series, window] = total
+                if wrapped:
+                    # The next turn combines its growing prefix with a suffix of
+                    # this block. Store the suffixes in place before the slots
+                    # are reused, so an eviction never subtracts large values.
+                    suffix, suffix_correction = 0.0, 0.0
+                    for position in range(start + period - 1, start, -1):
+                        suffix, suffix_correction = _add_compensated(
+                            suffix, suffix_correction, rings[series, position])
+                        rings[series, position] = suffix
+                    filled[series, window] = True
                     total, correction = 0.0, 0.0
-                elif wrapped:
-                    # Bound accumulated error by rebuilding once per full turn.
-                    total, correction = 0.0, 0.0
-                    for position in range(start, start + period):
-                        total, correction = _add_compensated(total, correction, rings[series, position])
+                elif filled[series, window]:
+                    window_sums[series, window] += rings[series, position + 1]
                 totals[series, window] = total
                 corrections[series, window] = correction
                 slots[series, window] = 0 if wrapped else slot + 1
 
         weighted = 0.0
         for window in range(3):
-            denominator = totals[1, window] + corrections[1, window]
-            if counts[0, window] != periods[window] or counts[1, window] != periods[window] or denominator <= 0.0:
+            denominator = window_sums[1, window]
+            if not filled[0, window] or not filled[1, window] or denominator <= 0.0:
                 break
-            numerator = totals[0, window] + corrections[0, window]
+            numerator = window_sums[0, window]
             weighted += (4 >> window) * (numerator / denominator)
         else:
             result[index] = weighted * 100.0 / 7.0
