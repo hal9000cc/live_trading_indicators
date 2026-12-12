@@ -6,6 +6,7 @@ decide this contract. The verifier still performs real Git lookups and strict ch
 only its repository root is redirected to the fixture.
 """
 from copy import deepcopy
+import os
 import subprocess
 
 import pytest
@@ -57,11 +58,61 @@ def test_replay_accepts_true_distinct_git_history_with_identical_executed_source
 
 def test_fixture_history_is_independent_of_the_machine_repository(showcase_repo):
     repo, first, second = showcase_repo
+    assert first != second
+    assert git_fixtures.git(repo, "symbolic-ref", "HEAD") == "refs/heads/main"
+    assert git_fixtures.git(repo, "rev-list", "HEAD").splitlines() == [second, first]
+    for path in ("src/live_trading_indicators", "tools/examples"):
+        assert git_fixtures.git(repo, "rev-parse", f"{first}:{path}") == git_fixtures.git(
+            repo, "rev-parse", f"{second}:{path}")
+    assert git_fixtures.git(repo, "rev-parse", f"{first}^{{tree}}") != git_fixtures.git(
+        repo, "rev-parse", f"{second}^{{tree}}")
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip() == second
     for head in (first, second):
+        assert git_fixtures.git(repo, "cat-file", "-t", head) == "commit"
         probe = subprocess.run(["git", "cat-file", "-t", head], cwd=ROOT,
                                capture_output=True, check=False)
         assert probe.returncode != 0, f"fixture commit {head} resolves in the checkout repository"
+
+
+def test_fixture_ignores_foreign_git_history_and_configuration(tmp_path, monkeypatch):
+    foreign = tmp_path / "foreign repo"
+    foreign_head = git_fixtures.create_repo(foreign, {"alien": "foreign history\n"})
+    objects = foreign / ".git" / "objects"
+    home = tmp_path / "foreign home"
+    template = tmp_path / "foreign template"
+    hooks = template / "hooks"
+    hooks.mkdir(parents=True)
+    home.mkdir()
+    (template / "foreign-template-marker").touch()
+    hook = hooks / "pre-commit"
+    hook.write_bytes(b"#!/bin/sh\nexit 81\n")
+    hook.chmod(0o755)
+    config = ('[fixture]\n    foreign = true\n'
+              f'[init]\n    templateDir = "{template.as_posix()}"\n'
+              f'[core]\n    hooksPath = "{hooks.as_posix()}"\n')
+    (home / ".gitconfig").write_text(config, encoding="utf-8")
+    (home / "git").mkdir()
+    (home / "git" / "config").write_text(config, encoding="utf-8")
+    with monkeypatch.context() as environment:
+        for name, value in {
+            "HOME": home, "XDG_CONFIG_HOME": home, "GIT_CONFIG_GLOBAL": home / ".gitconfig",
+            "GIT_TEMPLATE_DIR": template, "GIT_DIR": foreign / ".git", "GIT_WORK_TREE": foreign,
+            "GIT_OBJECT_DIRECTORY": objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+        }.items():
+            environment.setenv(name, os.fspath(value))
+        repo = tmp_path / "isolated repo"
+        first = git_fixtures.create_repo(repo, LIBRARY_FILES | LAUNCHER_FILES)
+        second = git_fixtures.add_commit(repo, {"note.txt": "fixture-local change\n"})
+        with pytest.raises(RuntimeError, match="fixture git.*cat-file"):
+            git_fixtures.git(repo, "cat-file", "-t", foreign_head)
+        with pytest.raises(RuntimeError, match="fixture git.*config"):
+            git_fixtures.git(repo, "config", "--get", "fixture.foreign")
+        assert git_fixtures.git(repo, "rev-list", "HEAD").splitlines() == [second, first]
+
+    assert not (repo / ".git" / "foreign-template-marker").exists()
+    assert not (repo / ".git" / "objects" / "info" / "alternates").exists()
+    assert git_fixtures.head(foreign) == foreign_head
+    assert git_fixtures.git(foreign, "status", "--porcelain") == ""
 
 
 @pytest.mark.parametrize("field", ["baseTreeAtExecution", "files", "libraryDiffSha256"])

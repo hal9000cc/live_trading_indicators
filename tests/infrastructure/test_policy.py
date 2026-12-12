@@ -11,6 +11,29 @@ def probe():
         connection.connect(("192.0.2.1", 9))
 '''
 
+SENDMSG_CASE = 'datagram.sendmsg([b"x"], [], 0, ("192.0.2.1", 9))'
+
+DATAGRAM_PROBE = '''
+import _socket
+import socket
+import sys
+
+destination = ("192.0.2.1", 9)
+if sys.platform == "win32":
+    # Windows CPython exposes sendto but has no native sendmsg.
+    assert not hasattr(_socket.socket, "sendmsg")
+    assert not hasattr(socket.socket, "sendmsg")
+    datagram_event = "socket.sendto"
+
+    def send_datagram(datagram):
+        datagram.sendto(b"x", destination)
+else:
+    datagram_event = "socket.sendmsg"
+
+    def send_datagram(datagram):
+        datagram.sendmsg([b"x"], [], 0, destination)
+'''
+
 
 @pytest.mark.parametrize("options", [(), ("--run-network",)])
 def test_collection_is_always_offline(nested, options):
@@ -220,21 +243,73 @@ def pytest_runtest_logfinish(nodeid, location):
     'connection.send(b"x")',
     'connection.sendall(b"x")',
     'datagram.sendto(b"x", ("192.0.2.1", 9))',
-    'datagram.sendmsg([b"x"], [], 0, ("192.0.2.1", 9))',
+    SENDMSG_CASE,
     'builtins.cached_connect(connection, ("192.0.2.1", 9))',
     'builtins.cached_resolver("invalid.example", 80)',
 ])
 def test_transport_entrypoints_and_cached_references_are_denied(nested, operation):
-    result = nested(f'''
+    match = '"Network blocked"'
+    source = ""
+    if operation == SENDMSG_CASE:
+        source = DATAGRAM_PROBE
+        operation = "send_datagram(datagram)"
+        match = 'r"^Network blocked during " + re.escape(datagram_event) + ";"'
+    result = nested(source + f'''
 import builtins
+import re
 import socket
 import pytest
 from support.network import NetworkAccessError
 def test_transport():
     with socket.socket() as connection, socket.socket(type=socket.SOCK_DGRAM) as datagram:
-        with pytest.raises(NetworkAccessError, match="Network blocked"):
+        with pytest.raises(NetworkAccessError, match={match}):
             {operation}
 ''')
+    assert result.returncode == 0, result.stdout
+    assert "1 passed" in result.stdout
+
+
+def test_native_datagram_reaches_transport_sentinel_only_when_allowed(nested):
+    result = nested(DATAGRAM_PROBE + '''
+import builtins
+import re
+import pytest
+from support.network import NetworkAccessError
+
+@pytest.mark.network
+def test_01_allowed():
+    with socket.socket(type=socket.SOCK_DGRAM) as datagram:
+        with pytest.raises(builtins.TransportReached,
+                           match=r"^TRANSPORT_SENTINEL: " + re.escape(datagram_event) + "$"):
+            send_datagram(datagram)
+
+def test_02_offline():
+    with socket.socket(type=socket.SOCK_DGRAM) as datagram:
+        with pytest.raises(NetworkAccessError,
+                           match=r"^Network blocked during " + re.escape(datagram_event) + ";"):
+            send_datagram(datagram)
+''', "--run-network")
+    assert result.returncode == 0, result.stdout
+    assert "2 passed" in result.stdout
+
+
+def test_nested_pytest_uses_its_own_config_with_spaces(nested):
+    result = nested('''
+def test_layout(pytestconfig):
+    from pathlib import Path
+
+    test_dir = Path(__file__).resolve().parent
+    suite = test_dir.parent
+    assert " " in suite.name
+    assert pytestconfig.invocation_params.dir == pytestconfig.rootpath == suite
+    assert Path(pytestconfig.getoption("--confcutdir")) == suite
+    assert pytestconfig.inipath == suite / "pytest.ini"
+    assert pytestconfig.inipath.read_text(encoding="utf-8").splitlines() == ["[pytest]"]
+    paths = pytestconfig.getini("pythonpath")
+    assert len(paths) == 2 and paths[0] == test_dir
+    import live_trading_indicators as lti
+    assert Path(lti.__file__).resolve() == paths[1] / "live_trading_indicators" / "__init__.py"
+''', files={"pytest.ini": "[pytest]\naddopts = --unknown-config-must-not-be-loaded\n"})
     assert result.returncode == 0, result.stdout
     assert "1 passed" in result.stdout
 
