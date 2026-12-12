@@ -1,4 +1,9 @@
+from contextlib import contextmanager
 from copy import deepcopy
+import os
+from pathlib import Path
+import stat
+import subprocess
 
 import numpy as np
 import pytest
@@ -136,19 +141,100 @@ def test_empty_corpus_cannot_claim_coverage(tmp_path):
         validate_corpus(path)
 
 
+@contextmanager
+def _outside_npz_alias(root, tmp_path, target, arrays, expected_digest):
+    windows = os.name == 'nt'
+    if windows:
+        outside = tmp_path / 'outside-witness'
+        outside.mkdir()
+        external = outside / 'external.npz'
+        alias = root / 'escape-link'
+        alias_npz = alias / external.name
+    else:
+        external = tmp_path / 'external.npz'
+        alias = alias_npz = root / 'link.npz'
+
+    external.write_bytes((root / (target + '.npz')).read_bytes())
+    paths = (root / 'input.npz', root / 'expected.npz', external)
+
+    def snapshot():
+        state = []
+        for path in paths:
+            info = path.stat()
+            state.append((path.read_bytes(), digest(path), info.st_mode, info.st_mtime_ns))
+        return state
+
+    def assert_alias_type(info):
+        if windows:
+            assert info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+        else:
+            assert stat.S_ISLNK(info.st_mode)
+
+    before = snapshot()
+    with pytest.raises(FileNotFoundError):
+        alias.lstat()
+    try:
+        if windows:
+            cmd = Path(os.environ['SystemRoot']) / 'System32' / 'cmd.exe'
+            creation = subprocess.run(
+                [str(cmd), '/D', '/V:OFF', '/C', 'mklink', '/J', r'corpus\escape-link', 'outside-witness'],
+                cwd=tmp_path, capture_output=True,
+            )
+            assert creation.returncode == 0, (creation.returncode, creation.stdout, creation.stderr)
+        else:
+            alias.symlink_to(external)
+
+        assert_alias_type(alias.lstat())
+        resolved = alias_npz.resolve(strict=True)
+        assert resolved == external.resolve(strict=True)
+        assert not resolved.is_relative_to(root.resolve(strict=True))
+        assert alias_npz.read_bytes() == before[-1][0]
+        assert digest(alias_npz) == expected_digest
+        with np.load(alias_npz, allow_pickle=False) as data:
+            assert set(data.files) == arrays.keys()
+            for name, values in arrays.items():
+                np.testing.assert_array_equal(data[name], values)
+        yield alias_npz.relative_to(root).as_posix()
+    finally:
+        try:
+            info = alias.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            assert_alias_type(info)
+            if windows:
+                alias.rmdir()
+            else:
+                alias.unlink()
+            with pytest.raises(FileNotFoundError):
+                alias.lstat()
+        assert snapshot() == before
+
+
 @pytest.mark.parametrize('target', ['input', 'expected'])
 @pytest.mark.parametrize('escape', ['parent', 'absolute', 'symlink'])
 def test_npz_paths_cannot_escape_corpus(synthetic_corpus, tmp_path, target, escape):
-    root, manifest, _, _ = synthetic_corpus
+    root, manifest, inputs, expected = synthetic_corpus
+    if escape == 'symlink':
+        manifest_path = root / 'manifest.json'
+        assert validate_corpus(manifest_path) == {'datasets': 1, 'cases': 1}
+        record = manifest['datasets'][0] if target == 'input' else manifest['cases'][0]
+        hash_key = 'sha256' if target == 'input' else 'expected_sha256'
+        arrays = inputs if target == 'input' else expected
+        with _outside_npz_alias(root, tmp_path, target, arrays, record[hash_key]) as relative:
+            record['path' if target == 'input' else 'expected_path'] = relative
+            write_json(manifest_path, manifest)
+            with pytest.raises(CorpusError, match='synthetic-case') as error:
+                validate_corpus(manifest_path)
+            assert 'NPZ path escapes corpus' in str(error.value)
+        return
+
     external = tmp_path / 'external.npz'
     external.write_bytes((root / (target + '.npz')).read_bytes())
     if escape == 'parent':
         relative = '../external.npz'
     elif escape == 'absolute':
         relative = str(external)
-    else:
-        (root / 'link.npz').symlink_to(external)
-        relative = 'link.npz'
     record = manifest['datasets'][0] if target == 'input' else manifest['cases'][0]
     record['path' if target == 'input' else 'expected_path'] = relative
     write_json(root / 'manifest.json', manifest)
