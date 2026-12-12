@@ -1429,3 +1429,18 @@ def test_subnormal_annual_factor_keeps_precision_and_distinct_cache_key(kind, wa
     np.testing.assert_array_equal(first.hv, final.hv)
     np.testing.assert_array_equal(control.hv, control_repeat.hv)
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+def test_hv_outlier_leaves_after_three_known_returns_across_distinct_gaps():
+    closes = [1.0, 2.0, 128.0, math.nan, 64.0, 128.0, 256.0, 0.0,
+              128.0, 256.0, 512.0, 1024.0]
+    frame = make_frame(closes=closes, nan_at=(3,), flat=True)
+    pool = offline_pool(frame, restore_empty_bars=False)
+    np.testing.assert_array_equal(column_of(offline_ohlcv(pool)), closes)
+    actual = pool.HV(period=3, bars_per_year=1).hv
+    np.testing.assert_array_equal(np.isnan(actual), [True] * 5 + [False] * 7)
+    # The only exceptional return is 6*ln(2) at index 2. The NaN and zero kill
+    # two different pairs each. The third later known return arrives at index 9.
+    scale = 100.0 * math.log(2.0)
+    plateau = scale * statistics.pstdev([1.0, 6.0, 1.0])
+    np.testing.assert_allclose(actual[5:], [plateau] * 4 + [0.0] * 3, rtol=1e-12, atol=0)

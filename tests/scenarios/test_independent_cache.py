@@ -1,5 +1,6 @@
 """Independent manual oracles through public Indicators and real SQLite."""
 
+from contextlib import closing
 import sqlite3
 
 import numpy as np
@@ -15,8 +16,6 @@ def assert_bars(actual, expected):
 
 
 def test_small_live_update_close_next_and_sqlite_restart(clock, local_source, pools, clear_data, request):
-    from contextlib import closing
-
     history = [(np.datetime64("2025-01-01T00", "ms") + np.timedelta64(hour, "h"),
                 10, 13, 8, 12, 2) for hour in range(24)]
     first = ("2025-01-02T00", 12, 16, 11, 14, 3)
@@ -135,7 +134,7 @@ def test_restart_reuses_confirmed_rows_even_if_source_history_changes(clock, loc
     assert_bars(pool.OHLCV("test", "1d"), rows)
     assert len(source.requests) == 1
     pool.source_data.sql_bars_cache.sl3base.close()
-    with sqlite3.connect(clear_data["quotation_database"]) as database:
+    with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
         assert database.execute("SELECT count(*) FROM quotes").fetchone() == (2,)
     assert_bars(pools("2025-01-01", "2025-01-02").OHLCV("test", "1d"), rows)
     assert len(source.requests) == 1
@@ -152,7 +151,7 @@ def test_cache_keys_separate_symbol_and_native_timeframe(clock, local_source, po
     for symbol, timeframe, expected in (("alpha", "1h", alpha), ("beta", "1h", beta), ("alpha", "1d", daily)):
         assert_bars(pool.OHLCV(symbol, timeframe), expected)
     assert [(r.symbol, r.timeframe) for r in source.requests] == [("alpha", "1h"), ("beta", "1h"), ("alpha", "1d")]
-    with sqlite3.connect(clear_data["quotation_database"]) as database:
+    with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
         assert database.execute("SELECT symbol, timeframe FROM quotes ORDER BY symbol, timeframe").fetchall() == [
             ("alpha", 3_600_000), ("alpha", 86_400_000), ("beta", 3_600_000)]
     pool.source_data.sql_bars_cache.sl3base.close()
@@ -163,8 +162,6 @@ def test_cache_keys_separate_symbol_and_native_timeframe(clock, local_source, po
 
 
 def test_restart_refreshes_unconfirmed_bar_instead_of_caching_it(clock, local_source, pools, clear_data, request):
-    from contextlib import closing
-
     history = [(np.datetime64("2025-01-01T00", "ms") + np.timedelta64(i, "h"),
                 10, 15, 8, 12, 2) for i in range(24)]
     initial = ("2025-01-02T00", 12, 18, 11, 17, 5)
@@ -199,7 +196,7 @@ def test_empty_confirmed_days_are_cached_across_restart(clock, local_source, poo
     assert_bars(pool.OHLCV("test", "1d"), expected)
     assert len(source.requests) == 1
     pool.source_data.sql_bars_cache.sl3base.close()
-    with sqlite3.connect(clear_data["quotation_database"]) as database:
+    with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
         assert database.execute("SELECT count(*) FROM quotes").fetchone() == (2,)
     restarted = pools("2025-01-01", "2025-01-02", restore_empty_bars=False)
     assert_bars(restarted.OHLCV("test", "1d"), expected)
@@ -222,7 +219,7 @@ def test_source_failure_is_propagated_and_does_not_persist_empty_success(clock, 
     with pytest.raises(RuntimeError, match="independent source failure") as error:
         pool.OHLCV("test", "1d")
     assert error.value is failure
-    with sqlite3.connect(clear_data["quotation_database"]) as database:
+    with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
         assert database.execute("SELECT count(*) FROM quotes").fetchone() == (0,)
     pool.source_data.sql_bars_cache.sl3base.close()
     monkeypatch.setattr(source, "bars_online_request", request)

@@ -216,7 +216,16 @@ def isolated_env(runtime):
     return {**os.environ, **variables}, variables
 
 
+def _validate_run_snapshot(path, profile):
+    snapshot = load_snapshot(path)
+    if profile == "full" and snapshot["kind"] != "market":
+        raise ValueError("The full profile requires a market snapshot")
+
+
 def run(output, path, profile):
+    if profile == "full":
+        _validate_run_snapshot(path, profile)
+
     from tools.notebooks.environment import stand_lock
 
     with stand_lock(STAND) as lock:
@@ -226,9 +235,8 @@ def run(output, path, profile):
 def run_locked(output, path, profile, lock_fd):
     from nbformat import read
 
-    snapshot = load_snapshot(path)
-    if profile == "full" and snapshot["kind"] != "market":
-        raise ValueError("The full profile requires a market snapshot")
+    # Re-read under the stand lock in case the snapshot changed after preflight.
+    _validate_run_snapshot(path, profile)
     expected_identity = source_identity()
     output.mkdir()
     runtime = output / ".runtime"

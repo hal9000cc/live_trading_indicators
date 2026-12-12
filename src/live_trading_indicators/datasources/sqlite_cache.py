@@ -37,6 +37,13 @@ class Sqlite3Cache:
             os.makedirs(database_folder)
 
         self.sl3base = sql.connect(self.database_file, isolation_level=None)
+        try:
+            self._prepare_database()
+        except BaseException:
+            self.sl3base.close()
+            raise
+
+    def _prepare_database(self):
 
         cursor = self.sl3base.cursor()
         check_bars_table = cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='quotes'")
