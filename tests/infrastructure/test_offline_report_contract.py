@@ -61,7 +61,7 @@ sys.addaudithook(_audit)
 spec = importlib.util.spec_from_file_location('offline_checker_under_test', Path(sys.argv[2]))
 api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(api)
-rows = api.collect_inventory(Path(sys.argv[3]))
+rows = api.collect_inventory(Path(sys.argv[3]), profile=sys.argv[4])
 for row in rows:
     assert {'nodeid', 'classname', 'name', 'file'} <= set(row), row
 output.write_text(json.dumps(rows))
@@ -124,11 +124,12 @@ def recount(root):
 
 
 @pytest.fixture(scope="module")
-def inventory(tmp_path_factory):
+def inventory(tmp_path_factory, request):
     """One real current-checkout collection via the public checker API, kept as JSON."""
     directory = tmp_path_factory.mktemp("offline-contract-inventory")
     output = directory / "inventory.json"
-    result = invoke([sys.executable, "-B", "-c", INVENTORY_DRIVER, str(output), str(CHECKER), str(ROOT)],
+    profile = getattr(request, "param", "ordinary")
+    result = invoke([sys.executable, "-B", "-c", INVENTORY_DRIVER, str(output), str(CHECKER), str(ROOT), profile],
                     directory, label="collect", timeout=300)
     require_success(result)
     assert not output.with_suffix(".trap").exists(), "checker import/collection executed a source-context payload"
@@ -145,6 +146,22 @@ def inventory(tmp_path_factory):
 
 def ordinary(row):
     return not row["network"] and not row["benchmark"]
+
+
+@pytest.mark.parametrize("inventory", ["windows"], indirect=True)
+def test_required_fibonacci_deviation_cases_are_collected_without_exclusions(inventory):
+    # The Windows inventory exposes skip/skipif and notebook-only marks on both platforms.
+    required = (
+        "test_deviation_must_be_a_finite_nonnegative_number",
+        "test_deviation_rejection_names_the_parameter_and_does_not_format_the_value",
+        "test_rejected_deviation_never_touches_the_source_or_the_cache",
+    )
+    by_id = {row["nodeid"]: row for row in inventory}
+    for name in required:
+        nodeid = f"tests/indicators/test_fibonacci_retracement.py::{name}[negative-rounds-to-negative-zero]"
+        assert nodeid in by_id, f"required Fibonacci case absent from inventory: {nodeid}"
+        row = by_id[nodeid]
+        assert ordinary(row) and not row["xfail"] and not row["skip"] and not row["notebook_only"], row
 
 
 @pytest.fixture
