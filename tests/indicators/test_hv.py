@@ -1372,16 +1372,29 @@ def test_real_annual_factors_beyond_plain_float_conversion(kind, policy, warm):
 def test_subnormal_annual_factor_keeps_precision_and_distinct_cache_key(kind, warm, policy):
     from fractions import Fraction
 
+    info = np.finfo(np.longdouble)
     exact = Fraction(3, 2**1076)
-    if kind == 'longdouble':
-        if np.finfo(np.longdouble).minexp - np.finfo(np.longdouble).nmant > -1076:
-            pytest.skip('longdouble cannot represent three quarters of the float64 minimum')
+    control_factor = float.fromhex('0x0.0000000000001p-1022')
+    expected = 100 * math.log(1.1) * math.sqrt(3) * 2.0**-538
+    control_expected = 100 * math.log(1.1) * 2.0**-537
+    if kind == 'fraction':
+        factor = exact
+    elif info.minexp - info.nmant <= -1076:
         factor = np.ldexp(np.longdouble(3), -1076)
     else:
-        factor = exact
-    rounded = float.fromhex('0x0.0000000000001p-1022')
-    expected = 100 * math.log(1.1) * math.sqrt(3) * 2.0**-538
-    rounded_expected = 100 * math.log(1.1) * 2.0**-537
+        # Use two representable subnormals on the float64 ABI. The Fraction cases
+        # above still distinguish premature rounding below the float64 minimum.
+        exact = Fraction(1, 2**1074)
+        factor = np.longdouble(info.smallest_subnormal)
+        control_factor = np.longdouble(float.fromhex('0x0.0000000000002p-1022'))
+        assert 0 < factor < control_factor < info.tiny
+        assert control_factor.as_integer_ratio() == (1, 2**1073)
+        expected = 100 * math.log(1.1) * 2.0**-537
+        control_expected = 100 * math.log(1.1) * math.sqrt(2) * 2.0**-537
+    assert factor.as_integer_ratio() == exact.as_integer_ratio()
+    assert Fraction(*control_factor.as_integer_ratio()) != exact
+    if exact == Fraction(3, 2**1076):
+        assert float(exact) == control_factor
     pool = offline_pool(make_frame(closes=[100.0, 110.0, 100.0], flat=True))
 
     with np.errstate(all=policy):
@@ -1389,17 +1402,30 @@ def test_subnormal_annual_factor_keeps_precision_and_distinct_cache_key(kind, wa
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             if warm:
-                control = pool.HV(period=2, bars_per_year=rounded)
-                assert control.hv[-1] == pytest.approx(rounded_expected, rel=1e-12, abs=0)
+                control = pool.HV(period=2, bars_per_year=control_factor)
+                assert control.hv[-1] == pytest.approx(control_expected, rel=1e-12, abs=0)
             first = pool.HV(period=2, bars_per_year=factor)
+            initial_cache = {key: value for key, value in pool.cache.items() if key[0] == 'HV'}
+            assert len(initial_cache) == 1 + warm
             second = pool.HV(period=2, bars_per_year=factor)
-            control = pool.HV(period=2, bars_per_year=rounded)
+            equivalent = pool.HV(period=2, bars_per_year=exact)
+            assert len([key for key in pool.cache if key[0] == 'HV']) == 1 + warm
+            control = pool.HV(period=2, bars_per_year=control_factor)
+            distinct_cache = {key: value for key, value in pool.cache.items() if key[0] == 'HV'}
+            assert len(distinct_cache) == 2
+            assert all(distinct_cache[key] is cached for key, cached in initial_cache.items())
             final = pool.HV(period=2, bars_per_year=factor)
+            control_repeat = pool.HV(period=2, bars_per_year=control_factor)
+            assert len([key for key in pool.cache if key[0] == 'HV']) == 2
+            assert all(pool.cache[key] is cached for key, cached in distinct_cache.items())
         assert np.geterr() == before
 
     assert np.isnan(first.hv[:2]).all()
+    assert np.isnan(control.hv[:2]).all()
     assert first.hv[-1] == pytest.approx(expected, rel=1e-12, abs=0)
-    assert control.hv[-1] == pytest.approx(rounded_expected, rel=1e-12, abs=0)
+    assert control.hv[-1] == pytest.approx(control_expected, rel=1e-12, abs=0)
     np.testing.assert_array_equal(first.hv, second.hv)
+    np.testing.assert_array_equal(first.hv, equivalent.hv)
     np.testing.assert_array_equal(first.hv, final.hv)
+    np.testing.assert_array_equal(control.hv, control_repeat.hv)
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
