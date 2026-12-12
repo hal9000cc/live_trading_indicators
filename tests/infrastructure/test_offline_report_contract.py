@@ -89,6 +89,7 @@ def environment(directory):
     # ssh/http origins cannot be fetched implicitly during ordinary tests.
     env.update(PYTHONPATH=os.pathsep.join(map(str, (ROOT, ROOT / "src", ROOT / "tests"))),
                PYTHONDONTWRITEBYTECODE="1", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+               PYTHONIOENCODING="utf-8:strict",
                MPLBACKEND="Agg", GIT_ALLOW_PROTOCOL="file",
                LTI_ORIGINAL_HOME=str(Path.home()),
                PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
@@ -102,7 +103,7 @@ def environment(directory):
 
 def invoke(argv, directory, *, label, cwd=ROOT, timeout=180):
     result = subprocess.run(argv, cwd=cwd, env=environment(directory),
-                            capture_output=True, text=True, timeout=timeout)
+                            capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     (directory / f"{label}.stdout").write_text(result.stdout, encoding="utf-8")
     (directory / f"{label}.stderr").write_text(result.stderr, encoding="utf-8")
     (directory / f"{label}.process.json").write_text(json.dumps(
