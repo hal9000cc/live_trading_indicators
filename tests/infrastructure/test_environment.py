@@ -4,6 +4,7 @@
 def test_first_import_and_per_item_paths_are_isolated(nested):
     result = nested('''
 import builtins
+from contextlib import closing
 import importlib
 import json
 import logging
@@ -53,7 +54,7 @@ def test_01_write(lti_environment, finalizer, clear_data, empty_test_folder):
     for key in ('cache_folder', 'sources_folder'):
         (Path(lti.config()[key]) / 'sentinel').write_text('private')
     Path('output.txt').write_text('private output')
-    with sqlite3.connect(lti.config()['quotation_database']) as db:
+    with closing(sqlite3.connect(lti.config()['quotation_database'])) as db, db:
         db.execute('CREATE TABLE sentinel (value INTEGER)')
         db.execute('INSERT INTO sentinel VALUES (42)')
     # Actual production config_load + SQLite + log setup, with a local source.
