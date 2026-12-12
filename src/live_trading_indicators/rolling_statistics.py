@@ -66,6 +66,21 @@ def _scaled_window_standard_deviation(window, ddof):
     return math.ldexp(math.sqrt(squared_sum / divisor), exponent)
 
 
+@nb.njit(inline="always")
+def _centered_squared_sum(window, shift, mean_offset, start, stop):
+    square0 = square1 = square2 = square3 = 0.0
+    for j in range(start, stop, 4):
+        deviation0 = (window[j] - shift) - mean_offset
+        deviation1 = (window[j + 1] - shift) - mean_offset
+        deviation2 = (window[j + 2] - shift) - mean_offset
+        deviation3 = (window[j + 3] - shift) - mean_offset
+        square0 += deviation0 * deviation0
+        square1 += deviation1 * deviation1
+        square2 += deviation2 * deviation2
+        square3 += deviation3 * deviation3
+    return (square0 + square1) + (square2 + square3)
+
+
 def _float64_window_standard_deviation(window, ddof):
     count = len(window)
     divisor = count - ddof
@@ -87,17 +102,19 @@ def _float64_window_standard_deviation(window, ddof):
         total += window[j] - shift
     mean_offset = total / count
 
-    square0 = square1 = square2 = square3 = 0.0
-    for j in range(0, stop, 4):
-        deviation0 = (window[j] - shift) - mean_offset
-        deviation1 = (window[j + 1] - shift) - mean_offset
-        deviation2 = (window[j + 2] - shift) - mean_offset
-        deviation3 = (window[j + 3] - shift) - mean_offset
-        square0 += deviation0 * deviation0
-        square1 += deviation1 * deviation1
-        square2 += deviation2 * deviation2
-        square3 += deviation3 * deviation3
-    squared_sum = (square0 + square1) + (square2 + square3)
+    block_size = 256
+    if stop <= block_size:
+        squared_sum = _centered_squared_sum(window, shift, mean_offset, 0, stop)
+    else:
+        # Keep each partial sum short, then compensate across blocks so small
+        # squares can accumulate even after a much larger block.
+        squared_sum = correction = 0.0
+        for start in range(0, stop, block_size):
+            end = min(start + block_size, stop)
+            delta = _centered_squared_sum(window, shift, mean_offset, start, end) - correction
+            updated = squared_sum + delta
+            correction = (updated - squared_sum) - delta
+            squared_sum = updated
     for j in range(stop, count):
         deviation = (window[j] - shift) - mean_offset
         squared_sum += deviation * deviation
@@ -161,6 +178,13 @@ def calc_std_deviations_skip_nan(values, period, ddof):
 
     window = np.empty(period)
     use_short_moments = 0 < period <= 16
+    if use_short_moments:
+        short_stop = period - period % 4
+        inverse_period = 1.0 / period
+        inverse_divisor = 1.0 / divisor
+    else:
+        short_stop = 0
+        inverse_period = inverse_divisor = 0.0
     count = 0
     oldest = 0  # Ring position of the oldest observation, replaced by the next one.
     for i in range(values_len):
@@ -178,18 +202,34 @@ def calc_std_deviations_skip_nan(values, period, ddof):
             continue
 
         if use_short_moments:
-            # A single pass suffices for short windows with a small mean, such
-            # as log returns. Bound cancellation by retaining at least 7/8 of
-            # the sum of squares. Near-flat prices use the centered path below.
-            total = 0.0
-            squared_sum = 0.0
-            for j in range(period):
-                observation = window[j]
-                total += observation
-                squared_sum += observation * observation
-            correction = total * (total / period)
-            if correction <= squared_sum * 0.125:
-                variance = (squared_sum - correction) / divisor
+            # Center before accumulating moments, using two observations as
+            # a cheap estimate of the level. Bound the subtraction error; a
+            # poorly centered or non-finite window takes the two-pass path.
+            shift = 0.5 * (window[0] + window[period - 1])
+            total0 = total1 = total2 = total3 = 0.0
+            square0 = square1 = square2 = square3 = 0.0
+            for j in range(0, short_stop, 4):
+                offset0 = window[j] - shift
+                offset1 = window[j + 1] - shift
+                offset2 = window[j + 2] - shift
+                offset3 = window[j + 3] - shift
+                total0 += offset0
+                total1 += offset1
+                total2 += offset2
+                total3 += offset3
+                square0 += offset0 * offset0
+                square1 += offset1 * offset1
+                square2 += offset2 * offset2
+                square3 += offset3 * offset3
+            total = (total0 + total1) + (total2 + total3)
+            squared_sum = (square0 + square1) + (square2 + square3)
+            for j in range(short_stop, period):
+                offset = window[j] - shift
+                total += offset
+                squared_sum += offset * offset
+            correction = total * (total * inverse_period)
+            if correction <= squared_sum * 0.75:
+                variance = (squared_sum - correction) * inverse_divisor
                 if np.finfo(np.float64).tiny <= variance < math.inf:
                     result[i] = math.sqrt(variance)
                     continue
