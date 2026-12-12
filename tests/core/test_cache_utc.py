@@ -14,9 +14,9 @@ Requirements derived from the approved TASK-034 contract text (not from an imple
 
 The oracle is scalar: expected verdicts come from the calendar formula and a static
 local-reading table computed by hand, never from a production time function. Every
-subject case runs the public API in an isolated child process with a real OS ``TZ``
-(``UTC``; POSIX ``XXX-3`` is UTC+3 and POSIX ``XXX+5`` is UTC-5 — the POSIX sign is
-reversed), so the pytest process never mutates its own timezone environment.
+subject case runs the public API in an isolated child process with a real ``TZ``
+(``UTC`` on POSIX or ``UTC0`` on Windows, ``XXX-3`` for UTC+3, ``XXX+5`` for UTC-5).
+The pytest process never mutates its own timezone environment.
 
 This module must not import ``live_trading_indicators`` at module level: the child
 entry point bootstraps ``support.network``/``support.environment`` before the first
@@ -60,7 +60,7 @@ SYMBOL = "t034/coin"
 SOURCE_ID = "t034_cache_utc_local"
 HISTORY_START = "2023-12-01"
 
-# (id, POSIX TZ, expected tm_gmtoff of the frozen instants, expected naive local readings of
+# (id, POSIX TZ, expected offset in seconds, expected naive local dates at
 #  the BEFORE/AT instants). The local dates are computed by hand once: UTC+3 adds three hours,
 #  UTC-5 subtracts five hours; no production time helper takes part in the oracle.
 TIMEZONES = [
@@ -127,6 +127,24 @@ def field_digests(columns_by_field):
 
 # ------------------------------------------------------------------- managed frozen clock
 
+def _process_tz(tz):
+    return "UTC0" if sys.platform == "win32" and tz == "UTC" else tz
+
+
+def _apply_process_tz():
+    if sys.platform == "win32":
+        import ctypes
+
+        # CPython's localtime_s uses the UCRT timezone state in this process.
+        load_library_search_system32 = 0x00000800
+        tzset = ctypes.CDLL("ucrtbase.dll", winmode=load_library_search_system32)._tzset
+        tzset.argtypes = []
+        tzset.restype = None
+        tzset()
+    else:
+        time.tzset()
+
+
 class ScenarioClock:
     """One frozen physical instant (integer milliseconds since the UTC epoch) behind the
     module-level ``dt`` alias of both production modules touched by TASK-034.
@@ -183,13 +201,27 @@ class ScenarioClock:
     def readings(self):
         """Raw facts about the frozen instant under the current OS timezone."""
         scenario = self.scenario_datetime()
+        epoch = self.epoch_ms / 1000
+        local_seconds = dt.datetime(*time.localtime(epoch)[:6])
+        utc_seconds = dt.datetime(*time.gmtime(epoch)[:6])
+        local = dt.datetime.fromtimestamp(epoch)
+        utc = dt.datetime.fromtimestamp(epoch, dt.timezone.utc)
+        assert local.replace(microsecond=0) == local_seconds
+        assert utc.replace(tzinfo=None, microsecond=0) == utc_seconds
+        assert scenario.now() == local
+        assert scenario.utcnow() == utc.replace(tzinfo=None)
+        assert scenario.now(dt.timezone.utc) == utc
         return {
             "epoch_ms": self.epoch_ms,
             "instant_utc": self._aware_utc().replace(tzinfo=None).isoformat(),
             "utcnow_naive": scenario.utcnow().isoformat(),
             "now_naive_local": scenario.now().isoformat(),
             "now_utc_aware": scenario.now(dt.timezone.utc).isoformat(),
-            "gmtoff_seconds": time.localtime(self.epoch_ms / 1000).tm_gmtoff,
+            "localtime": local_seconds.isoformat(),
+            "gmtime": utc_seconds.isoformat(),
+            "fromtimestamp_local": local.isoformat(),
+            "fromtimestamp_utc": utc.isoformat(),
+            "gmtoff_seconds": (local_seconds - utc_seconds).total_seconds(),
         }
 
 
@@ -255,7 +287,7 @@ def raw_probe(database):
             return lz4.frame.decompress(blob)
         raise AssertionError(f"unknown compression type {kind}")
 
-    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
     try:
         connection.execute("PRAGMA query_only = ON")
         integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
@@ -287,16 +319,19 @@ def probe_row(probe, day_iso):
 def probe_matches_oracle(row, day_iso, gaps):
     if row is None:
         return "row absent"
-    expected = saved_day_grid(day_iso, gaps=gaps)
     problems = []
     if row["timeframe"] != HOUR_MS:
         problems.append(f"timeframe {row['timeframe']} != {HOUR_MS}")
-    for field in ("time", "open", "high", "low", "close", "volume"):
-        ok = (np.array_equal(row["columns"][field], expected[field]) if field == "time"
-              else np.array_equal(row["columns"][field], expected[field], equal_nan=True))
-        if not ok:
-            problems.append(f"{field} differs from the tape oracle")
+    problems.extend(tape_mismatches(row["columns"], saved_day_grid(day_iso, gaps=gaps)))
     return "; ".join(problems)
+
+
+def tape_mismatches(actual, expected):
+    return [
+        f"{field} differs from the tape oracle"
+        for field, values in expected.items()
+        if not np.array_equal(actual[field], values, equal_nan=field != "time")
+    ]
 
 
 # ------------------------------------------------------------------------------ the cases
@@ -305,11 +340,20 @@ def probe_matches_oracle(row, day_iso, gaps):
 
 def run_case(case):
     """Executed inside the child (after the tests bootstrap); returns fact dicts."""
+    scenario = case["scenario"]
+    if scenario == "live-current-day":
+        clock = ScenarioClock(LIVE_INSTANT)
+    elif scenario == "explicit-live-priority":
+        clock = ScenarioClock(case["system_instant"])
+    else:
+        clock = ScenarioClock(case["instant"])
+    facts = {"scenario": scenario, "clock": clock.readings()}
+
     import live_trading_indicators as lti
     from live_trading_indicators import OHLCV_day, Timeframe
 
-    work = Path(os.environ["LTI_CASE_WORK"])
-    facts = {"scenario": case["scenario"]}
+    clock.install()
+    work = Path(os.environ["LTI_CASE_WORK"]).resolve()
     source = install_local_source()
 
     def pool(time_begin, time_end=None, db=None, **extra):
@@ -317,9 +361,7 @@ def run_case(case):
                   "print_log": False, "log_level": "INFO", **extra}
         return lti.Indicators(SOURCE_ID, time_begin, time_end, **config)
 
-    if case["scenario"] == "gap-day-boundary":
-        clock = ScenarioClock(case["instant"])
-        clock.install()
+    if scenario == "gap-day-boundary":
         fixed_pool = pool(GAP_DAY, "2024-01-01T23:00:00")
         try:
             out = fixed_pool.OHLCV(SYMBOL, "1h")
@@ -334,18 +376,13 @@ def run_case(case):
                     SYMBOL, Timeframe.t1h, np.datetime64(GAP_DAY, "D"))
                 expected = saved_day_grid(GAP_DAY, gaps=MISSING_HOURS)
                 facts["readback_time_dtype"] = str(cached.time.dtype)
-                facts["readback_mismatch"] = "" if (
-                    np.array_equal(cached.time, expected["time"])
-                    and np.array_equal(cached.close, expected["close"], equal_nan=True)
-                ) else "public readback differs from the tape oracle"
+                actual = {field: getattr(cached, field) for field in expected}
+                facts["readback_mismatch"] = "; ".join(tape_mismatches(actual, expected))
         finally:
             fixed_pool.source_data.sql_bars_cache.sl3base.close()
-        facts["clock"] = clock.readings()
         facts["source_requests"] = len(source.requests)
 
-    elif case["scenario"] == "full-day-immediate":
-        clock = ScenarioClock(case["instant"])
-        clock.install()
+    elif scenario == "full-day-immediate":
         fixed_pool = pool(FULL_DAY, "2024-01-02T23:00:00")
         try:
             out = fixed_pool.OHLCV(SYMBOL, "1h")
@@ -356,12 +393,9 @@ def run_case(case):
                                  if row is not None else "absent")
         finally:
             fixed_pool.source_data.sql_bars_cache.sl3base.close()
-        facts["clock"] = clock.readings()
         facts["source_requests"] = len(source.requests)
 
-    elif case["scenario"] == "live-current-day":
-        clock = ScenarioClock(LIVE_INSTANT)
-        clock.install()
+    elif scenario == "live-current-day":
         live_pool = pool(LIVE_BEGIN, with_incomplete_bar=False)
         try:
             assert live_pool.indicators_mode.name == "live"
@@ -383,15 +417,9 @@ def run_case(case):
                 if problem)
         finally:
             live_pool.source_data.sql_bars_cache.sl3base.close()
-        facts["clock"] = clock.readings()
         facts["source_requests"] = len(source.requests)
 
-    elif case["scenario"] == "explicit-live-priority":
-        clock = ScenarioClock(case["system_instant"])
-        clock.install()
-        # Snapshot the frozen system instant (and its OS-local reading) before the legs
-        # move the clock across the threshold for D2/D3.
-        facts["clock"] = clock.readings()
+    elif scenario == "explicit-live-priority":
         day_date = np.datetime64(GAP_DAY, "D")
         columns = saved_day_grid(GAP_DAY, gaps=MISSING_HOURS)
         timeframe = Timeframe.t1h
@@ -420,14 +448,14 @@ def run_case(case):
                 cached = first.source_data.bars_of_day_from_cache(SYMBOL, timeframe, day_date)
                 verdicts["explicit_at_over_earlier_system"]["readback_time_dtype"] = str(
                     cached.time.dtype)
-                verdicts["explicit_at_over_earlier_system"]["readback_mismatch"] = "" if (
-                    np.array_equal(cached.time, columns["time"])
-                    and np.array_equal(cached.close, columns["close"], equal_nan=True)
-                ) else "public readback differs from the tape oracle"
+                actual = {field: getattr(cached, field) for field in columns}
+                verdicts["explicit_at_over_earlier_system"]["readback_mismatch"] = "; ".join(
+                    tape_mismatches(actual, columns))
 
             # D2: the system clock is set at/after the threshold; the explicit moment
             # passed in is before it and must win.
             clock.set(AT_INSTANT)
+            facts["clock_at_threshold"] = clock.readings()
             verdicts["explicit_before_over_later_system"] = {
                 "returned": bool(second.source_data.save_to_cache_verified(
                     SYMBOL, timeframe, gap_day(), day_date,
@@ -472,7 +500,7 @@ def _child_main(receipt_path, case_path):
     code = 1
     started = dt.datetime.now(dt.timezone.utc)
     try:
-        time.tzset()
+        _apply_process_tz()
         with guard.test_scope(False), environment.test_scope():
             work = Path(os.environ["LTI_CASE_WORK"])
             work.mkdir(parents=True, exist_ok=True)
@@ -515,7 +543,7 @@ def _run_child(case, receipt_name):
     case_path.write_text(json.dumps(case))
     work = Path(tempfile.mkdtemp(prefix="lti-t034-work-", dir=str(directory)))
     env = os.environ.copy()
-    env["TZ"] = case["tz"]
+    env["TZ"] = _process_tz(case["tz"])
     env["LTI_CASE_WORK"] = str(work)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     tests_dir = str(CHECKOUT / "tests")
@@ -527,6 +555,7 @@ def _run_child(case, receipt_name):
                                text=True, timeout=300)
     (directory / f"{receipt_name}.stdout.txt").write_text(completed.stdout)
     (directory / f"{receipt_name}.stderr.txt").write_text(completed.stderr)
+    (directory / f"{receipt_name}.exit.txt").write_text(f"{completed.returncode}\n")
     assert completed.returncode == 0, (
         f"child {receipt_name} exited {completed.returncode}\n"
         f"stdout: {completed.stdout[-2000:]}\nstderr: {completed.stderr[-2000:]}")
@@ -537,21 +566,22 @@ def _run_child(case, receipt_name):
     return facts
 
 
-def _assert_clock_facts(facts, tz_id, phase=None):
-    _, _, gmtoff, local_before, local_at = TZ_BY_ID[tz_id]
-    clock = facts["clock"]
-    assert facts["tz_env"] == TZ_BY_ID[tz_id][1]
+def _assert_clock_facts(facts, tz_id, instant, clock_key="clock"):
+    _, tz, gmtoff, local_before, local_at = TZ_BY_ID[tz_id]
+    clock = facts[clock_key]
+    expected_utc = dt.datetime.fromisoformat(instant)
+    expected_local = expected_utc + dt.timedelta(seconds=gmtoff)
+    assert facts["tz_env"] == _process_tz(tz)
     assert clock["gmtoff_seconds"] == gmtoff, (
         f"{tz_id}: OS offset {clock['gmtoff_seconds']} != {gmtoff} (TZ was not applied)")
-    assert clock["utcnow_naive"] == clock["instant_utc"], (
-        "utcnow() drifted from the frozen physical instant")
-    assert clock["now_utc_aware"].startswith(clock["instant_utc"]), (
-        "aware now(tz) drifted from the frozen physical instant")
-    if phase is not None:
-        expected_local = local_before if phase == "before" else local_at
-        assert clock["now_naive_local"][:10] == expected_local, (
-            f"{tz_id}: naive local reading {clock['now_naive_local']} is not the hand-computed "
-            f"{expected_local} for the frozen {phase} instant")
+    assert clock["instant_utc"] == clock["utcnow_naive"] == expected_utc.isoformat()
+    assert (clock["now_utc_aware"] == clock["fromtimestamp_utc"]
+            == expected_utc.replace(tzinfo=dt.timezone.utc).isoformat())
+    assert clock["now_naive_local"] == clock["fromtimestamp_local"] == expected_local.isoformat()
+    assert clock["localtime"] == expected_local.isoformat(timespec="seconds")
+    assert clock["gmtime"] == expected_utc.isoformat(timespec="seconds")
+    if instant in (BEFORE_INSTANT, AT_INSTANT):
+        assert clock["now_naive_local"][:10] == (local_before if instant == BEFORE_INSTANT else local_at)
 
 
 # --------------------------------------------------------------------------------- tests
@@ -569,7 +599,7 @@ def test_closed_gap_day_saved_only_from_seventh_utc_midnight(tz_id, phase):
     instant = BEFORE_INSTANT if phase == "before" else AT_INSTANT
     facts = _run_child({"scenario": "gap-day-boundary", "tz": tz, "instant": instant},
                        f"gap-boundary-{tz_id}-{phase}")
-    _assert_clock_facts(facts, tz_id, phase)
+    _assert_clock_facts(facts, tz_id, instant)
     assert facts["source_requests"] >= 1, "the managed source must have served the day"
     assert facts["probe"]["integrity"] == "ok" and facts["probe"]["quick_check"] == "ok"
     expected = contract_gap_day_saved(instant)
@@ -588,7 +618,7 @@ def test_full_closed_day_is_saved_immediately(tz_id):
     _, tz, _, _, _ = TZ_BY_ID[tz_id]
     facts = _run_child({"scenario": "full-day-immediate", "tz": tz, "instant": BEFORE_INSTANT},
                        f"full-day-{tz_id}")
-    _assert_clock_facts(facts, tz_id, "before")
+    _assert_clock_facts(facts, tz_id, BEFORE_INSTANT)
     assert facts["source_requests"] >= 1
     assert facts["row_present"] is True
     assert facts["mismatch"] == "", facts["mismatch"]
@@ -599,7 +629,7 @@ def test_current_live_day_stays_out_of_sqlite(tz_id):
     """Contract: the current unfinished live day remains in the live cache."""
     _, tz, _, _, _ = TZ_BY_ID[tz_id]
     facts = _run_child({"scenario": "live-current-day", "tz": tz}, f"live-current-{tz_id}")
-    _assert_clock_facts(facts, tz_id)
+    _assert_clock_facts(facts, tz_id, LIVE_INSTANT)
     assert facts["source_requests"] >= 1
     assert facts["includes_current_day"] is True, "the live read must expose the current day"
     assert facts["reads_stable"] is True
@@ -616,7 +646,8 @@ def test_explicit_live_request_time_has_priority(tz_id):
     _, tz, _, _, _ = TZ_BY_ID[tz_id]
     facts = _run_child({"scenario": "explicit-live-priority", "tz": tz,
                         "system_instant": BEFORE_INSTANT}, f"explicit-priority-{tz_id}")
-    _assert_clock_facts(facts, tz_id, "before")
+    _assert_clock_facts(facts, tz_id, BEFORE_INSTANT)
+    _assert_clock_facts(facts, tz_id, AT_INSTANT, "clock_at_threshold")
     verdicts = facts["verdicts"]
     first = verdicts["explicit_at_over_earlier_system"]
     assert first["returned"] is True, (
