@@ -72,3 +72,25 @@ headers for the selected Python version and system libraries. For example,
 cffi needs libffi headers, and llvmlite needs a compatible LLVM. Prepare the
 requirements of that dependency before running tests and retain the build
 error log if environment setup fails.
+
+## Release preparation and owner approval
+
+1. Run [examples_show.ipynb](../examples_show.ipynb) in Jupyter and save its
+   actual outputs. Then run [benchmarks.ipynb](../benchmarks.ipynb) and save
+   its actual outputs. Run the notebooks one after the other, using the same
+   candidate, and record the library version used by each kernel.
+2. Before a long run, verify the complete execution path with a small real
+   scenario. Use the existing quotation data and respect the approved resource
+   limits and permissions for execution, data collection and reruns.
+3. After both notebooks have finished, update the release's **What's new**
+   section in the [README](../README.md).
+4. Pause before committing the release changes. Give the owner the saved
+   notebooks, benchmark results and updated README, with a Russian translation
+   for review. Incorporate the owner's feedback and obtain explicit approval
+   of the benchmark results and README.
+5. After approval, commit the accepted notebook outputs and README, complete
+   the applicable checks for the final commit, and prepare the final release
+   and publication artifacts.
+6. The owner publishes the release and uploads packages manually. Automation
+   prepares the checked artifacts and handoff instructions; it does not
+   publish the release or upload packages.

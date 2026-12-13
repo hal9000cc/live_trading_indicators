@@ -36,6 +36,34 @@ directory. When a requested day is not in the database, the library follows its 
 it requests the missing days from the online source and saves complete closed days back to the database.
 Old per-day block files (`*.ltc`) are neither searched for, read, nor written any more; files already
 present on disk are left untouched and may be removed by the user.
+
+## What’s new in 2.0.0
+
+- **New indicators.** Added `AC`, `BBTrend`, `BBW`, `CHOP`, `CMF`,
+  `DonchianChannels`, `HV`, `MOM`, `PPO`, `StdDev`, `StochRSI`, `UO`, and `WMA`.
+  [`FibonacciRetracement`](#fibonacci-retracement) draws levels from the last two
+  confirmed ZigZag pivots. `PivotPoints` calculates traditional support and
+  resistance levels from the previous closed pivot candle.
+- **[Range Bars](#range-bars).** Build price-range bars from closed candles
+  with `Indicators.range_bars()`, calculate indicators over those bars, and plot
+  them in formation order. Use `available_at` to select bars by when their values
+  became available.
+- **Charting.** Results expose [drawing metadata](#reading-drawing-metadata)
+  through `drawing_metadata()` for use in custom renderers. `VolumeClusters`
+  charts align columns to candle intervals and share a linear scale for volume
+  per price bin.
+- **Indicator API changes.** In `Supertrend`, replace `multipler` with
+  `multiplier` and `sumpertrend_mid` with `supertrend_mid`. `ADX` now uses `smooth`
+  for its final smoothing window and defaults it to `period`.
+- **pandas input.** `Indicators(DataFrame)` copies the input before gap restoration.
+  The table sets the working period. Apply date filters in individual OHLCV or
+  indicator calls. The constructor rejects explicit date bounds and
+  `with_incomplete_bar=True` for a DataFrame source.
+- **Market data.** Use [`history_bounds()`](#finding-the-available-history) to
+  query the confirmed first and last candle opening times and
+  [`exc.details`](#ohlcv-error-details) to diagnose OHLCV request failures.
+- **Python requirement.** Python 3.11 or newer is required.
+
 ## Earlier releases
 ### 1.0.1
 - New timeframes: 1w, 1M, 3M, 1Y
