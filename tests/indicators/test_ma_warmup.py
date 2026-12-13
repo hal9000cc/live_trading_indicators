@@ -352,12 +352,7 @@ def test_nan_inside_the_warmup_window_poisons_then_restarts_at_the_first_known_b
 @pytest.mark.parametrize('period', (1, 3))
 def test_previous_types_keep_their_numbers(ma_name, series, period):
     values = np.array(SERIES[series], dtype=np.float64)
-    if ma_name == 'sma' and any(math.isnan(v) for v in SERIES[series]):
-        # sma counts NaN bars into the window (calendar rule); keep the comparable series.
-        values = np.array([1., 2., 3., 6., 4., 8., 5.5])
-        expected = legacy_oracle([1., 2., 3., 6., 4., 8., 5.5], 'sma', period)
-    else:
-        expected = legacy_oracle(SERIES[series], ma_name, period)
+    expected = legacy_oracle(SERIES[series], ma_name, period)
     assert_close(ma_calculate(values, period, MA_Type.cast(ma_name)), expected,
                  f'legacy {ma_name} period={period} on {series}')
 
@@ -370,6 +365,35 @@ def test_previous_wma_keeps_its_numbers(series):
 
 
 # ------------------------------------------------------------------- public indicator API
+
+@pytest.mark.parametrize('ma_name', NEW_TYPES)
+@pytest.mark.parametrize('numpy_first', (True, False))
+@pytest.mark.parametrize('period,values', (
+    (np.int8(127), [1.] * 127 + [65.]),
+    (np.uint64(3), [1., 2., 3., 6.]),
+    (np.int8(3), [NAN] * 128 + [1., 2., 3., 6.]),
+), ids=('narrow-alpha', 'unsigned-index', 'leading-nan-index'))
+def test_numpy_integer_period_matches_python_int_in_both_cache_orders(ma_name, numpy_first, period, values):
+    frame = frame_of(values)
+    pool = lti.Indicators(frame, print_log=False, restore_empty_bars=False)
+    python_period = int(period)
+    expected = warmup_oracle(values, python_period, alpha_for(ma_name, python_period))
+    periods = (period, python_period) if numpy_first else (python_period, period)
+    for given_period in periods:
+        out = pool.MA(period=given_period, ma_type=ma_name)
+        assert_exact(out.move_average, expected, f'{ma_name} with {type(given_period).__name__}')
+        np.testing.assert_array_equal(out.time, np.asarray(frame['time'], dtype='datetime64[ms]'))
+    if ma_name == 'emaw' and python_period == 127:
+        assert out.move_average[-1] == 2.0
+
+
+@pytest.mark.parametrize('ma_name', NEW_TYPES)
+def test_numpy_integer_period_keeps_the_short_history_error_after_leading_nan(ma_name):
+    pool = lti.Indicators(frame_of([NAN] * 128 + [1., 2.]), print_log=False, restore_empty_bars=False)
+    for period in (np.int8(3), 3):
+        with pytest.raises(LTIExceptionTooLittleData, match='data length 130 < 131'):
+            pool.MA(period=period, ma_type=ma_name)
+
 
 def test_ma_indicator_matches_the_shared_dispatcher():
     frame = frame_of([1., 2., 3., 6., 4., 8.])

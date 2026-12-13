@@ -202,9 +202,13 @@ def ma_calculate(source_values, period, ma_type):
         alpha = 1.0 / period
         return iema_calculate(source_values, period, alpha)
     if ma_type == MA_Type.emaw:
+        if isinstance(period, np.integer) and period.dtype.kind in ('i', 'u'):
+            period = int(period)
         alpha = 2.0 / (period + 1)
         return ema_warmup_calculate(source_values, period, alpha)
     if ma_type == MA_Type.mmaw:
+        if isinstance(period, np.integer) and period.dtype.kind in ('i', 'u'):
+            period = int(period)
         alpha = 1.0 / period
         return ema_warmup_calculate(source_values, period, alpha)
 
