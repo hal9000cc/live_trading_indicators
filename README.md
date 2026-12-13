@@ -440,7 +440,7 @@ print(lti.help())
 - BBTrend(period_short=20, period_long=50, deviation=2.0, value='close') - Bollinger Band Trend: 100 * (abs(short_low - long_low) - abs(short_up - long_up)) / short_middle, in percent.
 - BBW(period=20, deviation=2, ma_type='sma', value='close', highest_expansion_length=125, lowest_contraction_length=125) - Bollinger BandWidth: band width as a percent of the middle line and optional rolling extremes.
 - BollingerBands(period=20, deviation=2, ma_type='sma', value='close') - Bollinger bands.
-- CCI(period=) - Commodity channel index.
+- CCI(period=20) - Commodity channel index.
 - CHOP(period=14, offset=0) - Choppiness Index: the windowed sum of true ranges against the high-low range of the window.
 - CMF(period=20) - Chaikin Money Flow: volume weighted position of the close within the bar range.
 - Chandelier(period=22, multiplier=3, use_close=False) - Chandelier Exit.

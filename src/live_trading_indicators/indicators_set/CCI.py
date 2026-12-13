@@ -1,4 +1,4 @@
-"""CCI(period=)
+"""CCI(period=20)
 Commodity channel index."""
 import numpy as np
 from numba import njit
@@ -29,7 +29,7 @@ def calc_mad(typical_price, sma_typical_price, period):
     return mad
 
 
-def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period):
+def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=20):
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
 

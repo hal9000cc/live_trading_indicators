@@ -153,3 +153,32 @@ def test_volume_osc_catalog_orders_short_before_long_everywhere():
     for mode in (0, 1, 2):
         assert typed(help_line_catalog(mode)['VolumeOsc']) == expected, f'help mode {mode}'
     assert typed(readme_catalog()['VolumeOsc']) == expected
+
+
+# ----------------------------------------------------------- CCI default period regression
+
+CCI_PARAMETERS = (('period', 20),)
+
+
+def cci_entry_lines(text):
+    return [line for line in text.splitlines() if line.startswith('- CCI(')]
+
+
+def test_cci_actual_signature_defaults_the_period_to_twenty():
+    assert typed(public_signature('CCI')) == typed(CCI_PARAMETERS), \
+        'CCI: the real signature diverged from the approved default period 20'
+
+
+@pytest.mark.parametrize('mode', (0, 1, 2))
+def test_help_catalog_shows_cci_period_default(mode):
+    entries = cci_entry_lines(str(lti.help(mode)))
+    assert len(entries) == 1, f'expected one CCI entry in lti.help(mode={mode}): {entries}'
+    assert typed(signature_from_line(entries[0], 'CCI')) == typed(CCI_PARAMETERS), \
+        f'CCI: lti.help(mode={mode}) diverges from the real signature'
+
+
+def test_readme_catalog_shows_cci_period_default():
+    entries = cci_entry_lines((ROOT / 'README.md').read_text(encoding='utf-8'))
+    assert len(entries) == 1, f'expected one CCI entry in the README catalog: {entries}'
+    assert typed(signature_from_line(entries[0], 'CCI')) == typed(CCI_PARAMETERS), \
+        'CCI: README diverges from the real signature'
