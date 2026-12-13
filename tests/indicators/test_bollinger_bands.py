@@ -408,9 +408,13 @@ def test_asymmetric_call_preserves_the_numpy_error_policy():
 # still fail as LTIExceptionBadParameterValue naming its own side, on a cold pool and after a
 # valid 1 warmed the key, and the later valid fetch must repeat the original answer.
 
+class UnhashableFactor(int):
+    __hash__ = None
+
+
 CACHE_COLLIDING_INVALID = (True, np.bool_(True), complex(1.0, 0.0),
                            [1], np.array([1.0]),
-                           np.timedelta64(-1, 'D'), np.timedelta64(1, 'ns'))
+                           np.timedelta64(-1, 'D'), np.timedelta64(1, 'ns'), UnhashableFactor(1))
 
 
 def assert_named_side(message, side):
@@ -452,6 +456,25 @@ def test_warm_key_still_rejects_every_colliding_value_and_serves_the_original_an
 
 
 # ------------------------------------------------------------------ both call protocols
+
+@pytest.mark.parametrize('side', ('deviation_up', 'deviation_down'))
+def test_unhashable_number_is_rejected_before_cache_and_on_direct_entry(side, monkeypatch):
+    module = importlib.import_module('live_trading_indicators.indicators_set.BollingerBands')
+    pool = offline_pool(frame_from([1., 3., 5.]))
+
+    def unexpected_cache(*args, **kwargs):
+        pytest.fail('an unhashable multiplier reached the cache')
+
+    monkeypatch.setattr(pool, 'get_indicator_out_cached', unexpected_cache)
+    kwargs = {'period': 2, side: UnhashableFactor(1)}
+    with pytest.raises(LTIExceptionBadParameterValue) as info:
+        pool.BollingerBands(**kwargs)
+    assert_named_side(str(info.value), side)
+
+    with pytest.raises(LTIExceptionBadParameterValue) as info:
+        module.get_indicator_out(pool, None, pool.offline_timeframe, None, **kwargs)
+    assert_named_side(str(info.value), side)
+
 
 def test_direct_short_tail_keeps_period_position_and_named_side():
     """A direct (None, 2) tail is out_for_grow and period, never a window: the positional 2 is

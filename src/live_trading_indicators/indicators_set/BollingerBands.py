@@ -58,6 +58,11 @@ def _check_side_multiplier(multiplier, name):
     if not np.isfinite(value) or value <= 0.0:
         raise LTIExceptionBadParameterValue(f'{name} must be a positive finite number')
 
+    try:
+        hash(multiplier)
+    except TypeError:
+        raise LTIExceptionBadParameterValue(f'{name} must be hashable') from None
+
     return multiplier
 
 
