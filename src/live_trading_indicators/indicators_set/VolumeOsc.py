@@ -1,10 +1,14 @@
 """VolumeOsc(period_short=5, period_long=10, ma_type='ema')
 Volume oscillator. Requires period_short < period_long.
 Invalid period pairs now raise LTIExceptionBadParameterValue."""
+from types import SimpleNamespace
+
 from ..exceptions import LTIExceptionBadParameterValue
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
+
+no_cached = True
 
 DRAWING = DrawingDeclaration({
     'osc': Output(unit='percent', scale='volume_osc'),
@@ -12,11 +16,20 @@ DRAWING = DrawingDeclaration({
 OUTPUT_SERIES = DRAWING.output_series()
 
 
-def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short=5, period_long=10, ma_type='ema'):
+def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end,
+                      period_short=5, period_long=10, ma_type='ema'):
 
     if not (period_short < period_long):
         raise LTIExceptionBadParameterValue(
             f'VolumeOsc requires period_short < period_long (period_short={period_short}, period_long={period_long})')
+
+    return indicators.get_indicator_out_cached(
+        'VolumeOsc', _cached_calculation, symbol, timeframe,
+        {'period_short': period_short, 'period_long': period_long, 'ma_type': ma_type},
+        time_begin, time_end)
+
+
+def _calculate(indicators, symbol, timeframe, out_for_grow, period_short=5, period_long=10, ma_type='ema'):
 
     ma_type_enum = MA_Type.cast(ma_type)
 
@@ -38,3 +51,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short=
         'allowed_nan': True
     }, drawing=DRAWING)
 
+
+_cached_calculation = SimpleNamespace(get_indicator_out=_calculate)
+# The indicator catalog inspects the calculation signature.
+get_indicator_out.__wrapped__ = _calculate

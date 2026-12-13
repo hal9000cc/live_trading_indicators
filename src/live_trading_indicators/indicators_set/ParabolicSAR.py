@@ -1,6 +1,7 @@
 """ParabolicSAR(start=0.02, maximum=0.2, increment=0.02)
 Parabolic SAR. Requires start <= maximum.
 Invalid acceleration pairs now raise LTIExceptionBadParameterValue."""
+from types import SimpleNamespace
 
 import numpy as np
 from numba import njit
@@ -8,6 +9,8 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
 from ..exceptions import LTIExceptionBadParameterValue, LTIExceptionTooLittleData
 from ..constants import PRICE_TYPE
+
+no_cached = True
 
 DRAWING = DrawingDeclaration({
     'sar': PRICE_OUTPUT,
@@ -78,11 +81,20 @@ def calc_paraboic(highs, lows, start, maximum, increment):
     return sars, signals
 
 
-def get_indicator_out(indicators, symbol, timeframe, out_for_grow, start=0.02, maximum=0.2, increment=0.02):
+def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end,
+                      start=0.02, maximum=0.2, increment=0.02):
 
     if not (start <= maximum):
         raise LTIExceptionBadParameterValue(
             f'ParabolicSAR requires start <= maximum (start={start}, maximum={maximum})')
+
+    return indicators.get_indicator_out_cached(
+        'ParabolicSAR', _cached_calculation, symbol, timeframe,
+        {'start': start, 'maximum': maximum, 'increment': increment},
+        time_begin, time_end)
+
+
+def _calculate(indicators, symbol, timeframe, out_for_grow, start=0.02, maximum=0.2, increment=0.02):
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
 
@@ -106,3 +118,7 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, start=0.02, m
         'allowed_nan': True
     }, drawing=DRAWING)
 
+
+_cached_calculation = SimpleNamespace(get_indicator_out=_calculate)
+# The indicator catalog inspects the calculation signature.
+get_indicator_out.__wrapped__ = _calculate
