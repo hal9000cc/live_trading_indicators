@@ -7,6 +7,9 @@
 A package for obtaining quotation data from various sources and saving them to a database. Quotes can be quickly extracted and used for calculations and forecasts. It is possible to receive and process data in real time. There are a significant number of ready-to-use indicators.
 The integrity of the data stored in the database is carefully monitored.
 
+Browse the [chart gallery notebook](https://github.com/hal9000cc/live_trading_indicators/blob/main/examples_show.ipynb)
+to see each built-in indicator plotted on BTCUSDT data, plus a Range Bars example.
+
 Performance is one of the library's strengths. A historical benchmark with LTI 0.7.5
 loaded **31,536,000 one-second bars** from prepared local data in about **1.91 seconds**.
 This is a recorded result, not a timing guarantee for the current version or a fresh download.
