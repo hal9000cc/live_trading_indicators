@@ -83,7 +83,8 @@ error log if environment setup fails.
    scenario. Use the existing quotation data and respect the approved resource
    limits and permissions for execution, data collection and reruns.
 3. After both notebooks have finished, update the release's **What's new**
-   section in the [README](../README.md).
+   section in the [README](../README.md) and check the
+   [README links for PyPI](#readme-links-on-pypi).
 4. Pause before committing the release changes. Give the owner the saved
    notebooks, benchmark results and updated README, with a Russian translation
    for review. Incorporate the owner's feedback and obtain explicit approval
@@ -94,3 +95,21 @@ error log if environment setup fails.
 6. The owner publishes the release and uploads packages manually. Automation
    prepares the checked artifacts and handoff instructions; it does not
    publish the release or upload packages.
+
+### README links on PyPI
+
+PyPI displays the root `README.md` as the package description. A relative
+path such as `benchmarks.ipynb` sends readers to a missing page on PyPI.
+The same URL rules apply to inline and reference-style Markdown links
+and to HTML `href` and `src` attributes.
+
+- Link to files and notebooks on GitHub with an absolute URL such as
+  `[Benchmarks](https://github.com/hal9000cc/live_trading_indicators/blob/main/benchmarks.ipynb)`.
+- Embed images using the raw file URL, for example
+  `![Bollinger Bands](https://raw.githubusercontent.com/hal9000cc/live_trading_indicators/main/images/bb_show_example.png)`.
+- Link to a heading in the same README with a fragment such as
+  `[Drawing metadata](#reading-drawing-metadata)`.
+
+Before publication, render the package description with `readme_renderer`.
+Check that each fragment matches an HTML ID, that file and image URLs use
+HTTPS, and that the targets are accessible on the public `main` branch.
