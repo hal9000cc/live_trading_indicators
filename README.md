@@ -463,7 +463,7 @@ print(lti.help())
 - HV(period=10, bars_per_year=None) - Historical volatility: annualized percent standard deviation of log close returns.
 - Ichimoku(period_short=9, period_mid=26, period_long=52, offset_senkou=26, offset_chikou=26) - Ichimoku indicator.
 - Keltner(period=10, multiplier=1, period_atr=10, ma_type='ema', ma_type_atr='mma') - Keltner channel.
-- MA(period=, value='close', ma_type='sma') - Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0'
+- MA(period=, value='close', ma_type='sma') - Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0', 'wma', 'emaw', 'mmaw'
 - MACD(period_short=, period_long=, period_signal=, ma_type='ema', ma_type_signal='sma', value='close') - Moving Average Convergence/Divergence. Requires `period_short < period_long`.
 - MFI(period=14) - Money flow index.
 - MOM(period=10, value='close') - Momentum: the change of the selected field over the given number of bars.
@@ -726,6 +726,9 @@ live-trading-indicators supports the following types of moving averages:
 - 'ema0' - classical exponential moving average with alpha = 2 / (n + 1), initialized by the first value
 - 'mma' - Modified moving average with alpha = 1 / n, initialized by SMA (as in some binance indicators)
 - 'mma0' - Modified moving average with alpha = 1 / n, initialized by the first value
+- 'wma' - weighted moving average: the last n observations weighted 1 (oldest) through n (newest)
+- 'emaw' - classical exponential moving average with alpha = 2 / (n + 1), initialized by a sequential running mean
+- 'mmaw' - Modified moving average with alpha = 1 / n, initialized by a sequential running mean
 
 ## live_trading_indicators library settings
 The settings can be obtained as dict using *config()*:

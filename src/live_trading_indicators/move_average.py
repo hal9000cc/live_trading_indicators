@@ -13,6 +13,8 @@ class MA_Type(Enum):
     ema0 = 4
     mma0 = 5
     wma = 6
+    emaw = 7
+    mmaw = 8
 
     @staticmethod
     def cast(str_value):
@@ -29,6 +31,10 @@ class MA_Type(Enum):
             return MA_Type.mma0
         if str_value == 'wma':
             return MA_Type.wma
+        if str_value == 'emaw':
+            return MA_Type.emaw
+        if str_value == 'mmaw':
+            return MA_Type.mmaw
 
         raise ValueError(f'Unknown move average type: {str_value}')
 
@@ -100,6 +106,36 @@ def iema_calculate(source_values, period, alpha):
     return ema_calculate(source_values, alpha, first_value, start + period - 1)
 
 
+@njit(cache=True)
+def ema_warmup_init(source_values, period, start):
+
+    # Sequential mean over the first `period` observations: at step i the new value gets
+    # weight 1 / (i + 1). Bit-identical to pyita 9ab9f15, deliberately not a batch sum:
+    # the two forms diverge on order-sensitive inputs.
+    init_ema = source_values[start]
+
+    for i in range(1, period):
+        k = 1.0 / (i + 1)
+        init_ema = source_values[start + i] * k + init_ema * (1.0 - k)
+
+    return init_ema
+
+
+def ema_warmup_calculate(source_values, period, alpha):
+
+    start = get_first_index_not_nan(source_values)
+
+    if start >= len(source_values):
+        return np.full(len(source_values), np.nan, dtype=np.float64)
+
+    data_len = len(source_values)
+    if data_len < start + period:
+        raise LTIExceptionTooLittleData(f'data length {data_len} < {start + period}')
+
+    first_value = ema_warmup_init(source_values, period, start)
+    return ema_calculate(source_values, alpha, first_value, start + period - 1)
+
+
 def wma_calculate(source_values, period):
 
     # The window is the last `period` observations that are not NaN, never the last
@@ -165,6 +201,12 @@ def ma_calculate(source_values, period, ma_type):
     if ma_type == MA_Type.mma:
         alpha = 1.0 / period
         return iema_calculate(source_values, period, alpha)
+    if ma_type == MA_Type.emaw:
+        alpha = 2.0 / (period + 1)
+        return ema_warmup_calculate(source_values, period, alpha)
+    if ma_type == MA_Type.mmaw:
+        alpha = 1.0 / period
+        return ema_warmup_calculate(source_values, period, alpha)
 
     raise ValueError(f'Bad ma_type value: {ma_type}')
 

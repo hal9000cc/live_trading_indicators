@@ -2,7 +2,8 @@
 Accumulation/distribution line.
 Parameters:
     ma_period - moving average period (int) for adl_smooth value, it can be None if adl_smooth is not needed
-    ma_type - moving average type for adl_smooth value (can be 'sma', 'ema', 'mma', 'ema0', 'mma0')"""
+    ma_type - moving average type for adl_smooth value
+        (can be 'sma', 'ema', 'mma', 'ema0', 'mma0', 'wma', 'emaw', 'mmaw')"""
 
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output

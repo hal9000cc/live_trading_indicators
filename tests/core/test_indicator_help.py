@@ -15,10 +15,15 @@ from pathlib import Path
 
 import live_trading_indicators as lti
 import pytest
+from live_trading_indicators.move_average import MA_Type
 
 ROOT = Path(__file__).resolve().parents[2]
 AFFECTED = ('Awesome', 'OHLCVM', 'VolumeClusters', 'VolumeOsc', 'Supertrend')
 LEGACY_SUPER_TREND_NAMES = ('multipler', 'sumpertrend_mid')
+
+# The complete set of ma_type names the shared dispatcher accepts; every help surface
+# that lists them must stay current with MA_Type.
+MA_TYPE_NAMES = ('ema', 'sma', 'mma', 'ema0', 'mma0', 'wma', 'emaw', 'mmaw')
 
 # The factual parameter catalog the contract keeps (names, order and exact default
 # literals), with the one approved rename applied to Supertrend.
@@ -222,3 +227,54 @@ def test_bollinger_bands_readme_signature_matches_the_real_signature():
     assert documented is not None, 'BollingerBands missing from the README catalog'
     assert typed(documented) == typed(public_signature('BollingerBands')), \
         'BollingerBands: README diverges from the real signature'
+
+
+# ----------------------------------------------------------------- moving-average names
+
+def catalog_entry(text, name):
+    lines = text.splitlines()
+    start = [i for i, line in enumerate(lines) if line.startswith(f'- {name}(')]
+    assert start, f'{name} missing from the catalog text'
+    entry = [lines[start[0]]]
+    for line in lines[start[0] + 1:]:
+        if line.startswith('- ') and '(' in line:
+            break
+        entry.append(line)
+    return '\n'.join(entry)
+
+
+def test_moving_average_names_round_trip_through_the_dispatcher():
+    assert tuple(member.name for member in MA_Type) == MA_TYPE_NAMES
+    for name in MA_TYPE_NAMES:
+        assert MA_Type.cast(name).name == name
+
+
+@pytest.mark.parametrize('mode', (0, 1))
+@pytest.mark.parametrize('name', ('MA', 'ADL'))
+def test_help_parameter_lines_enumerate_every_moving_average_type(mode, name):
+    entry = catalog_entry(str(lti.help(mode)), name)
+    for ma_name in MA_TYPE_NAMES:
+        assert f"'{ma_name}'" in entry, f'lti.help(mode={mode}) entry for {name} omits {ma_name!r}'
+
+
+@pytest.mark.parametrize('mode', (1, 2))
+def test_help_ma_headline_lists_every_moving_average_type(mode):
+    headline = catalog_entry(str(lti.help(mode)), 'MA').splitlines()[0]
+    for ma_name in MA_TYPE_NAMES:
+        assert f"'{ma_name}'" in headline, f'lti.help(mode={mode}) MA headline omits {ma_name!r}'
+
+
+def test_readme_ma_catalog_entry_lists_every_moving_average_type():
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    entry = catalog_entry(readme, 'MA')
+    for ma_name in MA_TYPE_NAMES:
+        assert f"'{ma_name}'" in entry, f'README catalog entry for MA omits {ma_name!r}'
+
+
+def test_readme_types_of_move_average_defines_every_name():
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    parts = readme.split('### Types of move average', 1)
+    assert len(parts) == 2, 'the README must keep the Types of move average section'
+    body = parts[1].split('\n## ', 1)[0]
+    for ma_name in MA_TYPE_NAMES:
+        assert f"- '{ma_name}' -" in body, f'Types of move average omits {ma_name!r}'
