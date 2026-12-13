@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+
+import argparse
+import ast
+from email import message_from_bytes
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from zipfile import BadZipFile, ZipFile
+
+
+ROOT = Path(__file__).resolve().parent
+WHEELS = ROOT / "wheels"
+PACKAGE = "live-trading-indicators"
+TEST_PYPI = "https://test.pypi.org/legacy/"
+PYPI = "https://upload.pypi.org/legacy/"
+
+
+def git(*args):
+    return subprocess.check_output(("git", *args), cwd=ROOT, text=True).strip()
+
+
+def release_version():
+    if git("status", "--porcelain"):
+        raise ValueError("The checkout is dirty. Commit or remove local changes before building.")
+
+    head = git("rev-parse", "HEAD")
+    remote_main = git("ls-remote", "origin", "refs/heads/main").split()
+    if not remote_main:
+        raise ValueError("origin has no main branch. Use a checkout of the publishing repository.")
+    if head != remote_main[0]:
+        raise ValueError(f"HEAD is {head}, but origin/main is {remote_main[0]}. Check out the tip of origin/main.")
+
+    tags = [
+        tag for tag in git("tag", "--points-at", head).splitlines()
+        if re.fullmatch(r"v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag)
+    ]
+    if len(tags) != 1:
+        raise ValueError(f"Expected one stable version tag at {head}. Found: {', '.join(tags) or 'none'}.")
+    tag = tags[0]
+    ref = f"refs/tags/{tag}"
+    remote_tag = {
+        name: sha for sha, name in (
+            line.split() for line in git("ls-remote", "origin", ref, f"{ref}^{{}}").splitlines()
+        )
+    }
+    if remote_tag.get(f"{ref}^{{}}", remote_tag.get(ref)) != head:
+        raise ValueError(f"Tag {tag} must also point to {head} on origin.")
+
+    source = ROOT / "src/live_trading_indicators/__init__.py"
+    versions = [
+        ast.literal_eval(node.value) for node in ast.parse(source.read_bytes(), filename=str(source)).body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
+    ]
+    version = tag.removeprefix("v")
+    if versions != [version]:
+        raise ValueError(f"Tag {tag} expects __version__ = {version!r}, but the package declares {versions!r}.")
+    print(f"Building {PACKAGE} {version} from tag {tag} at {head}", flush=True)
+    return version
+
+
+def check_artifacts(version):
+    wheel_files = list(WHEELS.glob("*.whl"))
+    sdist_files = list(WHEELS.glob("*.tar.gz"))
+    if len(wheel_files) != 1 or len(sdist_files) != 1:
+        raise ValueError(f"Expected one wheel and one sdist, found {len(wheel_files)} and {len(sdist_files)}.")
+    wheel, = wheel_files
+    sdist, = sdist_files
+
+    with ZipFile(wheel) as archive:
+        names = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+        if len(names) != 1:
+            raise ValueError(f"Expected one METADATA file in {wheel.name}.")
+        wheel_metadata = archive.read(names[0])
+    with tarfile.open(sdist, "r:gz") as archive:
+        members = [
+            member for member in archive.getmembers()
+            if member.isfile() and member.name.count("/") == 1 and member.name.endswith("/PKG-INFO")
+        ]
+        if len(members) != 1:
+            raise ValueError(f"Expected one top-level PKG-INFO file in {sdist.name}.")
+        with archive.extractfile(members[0]) as metadata:
+            sdist_metadata = metadata.read()
+
+    for path, data in ((wheel, wheel_metadata), (sdist, sdist_metadata)):
+        metadata = message_from_bytes(data)
+        name = metadata.get("Name", "")
+        actual_version = metadata.get("Version")
+        if re.sub(r"[-_.]+", "-", name).lower() != PACKAGE or actual_version != version:
+            raise ValueError(f"{path.name}: expected {PACKAGE} {version}, found {name!r} {actual_version!r}.")
+    return wheel, sdist
+
+
+def run_module(module, *args, env=None):
+    subprocess.run((sys.executable, "-m", module, *args), cwd=ROOT, env=env, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build a tagged release and optionally upload it to PyPI.")
+    parser.add_argument("token", nargs="?", help="API token used to upload to TestPyPI by default")
+    parser.add_argument("-p", "--productive", action="store_true", help="upload to production PyPI")
+    args = parser.parse_args()
+    if args.productive and not args.token:
+        parser.error("--productive requires a token")
+    if args.token == "":
+        parser.error("the token must not be empty")
+
+    version = release_version()
+    if WHEELS.is_symlink() or git("ls-files", "--", "wheels"):
+        raise ValueError("Refusing to clear wheels because it is a symlink or contains tracked files.")
+    if WHEELS.exists():
+        shutil.rmtree(WHEELS)
+    run_module("build", "--outdir", str(WHEELS))
+    artifacts = check_artifacts(version)
+    run_module("twine", "check", "--strict", *artifacts)
+    for path in artifacts:
+        with path.open("rb") as artifact:
+            print(f"{hashlib.file_digest(artifact, 'sha256').hexdigest()}  {path.relative_to(ROOT)}", flush=True)
+
+    if args.token:
+        repository = PYPI if args.productive else TEST_PYPI
+        print(f"Uploading to {repository}", flush=True)
+        env = dict(os.environ, TWINE_USERNAME="__token__", TWINE_PASSWORD=args.token)
+        run_module("twine", "upload", "--non-interactive", "--repository-url", repository, *artifacts, env=env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError, BadZipFile, tarfile.TarError) as error:
+        sys.exit(f"Release error: {error}")
