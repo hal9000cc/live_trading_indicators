@@ -132,6 +132,12 @@ def run_archive_case(reference, case_id):
         endpoints = pool.ZigZag(**case.metadata['parameters'], end_points=True)
         np.testing.assert_array_equal(endpoints.time, actual.time, err_msg=case_id)
         assert set(np.unique(endpoints.pivot_types)) <= {-1, 0, 1}, case_id
+    if case.metadata['indicator'] == 'OBV':
+        # The owner approved (2026-12-13) renaming the public OBV series key to `obv`;
+        # the frozen manifest keeps the historical `OBV` actual name. Map that single
+        # exact token in copied policies only: expected arrays, axis, tolerances,
+        # reasons and every other family stay byte-verbatim.
+        policies = [{**p, 'actual': 'obv'} if p['actual'] == 'OBV' else p for p in policies]
     assert policies, f'{case_id}: no asserted output comparisons'
     errors = []
     for policy in policies:

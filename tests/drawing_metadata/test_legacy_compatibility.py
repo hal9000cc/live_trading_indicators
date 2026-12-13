@@ -1,9 +1,10 @@
 """Compatibility oracle captured on b4d1b38 via module and public result reads.
 
-TASK-035 keeps this historical capture byte-verbatim. The only approved deviation is the
-user-ratified incompatible rename of the Supertrend mid series (sumpertrend_mid ->
-supertrend_mid); it is applied as an exact name mapping inside this test module for the
-Supertrend case alone. Every other name, type, order, value and comparator stays strict.
+TASK-035 keeps this historical capture byte-verbatim. The only approved deviations are
+the user-ratified incompatible renames: the Supertrend mid series (sumpertrend_mid ->
+supertrend_mid) and the OBV output series key (OBV -> obv); they are applied as exact
+name mappings inside this test module for those two cases alone. Every other name,
+type, order, value and comparator stays strict.
 """
 import hashlib
 import inspect
@@ -32,14 +33,16 @@ APPROVED_ADDITIONS = ("MOM", "BBW", "StdDev", "DonchianChannels", "CMF", "WMA", 
                       "CHOP", "HV", "BBTrend", "UO", "StochRSI", "PivotPoints",
                       "FibonacciRetracement")
 
-# ----------------------------------------------------------------- TASK-035 approved rename
+# ----------------------------------------------------------------- approved renames
 #
-# The user approved (2026-11-22) replacing the Supertrend mid series name; there is no
-# alias and no old key. The historical JSON stays byte-verbatim, so the single approved
-# mapping is applied here to the expectations of the Supertrend case only. The mapping
-# touches that exact series name token and nothing else: types, order, structure and
-# every other indicator keep the frozen strict comparison.
-APPROVED_RENAMES = {'Supertrend': {'sumpertrend_mid': 'supertrend_mid'}}
+# The user approved (2026-11-22) replacing the Supertrend mid series name and (2026-12-13)
+# renaming the OBV output series key from `OBV` to `obv`; neither has an alias or an old
+# key. The historical JSON stays byte-verbatim, so the exact approved mappings are applied
+# here to the expectations of those two cases only. The mappings touch those exact series
+# name tokens and nothing else: types, order, structure and every other indicator keep the
+# frozen strict comparison.
+APPROVED_RENAMES = {'Supertrend': {'sumpertrend_mid': 'supertrend_mid'},
+                    'OBV': {'OBV': 'obv'}}
 
 
 def renamed_token(value, table):
@@ -392,3 +395,27 @@ def test_supertrend_numeric_series_match_the_base_revision_oracle(variant):
     for name, pin in SUPER_TREND_ORACLE[variant].items():
         assert_series_pin(out.data[name], pin, f'{variant}/{name}')
     assert_time_pin(out.time)
+
+
+# -------------------------------------------------------------------- OBV renamed output series
+#
+# The owner approved (2026-12-13) renaming the single OBV output series key from `OBV` to
+# `obv`. The indicator stays `OBV` in the catalog, the formula and the numeric content are
+# unchanged (the frozen archive case keeps them pinned), and the old key is gone without an
+# alias. The expectations below come from the approved contract text, not from any
+# implementation.
+
+def test_obv_default_result_exposes_exactly_the_renamed_key(regular_pool):
+    out = regular_pool.OBV()
+    assert out.parameters == {}
+    assert out.obv is out.data['obv']
+    with pytest.raises(KeyError):
+        out.OBV
+
+
+def test_obv_retired_series_key_absent_from_result_slice_and_copy(regular_pool):
+    out = regular_pool.OBV()
+    for result in (out, out[:5], out.copy()):
+        assert 'OBV' not in result.data
+        assert set(result.data_keys()) == {'time', 'obv'}
+        assert result.data['output_series'] == ({'name': 'obv', 'type': 'none', 'range': None},)

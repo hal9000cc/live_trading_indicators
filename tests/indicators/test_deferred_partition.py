@@ -324,6 +324,7 @@ def test_collection_oracle_rejects_loss_overlap_or_id_mutation(collected_profile
 
 @pytest.mark.parametrize('module_name,case_id,expect_mismatch', [
     ('test_archive', 'legacy-a5500bce6379e2ce-c7154d074bf3', False),
+    ('test_archive', 'legacy-da142be6bcd1c60c-8e3a4d199967', False),
     ('test_archive', 'legacy-7c2f093e4e5fba44-9c2054fc6b1b', False),
     ('deferred_zigzag', 'legacy-41a6fd8e04244722-b6fea441a801', True),
 ])
@@ -356,7 +357,14 @@ def test_both_wrappers_use_same_real_full_axis_strict_runner(
         for p in policy:
             old = next(o for o in originals if o['expected'] == p['expected'])
             for key in old:
-                wanted = 'pivot_types' if key == 'actual' and p['expected'] == 'point_type' else old[key]
+                if key == 'actual' and p['expected'] == 'point_type':
+                    wanted = 'pivot_types'
+                elif key == 'actual' and old[key] == 'OBV' and p['expected'] == 'obv':
+                    # The only approved OBV key mapping; every other policy field
+                    # (axis, tolerances, slice, reasons) stays strict for that case too.
+                    wanted = 'obv'
+                else:
+                    wanted = old[key]
                 assert p[key] == wanted, f'comparison policy changed: {key}'
         return reference.assert_case(actual, case)
 

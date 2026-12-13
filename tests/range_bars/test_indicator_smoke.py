@@ -49,7 +49,7 @@ EXPECTED_FIELDS = {
     'MACD': {'macd', 'signal', 'hist'},
     'MFI': {'mfi'},
     'MOM': {'mom'},
-    'OBV': {'OBV'},
+    'OBV': {'obv'},
     'OHLCV': {'open', 'high', 'low', 'close', 'volume'},
     'PPO': {'ppo', 'signal', 'hist'},
     'ParabolicSAR': {'sar', 'signal'},

@@ -134,7 +134,25 @@ def test_zero_volume_is_permitted_when_weighted_window_total_is_positive():
 def test_obv_zero_volume_and_equal_close_contribute_nothing():
     data = frame([10, 12, 12, 9, 11], volume=[3, 0, 5, 2, 4])
     out = lti.Indicators(data, print_log=False).OBV()
-    assert_samples(out, 'OBV', data.time, [0, 0, 0, -2, 2])
+    assert_samples(out, 'obv', data.time, [0, 0, 0, -2, 2])
+
+
+@pytest.mark.parametrize('closes,volumes', [
+    ([1, 2, 3, 4], [1, 2, 3, 4]),
+    ([4, 3, 2, 1], [1, 2, 3, 4]),
+    ([2, 2, 2, 2], [5, 6, 7, 8]),
+    ([3, 1, 1, 5], [4, 0, 9, 2]),
+], ids=['rising', 'falling', 'equal-close', 'zero-volume'])
+def test_obv_equals_the_independent_cumulative_signed_volume(closes, volumes):
+    # Oracle from the definition: zero on the first bar, then the running sum of
+    # sign(delta close) x volume of the bar the delta lands on.
+    data = frame(closes, volume=volumes)
+    wanted = [0.]
+    for index in range(1, len(closes)):
+        step = (closes[index] > closes[index - 1]) - (closes[index] < closes[index - 1])
+        wanted.append(wanted[-1] + step * volumes[index])
+    out = lti.Indicators(data, print_log=False).OBV()
+    assert_samples(out, 'obv', data.time, wanted)
 
 
 def test_minimum_roc_preserves_fraction_units_and_first_nan():
@@ -194,7 +212,7 @@ def test_long_algorithm_classes_have_analytic_oracles(kind):
         data = frame(100 + np.arange(n, dtype=float), volume=np.full(n, 3.))
         wanted = 3 * np.arange(n, dtype=float)
         out = lti.Indicators(data, print_log=False).OBV()
-        field = 'OBV'
+        field = 'obv'
     assert_samples(out, field, data.time, wanted)
 
 

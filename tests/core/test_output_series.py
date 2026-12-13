@@ -37,6 +37,7 @@ def test_output_series_constants_format():
 
 def test_selected_output_series_metadata():
     bb = importlib.import_module('live_trading_indicators.indicators_set.BollingerBands')
+    obv = importlib.import_module('live_trading_indicators.indicators_set.OBV')
     rsi = importlib.import_module('live_trading_indicators.indicators_set.RSI')
     sma = importlib.import_module('live_trading_indicators.indicators_set.SMA')
 
@@ -46,6 +47,7 @@ def test_selected_output_series_metadata():
         {'name': 'down_line', 'type': 'price', 'range': None},
         {'name': 'z_score', 'type': 'none', 'range': None},
     )
+    assert obv.OUTPUT_SERIES == ({'name': 'obv', 'type': 'none', 'range': None},)
     assert rsi.OUTPUT_SERIES == ({'name': 'rsi', 'type': 'none', 'range': {'min': 0, 'max': 100}},)
     assert sma.OUTPUT_SERIES == ({'name': 'sma', 'type': 'as_source', 'range': 'as_source'},)
 

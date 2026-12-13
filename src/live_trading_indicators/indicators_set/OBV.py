@@ -9,9 +9,9 @@ from ..move_average import ma_calculate, MA_Type
 no_cached = True
 
 DRAWING = DrawingDeclaration({
-    'OBV': Output(unit='volume', scale='obv'),
+    'obv': Output(unit='volume', scale='obv'),
 }, (
-    {'kind': 'line', 'field': 'OBV'},
+    {'kind': 'line', 'field': 'obv'},
 ))
 OUTPUT_SERIES = DRAWING.output_series()
 
@@ -32,6 +32,6 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end):
         'symbol': symbol,
         'timeframe': timeframe,
         'time': ohlcv.time,
-        'OBV': obv,
+        'obv': obv,
     }, drawing=DRAWING)
 

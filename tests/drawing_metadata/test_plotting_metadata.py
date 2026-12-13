@@ -1,9 +1,10 @@
 """Headless public plots compared with a structural capture of accepted LTI.
 
-TASK-035 keeps the captured JSON byte-verbatim. The only approved deviation is the
-user-ratified rename of the Supertrend mid series (sumpertrend_mid -> supertrend_mid),
-applied below as an exact label mapping for the Supertrend case alone; every other
-label, panel, limit and numeric comparator stays frozen.
+TASK-035 keeps the captured JSON byte-verbatim. The only approved deviations are the
+user-ratified renames of the Supertrend mid series (sumpertrend_mid -> supertrend_mid)
+and the OBV output series key (OBV -> obv), applied below as exact label mappings for
+those two cases alone; every other label, panel, limit and numeric comparator stays
+frozen.
 """
 import json
 from types import SimpleNamespace
@@ -28,8 +29,11 @@ LEGACY_PLOTS = json.loads((FIXTURES / "legacy-plot-artists.json").read_text())["
 LIMITED = {"MFI", "RSI", "Stochastic", "WilliamsR"}
 DATE_ATOL = 1e-10
 
-# The one approved TASK-035 rename, applied as expectations only for the Supertrend case.
-APPROVED_PANEL_RENAMES = {'Supertrend': {'sumpertrend_mid': 'supertrend_mid'}}
+# The approved renames, applied as expectations only for the Supertrend and OBV cases:
+# the user ratified (2026-11-22) the mid series rename and (2026-12-13) the OBV output
+# series key OBV -> obv, both without aliases.
+APPROVED_PANEL_RENAMES = {'Supertrend': {'sumpertrend_mid': 'supertrend_mid'},
+                          'OBV': {'OBV': 'obv'}}
 
 
 def expected_panels(case):
@@ -41,6 +45,19 @@ def expected_panels(case):
     # == expected, so the renamed copy must restore that exact sort order.
     return [{**panel, 'labels': sorted(renames.get(label, label) for label in panel['labels'])}
             for panel in panels]
+
+
+def expected_structured_styles(example):
+    published = STYLE_EXAMPLES[example]
+    renames = APPROVED_PANEL_RENAMES.get(example.split('(')[0])
+    if renames is None:
+        return published
+    # The published JSON stays byte-verbatim; only the approved series name token is
+    # mapped in this copy, on the scales keys and the line layer fields.
+    return {'series_scales': {renames.get(field, field): scale
+                              for field, scale in published['series_scales'].items()},
+            'layers': [{**layer, 'field': renames[layer['field']]} if layer.get('field') in renames
+                       else layer for layer in published['layers']]}
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +79,7 @@ def public_result(case, regular_pool, request):
 def test_published_structured_styles(example, regular_pool, request, record_property):
     out = public_result(example.split("(")[0], regular_pool, request)
     actual = metadata(out)
-    expected = STYLE_EXAMPLES[example]
+    expected = expected_structured_styles(example)
     scales = {field: item["scale"] for field, item in actual["series"].items()}
     assert scales == expected["series_scales"]
     assert actual["layers"] == expected["layers"]
@@ -336,3 +353,31 @@ def test_supertrend_agg_plot_draws_both_renamed_lines_without_duplicates(regular
     for line in lines:
         np.testing.assert_array_equal(line.get_ydata(), out.data[line.get_label()])
         np.testing.assert_array_equal(date2num(line.get_xdata()), date2num(out.time))
+
+
+# -------------------------------------------------------------------- OBV renamed output series
+#
+# The owner-approved OBV rename must land on the drawing surface too: the projected
+# metadata of the result, its slice and its copy reference the line as `obv` with no
+# remaining `OBV` token, and the Agg canvas carries exactly one line named `obv` with
+# the real numeric values. These expectations come from the approved contract text.
+
+def test_obv_drawing_metadata_names_the_renamed_series_everywhere(regular_pool):
+    out = regular_pool.OBV()
+    for label, result in (('result', out), ('slice', out[:5]), ('copy', out.copy())):
+        spec = metadata(result)
+        assert list(spec['series']) == ['obv'], label
+        assert [layer['field'] for layer in spec['layers'] if layer['kind'] == 'line'] == ['obv'], label
+        assert 'OBV' not in json.dumps(spec), label
+
+
+def test_obv_agg_plot_draws_the_renamed_line_without_duplicates(regular_pool):
+    out = regular_pool.OBV()
+    fig = out.plot()
+    fig.canvas.draw()
+    lines = [line for line in fig.axes[-1].lines if not line.get_label().startswith('_')]
+    labels = [line.get_label() for line in lines]
+    assert labels == ['obv'], 'the renamed series must appear exactly once on its own panel'
+    (line,) = lines
+    np.testing.assert_array_equal(line.get_ydata(), out.data['obv'])
+    np.testing.assert_array_equal(date2num(line.get_xdata()), date2num(out.time))

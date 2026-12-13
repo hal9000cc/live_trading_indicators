@@ -514,6 +514,31 @@ mid = supertrend.data['supertrend_mid']  # also spec['series']['supertrend_mid']
 Line layers of the `supertrend` group now reference the `supertrend_mid` field. Hardcoded lookups of
 the old name must be updated; code that iterates `spec['layers']` and reads `out.data[layer['field']]`
 keeps working unchanged.
+#### OBV renamed output series
+The `OBV` result series is named `obv` now, one lowercase key everywhere in the result. The indicator
+stays `OBV` in the catalog, and the numeric content of the series is unchanged. The old key is gone
+without an alias: the result, its slices and its copies carry exactly the series key `obv`, and the
+attribute `out.OBV` no longer resolves.
+##### Example (calling code)
+```python
+out = indicators.OBV('ethusdt', '1h')
+# before
+values = out.OBV  # also out.data['OBV']
+# after
+values = out.obv  # also out.data['obv']
+```
+##### Example (metadata consumer)
+Metadata consumers resolve series by the names reported in the result
+(see [Reading drawing metadata](#reading-drawing-metadata)), so only the literal series name changes:
+```python
+# before
+line = out.data['OBV']  # also spec['series']['OBV'] and the layer field 'OBV'
+# after
+line = out.data['obv']  # also spec['series']['obv'] and the layer field 'obv'
+```
+The line layer of the `obv` scale now references the `obv` field. Hardcoded lookups of the old key
+must be updated; code that iterates `spec['layers']` and reads `out.data[layer['field']]` keeps
+working unchanged.
 #### ZigZag confirmed pivots (pivot_legs)
 `ZigZag` accepts an optional `pivot_legs` (an integer >= 2, NumPy integer scalars included). When set,
 only confirmed pivots are returned, in the event order of TradingView/ZigZag: a corner at bar j needs
