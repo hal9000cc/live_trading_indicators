@@ -6,12 +6,20 @@ scales `up_line` and `deviation_down` scales `down_line`; each omitted (None) si
 `deviation`, so a call without them keeps the historical symmetric bands. A given multiplier must be a
 finite positive number, and an invalid one is reported under its own argument name. `mid_line` and
 `z_score` do not depend on the band multipliers."""
+from types import SimpleNamespace
+
 import numpy as np
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import LTIExceptionBadParameterValue
 from ..move_average import ma_calculate, MA_Type
 from ..rolling_statistics import calc_std_deviations
+
+# Validate each public request before the shared cache can match equal values of
+# different types (True, np.bool_(True), 1+0j and 1 collide on the cache key), before
+# an unhashable container fails as a bare TypeError inside that key, and before a
+# duration reaches the numeric guard. The numerical calculation still uses the cache.
+no_cached = True
 
 DRAWING = DrawingDeclaration({
     'mid_line': Output(source_parameter='value', legacy_type='price'),
@@ -31,14 +39,14 @@ def _check_side_multiplier(multiplier, name):
 
     # Only a given side is checked: None inherits the general deviation, and that shared
     # parameter keeps its historical behavior, including the zero multiplier BBW relies on.
-    # A bool never reaches the arithmetic; a string or any other object is an error, never
-    # a conversion. The value is kept as it was given; only its float image decides the
-    # sign and finiteness, and it is never formatted into the message: a giant integer
-    # can be undisplayable.
+    # A bool never reaches the arithmetic; a duration is an np.integer in NumPy but is not
+    # a real multiplier; a string or any other object is an error, never a conversion. The
+    # value is kept as it was given; only its float image decides the sign and finiteness,
+    # and it is never formatted into the message: a giant integer can be undisplayable.
     if multiplier is None:
         return None
 
-    forbidden = (bool, np.bool_)
+    forbidden = (bool, np.bool_, np.timedelta64)
     if isinstance(multiplier, forbidden) or not isinstance(multiplier, (int, float, np.integer, np.floating)):
         raise LTIExceptionBadParameterValue(f'{name} must be a positive finite number')
 
@@ -53,8 +61,28 @@ def _check_side_multiplier(multiplier, name):
     return multiplier
 
 
-def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=20, deviation=2, ma_type='sma',
-                      value='close', deviation_up=None, deviation_down=None):
+def get_indicator_out(indicators, symbol, timeframe, *tail, **kwargs):
+
+    # The pool protocol passes the two window bounds positionally right after the timeframe,
+    # a None or a np.datetime64 each (range_bars passes (None, None) for the full history).
+    # Every other call form: the historical direct out_for_grow order, the named forms and
+    # the BBTrend snapshot's single None over the captured OHLCV: goes to the calculation
+    # unchanged. The snapshot must never be routed through a cache lookup: its __getattr__
+    # delegates the cached call to the owner pool and another history.
+    if len(tail) == 2 and all(x is None or isinstance(x, np.datetime64) for x in tail):
+        # Validate both sides before the cache can match hash-equal values of different
+        # types or raise its own TypeError on an unhashable one; pass the original kwargs
+        # through without reordering, defaults or substituting the general deviation.
+        _check_side_multiplier(kwargs.get('deviation_up'), 'deviation_up')
+        _check_side_multiplier(kwargs.get('deviation_down'), 'deviation_down')
+        return indicators.get_indicator_out_cached(
+            'BollingerBands', _cached_calculation, symbol, timeframe, kwargs, *tail)
+
+    return _calculate(indicators, symbol, timeframe, *tail, **kwargs)
+
+
+def _calculate(indicators, symbol, timeframe, out_for_grow, period=20, deviation=2, ma_type='sma',
+               value='close', deviation_up=None, deviation_down=None):
 
     # check_input_parameter(period > 1, period, 'period must be greater than 1')
     # check_input_parameter(name_is_ohlc(value), value)
@@ -99,4 +127,10 @@ def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=20, de
         'z_score': z_score,
         'allowed_nan': True
     }, drawing=DRAWING)
+
+
+# inspect.signature and the help catalog keep reporting the historical calculation signature.
+get_indicator_out.__wrapped__ = _calculate
+
+_cached_calculation = SimpleNamespace(get_indicator_out=_calculate)
 

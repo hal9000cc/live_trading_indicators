@@ -398,3 +398,188 @@ def test_asymmetric_call_preserves_the_numpy_error_policy():
         np.seterr(**baseline)
     assert polluted == strict
     np.testing.assert_array_equal(np.asarray(out.z_score)[2:], np.zeros(6))
+
+
+# ------------------------------------------------------------------ rejection before the cache
+#
+# The pool keys raw keyword arguments, so on a warmed key True, np.bool_(True) and 1+0j equal
+# 1; a list or ndarray used to crash as an unhashable TypeError inside the cache lookup, and a
+# np.timedelta64 passes the np.integer instance guard in this NumPy. Every one of them must
+# still fail as LTIExceptionBadParameterValue naming its own side, on a cold pool and after a
+# valid 1 warmed the key, and the later valid fetch must repeat the original answer.
+
+CACHE_COLLIDING_INVALID = (True, np.bool_(True), complex(1.0, 0.0),
+                           [1], np.array([1.0]),
+                           np.timedelta64(-1, 'D'), np.timedelta64(1, 'ns'))
+
+
+def assert_named_side(message, side):
+    other = 'deviation_down' if side == 'deviation_up' else 'deviation_up'
+    assert side in message, f'{side}: the error is not attributed to the argument: {message!r}'
+    assert other not in message, f'the error names {other}, not {side}: {message!r}'
+
+
+@pytest.mark.parametrize('side', ('deviation_up', 'deviation_down'))
+@pytest.mark.parametrize('bad_value', CACHE_COLLIDING_INVALID, ids=repr)
+def test_colliding_unhashable_and_duration_sides_are_rejected_on_a_cold_pool(side, bad_value):
+    pool = offline_pool(frame_from([1., 3., 5.]))
+    with pytest.raises(LTIExceptionBadParameterValue) as info:
+        pool.BollingerBands(period=2, **{side: bad_value})
+    assert_named_side(str(info.value), side)
+
+
+@pytest.mark.parametrize('side', ('deviation_up', 'deviation_down'))
+def test_warm_key_still_rejects_every_colliding_value_and_serves_the_original_answer(side):
+    """The chain 1 -> invalid -> 1 on one pool: every value of the matrix above is refused by
+    its own name although the key is warm, and the final 1 repeats the very same rows, bands
+    and all six parameters, the other side staying None."""
+    pool = offline_pool(frame_from([1., 3., 5.]))
+    kwargs = {'period': 2, side: 1}
+    warmed = pool.BollingerBands(**kwargs)
+    up, down = (5.0, 2.0) if side == 'deviation_up' else (6.0, 3.0)
+    assert warmed.up_line[2] == up and warmed.down_line[2] == down
+    for bad_value in CACHE_COLLIDING_INVALID:
+        with pytest.raises(LTIExceptionBadParameterValue) as info:
+            pool.BollingerBands(period=2, **{side: bad_value})
+        assert_named_side(str(info.value), side)
+    again = pool.BollingerBands(**kwargs)
+    assert again.up_line[2] == up and again.down_line[2] == down
+    assert_same_rows(warmed, again)
+    assert dict(again.parameters) == {
+        'period': 2, 'deviation': 2, 'ma_type': 'sma', 'value': 'close',
+        'deviation_up': 1 if side == 'deviation_up' else None,
+        'deviation_down': 1 if side == 'deviation_down' else None}
+
+
+# ------------------------------------------------------------------ both call protocols
+
+def test_direct_short_tail_keeps_period_position_and_named_side():
+    """A direct (None, 2) tail is out_for_grow and period, never a window: the positional 2 is
+    a number, so the historical direct binding serves deviation_up=3 over the full history."""
+    module = importlib.import_module('live_trading_indicators.indicators_set.BollingerBands')
+    pool = offline_pool(frame_from([1., 3., 5.]))
+    out = module.get_indicator_out(pool, None, pool.offline_timeframe, None, 2, deviation_up=3)
+    assert out.up_line[2] == 7.0 and out.down_line[2] == 2.0
+
+
+def test_direct_positional_invalid_side_is_rejected_by_name():
+    module = importlib.import_module('live_trading_indicators.indicators_set.BollingerBands')
+    pool = offline_pool(frame_from([1., 3., 5.]))
+    with pytest.raises(LTIExceptionBadParameterValue) as info:
+        module.get_indicator_out(pool, None, pool.offline_timeframe, None, 2, 2, 'sma', 'close',
+                                 True, 1)
+    assert_named_side(str(info.value), 'deviation_up')
+
+
+def test_window_call_shares_one_cached_full_result_without_recalculation(monkeypatch):
+    """The proxy keeps exactly one cached full result per key: a counting wrapper around the
+    real calc_std_deviations (values untouched) shows the same key and an inner window never
+    recompute, while the window rows equal the matching slice of the full result."""
+    closes = irregular_closes(30)
+    pool = offline_pool(frame_from(closes))
+    module = importlib.import_module('live_trading_indicators.indicators_set.BollingerBands')
+    real = module.calc_std_deviations
+    calls = []
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, 'calc_std_deviations', counting)
+    full = pool.BollingerBands(period=4, deviation_up=2.5)
+    assert len(calls) == 1, 'the first request must compute the full result exactly once'
+    repeat = pool.BollingerBands(period=4, deviation_up=2.5)
+    assert len(calls) == 1, 'the same key recomputed the bands instead of reusing the cache'
+    assert_same_rows(repeat, full)
+    window = pool.BollingerBands(full.time[8], full.time[-1], period=4, deviation_up=2.5)
+    assert len(calls) == 1, 'the inner window recomputed the bands instead of slicing the cache'
+    assert np.array_equal(np.asarray(window.time), np.asarray(full.time)[8:])
+    for name in ROWS:
+        assert np.array_equal(np.asarray(getattr(window, name), dtype=np.float64),
+                              np.asarray(getattr(full, name), dtype=np.float64)[8:],
+                              equal_nan=True), name
+
+
+# ------------------------------------------------------------------ range bars and live grow
+
+def range_row_frame():
+    """Wide minute swings: several 1.0 range rows complete inside one candle."""
+    rows = []
+    first = np.datetime64('2024-03-01T09:00', 'ms')
+    for index in range(40):
+        base = 100.0 + (index % 4) * 0.3
+        up, down = (2.6, -1.7) if index % 2 == 0 else (1.7, -2.6)
+        rows.append((first + index * MINUTE, base, base + up, base + down, base - 1.5, 4.0))
+    return pd.DataFrame({
+        'time': np.asarray([row[0] for row in rows], dtype='datetime64[ms]'),
+        'open': np.asarray([row[1] for row in rows], dtype='float64'),
+        'high': np.asarray([row[2] for row in rows], dtype='float64'),
+        'low': np.asarray([row[3] for row in rows], dtype='float64'),
+        'close': np.asarray([row[4] for row in rows], dtype='float64'),
+        'volume': np.asarray([row[5] for row in rows], dtype='float64'),
+    })
+
+
+def test_range_bars_full_history_window_and_warm_key_rejection():
+    """On a local offline Range Bars series the plain call is the full (None, None) window over
+    every delivered row; after a warm deviation_up=1 the hash-equal True is still refused by
+    name and the later valid fetch repeats the warmed rows."""
+    pool = offline_pool(range_row_frame())
+    series = pool.range_bars('bb/range', range_size=1.0)
+    bars = series.OHLCV()
+    assert len(bars) >= 8, 'the swings must build enough range rows'
+    kwargs = {'period': 2, 'deviation': 2, 'deviation_up': 1}
+    full = series.BollingerBands(**kwargs)
+    assert len(full) == len(bars), 'the plain call must cover the full range history'
+    assert_matches_oracle(full, np.asarray(bars.close, dtype=np.float64), period=2,
+                          deviation=2, deviation_up=1)
+    with pytest.raises(LTIExceptionBadParameterValue) as info:
+        series.BollingerBands(period=2, deviation=2, deviation_up=True)
+    assert_named_side(str(info.value), 'deviation_up')
+    again = series.BollingerBands(**kwargs)
+    assert_same_rows(full, again)
+
+
+def test_live_grow_repeats_the_warm_answer_and_extends_it_after_a_new_bar(monkeypatch,
+                                                                          lti_environment):
+    """A real live pool on LocalSource and Clock, not an offline slice grown: two reads of one
+    key answer the same bars, then the source adds a bar behind the advanced clock and the
+    next fetch carries the new time with the bands recomputed around the new last bar."""
+    from support.clock import Clock
+    from support.source import LocalSource
+    clock = Clock('2025-01-01T00:01:30')
+    clock.install(monkeypatch)
+    start = np.datetime64('2025-01-01', 'ms')
+    key = ('bb/live', '1m')
+    first = [(start, 1., 1., 1., 1., 5.), (start + MINUTE, 3., 3., 3., 3., 5.)]
+    second = first + [(start + 2 * MINUTE, 5., 5., 5., 5., 5.)]
+    source = LocalSource([{key: first}, {key: second}], history_start=start)
+    pool = lti.Indicators(source.install(monkeypatch), start, with_incomplete_bar=True,
+                          print_log=False)
+    try:
+        kwargs = {'period': 2, 'deviation': 2, 'deviation_up': 1}
+        read_one = pool.BollingerBands(key[0], key[1], **kwargs)
+        assert len(read_one) == 2
+        assert read_one.mid_line[1] == 2.0
+        assert read_one.up_line[1] == 3.0 and read_one.down_line[1] == 0.0
+        read_two = pool.BollingerBands(key[0], key[1], **kwargs)
+        assert len(read_two) == 2
+        assert_same_rows(read_one, read_two)
+        source.select(1)
+        clock.set('2025-01-01T00:02:30')
+        grown = pool.BollingerBands(key[0], key[1], **kwargs)
+        assert len(grown) == 3, 'the new bar never reached the live result'
+        assert np.array_equal(np.asarray(grown.time),
+                              np.array([row[0] for row in second], dtype='datetime64[ms]'))
+        assert grown.mid_line[2] == 4.0
+        assert grown.up_line[2] == 5.0 and grown.down_line[2] == 2.0
+        with pytest.raises(LTIExceptionBadParameterValue) as info:
+            pool.BollingerBands(key[0], key[1], period=2, deviation=2, deviation_up=True)
+        assert_named_side(str(info.value), 'deviation_up')
+        again = pool.BollingerBands(key[0], key[1], **kwargs)
+        assert_same_rows(grown, again)
+        assert dict(again.parameters) == {'period': 2, 'deviation': 2, 'ma_type': 'sma',
+                                          'value': 'close', 'deviation_up': 1,
+                                          'deviation_down': None}
+    finally:
+        pool.source_data.sql_bars_cache.sl3base.close()
