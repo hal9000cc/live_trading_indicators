@@ -10,10 +10,10 @@ The integrity of the data stored in the database is carefully monitored.
 Performance is one of the library's strengths. A historical benchmark with LTI 0.7.5
 loaded **31,536,000 one-second bars** from prepared local data in about **1.91 seconds**.
 This is a recorded result, not a timing guarantee for the current version or a fresh download.
-The [benchmark notebook](benchmarks.ipynb) reports the actual input size and
+The [benchmark notebook](https://github.com/hal9000cc/live_trading_indicators/blob/main/benchmarks.ipynb) reports the actual input size and
 environment for each new run.
 
-The [demonstration benchmark](benchmarks.ipynb) is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
+The [demonstration benchmark](https://github.com/hal9000cc/live_trading_indicators/blob/main/benchmarks.ipynb) is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
 31,536,000 bars) and calculates the entire dynamic indicator catalogue with
 library defaults, with explicit arguments for the nine indicators that require
 them. It uses the standard LTI configuration and the user's regular
@@ -91,7 +91,7 @@ present on disk are left untouched and may be removed by the user.
 ### 0.7.4
 - New indicator - MFI
 - Fix some bugs
-- Change some default [settings](https://github.com/hal9000cc/live_trading_indicators/blob/stable/README.md#live_trading_indicators-library-settings) during a new installation
+- Change some default [settings](#live_trading_indicators-library-settings) during a new installation
 ### 0.7.3
 - The quotation database has been optimized (the conversion may take some time at the first launch)
 - Fix some bugs (when ccxt is used for multiple exchanges at the same time)
@@ -104,7 +104,7 @@ Requires Python 3.11 or newer.
 ```sh
 python -m pip install live_trading_indicators
 ```
-See the [documentation index](docs/README.md) for user guides and development instructions.
+See the [documentation index](https://github.com/hal9000cc/live_trading_indicators/blob/main/docs/README.md) for user guides and development instructions.
 
 ## Feedback
 - [Discussions](https://github.com/hal9000cc/live_trading_indicators/discussions)
@@ -116,11 +116,11 @@ Download an individual notebook, install its listed extras into your Python
 3.11+ Jupyter environment, and choose **Restart & Run All** in a standard
 Python kernel. Each file obtains its own public market data over HTTPS.
 
-- [Examples](examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
-- [Indicator showcase](examples_show.ipynb) uses the `plotting` extra.
-- [Benchmark](benchmarks.ipynb) uses the base package and the standard LTI quotation database and is prepared for a full year of one-second ETHUSDT candles over the whole catalogue.
+- [Examples](https://github.com/hal9000cc/live_trading_indicators/blob/main/examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
+- [Indicator showcase](https://github.com/hal9000cc/live_trading_indicators/blob/main/examples_show.ipynb) uses the `plotting` extra.
+- [Benchmark](https://github.com/hal9000cc/live_trading_indicators/blob/main/benchmarks.ipynb) uses the base package and the standard LTI quotation database and is prepared for a full year of one-second ETHUSDT candles over the whole catalogue.
 
-See [Published Jupyter notebooks](docs/examples/notebooks.md) for exact
+See [Published Jupyter notebooks](https://github.com/hal9000cc/live_trading_indicators/blob/main/docs/examples/notebooks.md) for exact
 installation commands, sources and benchmark methodology.
 
 ### Getting quotes (online / cache)
@@ -156,7 +156,7 @@ absence) and `unknown` (insufficient evidence). The method uses the original
 pool dates, with an inclusive end. With no dates it probes all available
 history. Set `with_incomplete_bar=True` to include the current candle when
 observed. The method leaves the OHLCV window and quote cache untouched.
-See the [proof rules and smoke checks](docs/testing/history-bounds.md).
+See the [proof rules and smoke checks](https://github.com/hal9000cc/live_trading_indicators/blob/main/docs/testing/history-bounds.md).
 
 ### Export in pandas dataframe
 
@@ -251,8 +251,8 @@ bb = indicators.BollingerBands('btcusdt', '4h', '2022-07-05', '2022-07-15', peri
 bb.show()
 ```
 ###### Result:
-![live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h](https://raw.githubusercontent.com/hal9000cc/live_trading_indicators/stable/images/bb_show_example.png "live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h")
-You can find other examples of charts in the [indicator showcase](examples_show.ipynb).
+![live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h](https://raw.githubusercontent.com/hal9000cc/live_trading_indicators/main/images/bb_show_example.png "live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h")
+You can find other examples of charts in the [indicator showcase](https://github.com/hal9000cc/live_trading_indicators/blob/main/examples_show.ipynb).
 
 `VolumeClusters` plots the volume distribution estimated from lower-timeframe OHLCV.
 Each column spans the actual bar interval, including calendar bars. Candles and
