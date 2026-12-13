@@ -26,6 +26,7 @@ import pytest
 import live_trading_indicators as lti
 from live_trading_indicators.exceptions import (
     LTIException,
+    LTIExceptionBadParameterValue,
     LTIExceptionTimeBeginLaterTimeEnd,
     LTIExceptionTooLittleData,
 )
@@ -173,6 +174,16 @@ def test_public_vwma_three_bars_positive_control():
     values = result.vwma
     assert len(values) == 3
     assert np.isfinite(values[-1])
+
+
+def test_public_macd_reports_reversed_periods_even_with_too_little_data():
+    pool = lti.Indicators(_offline_bars([2., 4., 6.]))
+    with pytest.raises(LTIExceptionBadParameterValue) as error:
+        pool.MACD(period_short=12, period_long=10, period_signal=9)
+
+    message = str(error.value)
+    for fragment in ('MACD', 'period_short < period_long', 'period_short=12', 'period_long=10'):
+        assert fragment in message
 
 
 # --------------------------------------------------------------------------

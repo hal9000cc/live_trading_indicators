@@ -37,6 +37,16 @@ it requests the missing days from the online source and saves complete closed da
 Old per-day block files (`*.ltc`) are neither searched for, read, nor written any more; files already
 present on disk are left untouched and may be removed by the user.
 
+## What’s new in 2.0.1
+
+- **Indicator parameter validation.** Awesome requires `period_fast < period_slow`.
+  MACD and VolumeOsc require `period_short < period_long`. ParabolicSAR requires
+  `start <= maximum`, so its starting acceleration can equal the maximum.
+  Previously accepted calls that violate these relations now raise
+  `LTIExceptionBadParameterValue` before reading quotes or calculating results.
+  For example, `MACD(period_short=12, period_long=10, period_signal=9)` reports
+  `Bad parameter value: MACD requires period_short < period_long (period_short=12, period_long=10)`.
+
 ## What’s new in 2.0.0
 
 - **New indicators.** Added `AC`, `BBTrend`, `BBW`, `CHOP`, `CMF`,
@@ -426,7 +436,7 @@ print(lti.help())
 - ADX(period=14, smooth=None, ma_type='mma') - Average directional movement index. Smoothing defaults to `period`.
 - ATR(smooth=14, ma_type='mma') - Average true range.
 - Aroon(period=14) - Aroon oscillator.
-- Awesome(period_fast=5, period_slow=34, ma_type_fast='sma', ma_type_slow='sma', normalized=False) - Awesome oscillator.
+- Awesome(period_fast=5, period_slow=34, ma_type_fast='sma', ma_type_slow='sma', normalized=False) - Awesome oscillator. Requires `period_fast < period_slow`.
 - BBTrend(period_short=20, period_long=50, deviation=2.0, value='close') - Bollinger Band Trend: 100 * (abs(short_low - long_low) - abs(short_up - long_up)) / short_middle, in percent.
 - BBW(period=20, deviation=2, ma_type='sma', value='close', highest_expansion_length=125, lowest_contraction_length=125) - Bollinger BandWidth: band width as a percent of the middle line and optional rolling extremes.
 - BollingerBands(period=20, deviation=2, ma_type='sma', value='close') - Bollinger bands.
@@ -441,14 +451,14 @@ print(lti.help())
 - Ichimoku(period_short=9, period_mid=26, period_long=52, offset_senkou=26, offset_chikou=26) - Ichimoku indicator.
 - Keltner(period=10, multiplier=1, period_atr=10, ma_type='ema', ma_type_atr='mma') - Keltner channel.
 - MA(period=, value='close', ma_type='sma') - Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0'
-- MACD(period_short=, period_long=, period_signal=, ma_type='ema', ma_type_signal='sma', value='close') - Moving Average Convergence/Divergence.
+- MACD(period_short=, period_long=, period_signal=, ma_type='ema', ma_type_signal='sma', value='close') - Moving Average Convergence/Divergence. Requires `period_short < period_long`.
 - MFI(period=14) - Money flow index.
 - MOM(period=10, value='close') - Momentum: the change of the selected field over the given number of bars.
 - OBV() - On Balance Volume.
 - OHLCV() - Quotes: open, high, low, close, volume.
 - OHLCVM(timeframe_low='1m', bars_on_bins=5) - Quotes and the price of the maximum volume: open, high, low, close, volume, mv_price.
 - PPO(period_short=12, period_long=26, period_signal=9, ma_type='ema', ma_type_signal='ema', value='close') - Percentage Price Oscillator: the fast-slow difference of the selected field as a percent of the slow average, its signal average and histogram.
-- ParabolicSAR(start=0.02, maximum=0.2, increment=0.02) - Parabolic SAR.
+- ParabolicSAR(start=0.02, maximum=0.2, increment=0.02) - Parabolic SAR. Requires `start <= maximum`.
 - PivotPoints(pivot_timeframe='1d') - Traditional pivot points: the pivot and five resistance and five support levels from the previous closed pivot candle, repeated on every bar of the price panel.
 - ROC(period=14, ma_period=14, ma_type='sma', value='close') - Rate of Change.
 - RSI(period=, ma_type='mma', value='close') - Relative strength index.
@@ -463,7 +473,7 @@ print(lti.help())
 - VWAP() - Volume-weighted average price.
 - VWMA(period=, value='close') - Volume Weighted Moving Average.
 - VolumeClusters(timeframe_low='1m', bars_on_bins=5) - OHLCVM and volume clusters is determined by the lower timeframe.
-- VolumeOsc(period_short=5, period_long=10, ma_type='ema') - Volume oscillator.
+- VolumeOsc(period_short=5, period_long=10, ma_type='ema') - Volume oscillator. Requires `period_short < period_long`.
 - WilliamsR(period=14) - Williams %R oscillator.
 - WMA(period=9, value='close') - Weighted moving average (Linear Weighted Moving Average, LWMA): last N observations weighted 1..N, oldest to newest.
 - ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None) - Zig-zag indicator (pivots).

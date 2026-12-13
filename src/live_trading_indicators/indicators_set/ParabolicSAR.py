@@ -1,11 +1,12 @@
 """ParabolicSAR(start=0.02, maximum=0.2, increment=0.02)
-Parabolic SAR."""
+Parabolic SAR. Requires start <= maximum.
+Invalid acceleration pairs now raise LTIExceptionBadParameterValue."""
 
 import numpy as np
 from numba import njit
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
-from ..exceptions import *
+from ..exceptions import LTIExceptionBadParameterValue, LTIExceptionTooLittleData
 from ..constants import PRICE_TYPE
 
 DRAWING = DrawingDeclaration({
@@ -78,6 +79,10 @@ def calc_paraboic(highs, lows, start, maximum, increment):
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, start=0.02, maximum=0.2, increment=0.02):
+
+    if not (start <= maximum):
+        raise LTIExceptionBadParameterValue(
+            f'ParabolicSAR requires start <= maximum (start={start}, maximum={maximum})')
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
 

@@ -1,5 +1,7 @@
 """VolumeOsc(period_short=5, period_long=10, ma_type='ema')
-Volume oscillator."""
+Volume oscillator. Requires period_short < period_long.
+Invalid period pairs now raise LTIExceptionBadParameterValue."""
+from ..exceptions import LTIExceptionBadParameterValue
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
@@ -11,6 +13,10 @@ OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short=5, period_long=10, ma_type='ema'):
+
+    if not (period_short < period_long):
+        raise LTIExceptionBadParameterValue(
+            f'VolumeOsc requires period_short < period_long (period_short={period_short}, period_long={period_long})')
 
     ma_type_enum = MA_Type.cast(ma_type)
 

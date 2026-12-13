@@ -1,5 +1,7 @@
 """Awesome(period_fast=5, period_slow=34, ma_type_fast='sma', ma_type_slow='sma', normalized=False)
-Awesome oscillator."""
+Awesome oscillator. Requires period_fast < period_slow.
+Invalid period pairs now raise LTIExceptionBadParameterValue."""
+from ..exceptions import LTIExceptionBadParameterValue
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
@@ -14,6 +16,10 @@ OUTPUT_SERIES = DRAWING.output_series()
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow,
                       period_fast=5, period_slow=34, ma_type_fast='sma', ma_type_slow='sma', normalized=False):
+
+    if not (period_fast < period_slow):
+        raise LTIExceptionBadParameterValue(
+            f'Awesome requires period_fast < period_slow (period_fast={period_fast}, period_slow={period_slow})')
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
 

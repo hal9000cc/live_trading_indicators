@@ -1,5 +1,7 @@
 """MACD(period_short=, period_long=, period_signal=, ma_type='ema', ma_type_signal='sma', value='close')
-Moving Average Convergence/Divergence."""
+Moving Average Convergence/Divergence. Requires period_short < period_long.
+Invalid period pairs now raise LTIExceptionBadParameterValue."""
+from ..exceptions import LTIExceptionBadParameterValue
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
@@ -19,6 +21,10 @@ OUTPUT_SERIES = DRAWING.output_series()
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period_short, period_long, period_signal,
                       ma_type='ema', ma_type_signal='sma',
                       value='close'):
+
+    if not (period_short < period_long):
+        raise LTIExceptionBadParameterValue(
+            f'MACD requires period_short < period_long (period_short={period_short}, period_long={period_long})')
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
     source_values = ohlcv.data[value]
