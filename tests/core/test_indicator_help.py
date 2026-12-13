@@ -182,3 +182,43 @@ def test_readme_catalog_shows_cci_period_default():
     assert len(entries) == 1, f'expected one CCI entry in the README catalog: {entries}'
     assert typed(signature_from_line(entries[0], 'CCI')) == typed(CCI_PARAMETERS), \
         'CCI: README diverges from the real signature'
+
+
+# ----------------------------------------------------------- BollingerBands signature sync
+#
+# The band multipliers became independent: the two new optional parameters must sit after the
+# historical ones, with the exact None defaults, in the real signature, in every help mode and
+# in the README catalog alike, so that every catalog surface describes one call form.
+
+BOLLINGER_BANDS_PARAMETERS = (('period', 20), ('deviation', 2), ('ma_type', 'sma'),
+                              ('value', 'close'), ('deviation_up', None), ('deviation_down', None))
+
+
+def catalog_line_signature(name, lines):
+    for line in lines:
+        if not line.startswith('- ') or '(' not in line:
+            continue
+        if line[2:].split('(', 1)[0] == name:
+            return signature_from_line(line, name)
+    return None
+
+
+def test_bollinger_bands_signature_appends_both_band_sides():
+    assert typed(public_signature('BollingerBands')) == typed(BOLLINGER_BANDS_PARAMETERS), \
+        'BollingerBands: the real signature diverged from the approved parameter order'
+
+
+@pytest.mark.parametrize('mode', (0, 1, 2))
+def test_bollinger_bands_help_signature_matches_the_real_signature(mode):
+    documented = catalog_line_signature('BollingerBands', str(lti.help(mode)).splitlines())
+    assert documented is not None, f'BollingerBands missing from lti.help(mode={mode})'
+    assert typed(documented) == typed(public_signature('BollingerBands')), \
+        f'BollingerBands: lti.help(mode={mode}) diverges from the real signature'
+
+
+def test_bollinger_bands_readme_signature_matches_the_real_signature():
+    readme_lines = (ROOT / 'README.md').read_text(encoding='utf-8').splitlines()
+    documented = catalog_line_signature('BollingerBands', readme_lines)
+    assert documented is not None, 'BollingerBands missing from the README catalog'
+    assert typed(documented) == typed(public_signature('BollingerBands')), \
+        'BollingerBands: README diverges from the real signature'
