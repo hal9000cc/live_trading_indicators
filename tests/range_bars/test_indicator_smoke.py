@@ -236,4 +236,3 @@ def test_zigzag_range_types_stay_distinguishable_on_the_range_axis(clock, local_
         assert int(np.isfinite(close.pivots).sum()) > 0
         assert not np.array_equal(close.pivots, high_low.pivots, equal_nan=True), \
             f'type=close must move the corners in the pivot_legs={pivot_legs} mode'
-
