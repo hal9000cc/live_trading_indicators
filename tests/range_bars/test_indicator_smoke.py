@@ -176,3 +176,64 @@ def test_indicator_on_range_bars_series(name, clock, local_source, pools):
         np.testing.assert_array_equal(out.available_at, bars.available_at)
         widths = np.asarray(out.high, dtype='float64') - np.asarray(out.low, dtype='float64')
         assert np.allclose(widths, RANGE_SIZE, rtol=0, atol=1e-6)
+
+
+def zigzag_replay_series(local_source, pools, lti_environment, tag_first, tag_second):
+    """Two independent pools over one local candle source; each builds its own range series."""
+    minutes = candle_rows()
+    daily = []
+    for start in range(0, len(minutes), 110):
+        group = minutes[start:start + 110]
+        daily.append((group[0][0].astype('datetime64[D]').astype('datetime64[ms]'),
+                      group[0][1], max(row[2] for row in group), min(row[3] for row in group),
+                      group[-1][4], sum(row[5] for row in group)))
+    local_source([{(SYMBOL, '1m'): minutes, (SYMBOL, '1d'): daily}])
+    first_pool = pools('2022-07-01', '2022-07-05',
+                       quotation_database=str(lti_environment.work / f'zigzag-replay-{tag_first}.sqlite'))
+    second_pool = pools('2022-07-01', '2022-07-05',
+                        quotation_database=str(lti_environment.work / f'zigzag-replay-{tag_second}.sqlite'))
+    return first_pool.range_bars(SYMBOL, range_size=RANGE_SIZE), \
+        second_pool.range_bars(SYMBOL, range_size=RANGE_SIZE)
+
+
+@pytest.mark.parametrize('arguments', [
+    {},
+    {'type': 'close'},
+    {'pivot_legs': 10},
+    {'type': 'close', 'pivot_legs': 10},
+])
+def test_zigzag_settings_replay_on_an_independent_range_series(arguments, clock, local_source,
+                                                               pools, lti_environment):
+    # The established TASK-053 range scenario must also repeat from out.parameters: the dictionary
+    # carries every catalog setting, and a second pool answers **out.parameters row for row.
+    series_first, series_second = zigzag_replay_series(local_source, pools, lti_environment, 'a', 'b')
+
+    first = series_first.ZigZag(**arguments)
+    assert set(first.parameters) == set(lti.metadata('ZigZag')['parameters'])
+
+    again = series_second.ZigZag(**dict(first.parameters))
+    assert again is not first
+    assert dict(again.parameters) == dict(first.parameters)
+    assert again.series_names() == first.series_names()
+    np.testing.assert_array_equal(np.asarray(again.time), np.asarray(first.time))
+    for field in first.series_names():
+        left, right = np.asarray(first.data[field]), np.asarray(again.data[field])
+        assert right.shape == left.shape and right.dtype == left.dtype, field
+        np.testing.assert_array_equal(np.isnan(right), np.isnan(left), err_msg=f'{field}: NaN masks differ')
+        np.testing.assert_array_equal(right, left, err_msg=field)
+    assert int(np.isfinite(first.pivots).sum()) > 0, 'the scenario must produce real corners'
+
+
+def test_zigzag_range_types_stay_distinguishable_on_the_range_axis(clock, local_source, pools,
+                                                                   lti_environment):
+    # The control for the replay above: on these range bars the close and the high_low answers
+    # differ in both modes, so a replay that dropped `type` could not pass it unchanged.
+    series_first, _ = zigzag_replay_series(local_source, pools, lti_environment, 'hl-a', 'hl-b')
+
+    for pivot_legs in (None, 10):
+        high_low = series_first.ZigZag(pivot_legs=pivot_legs)
+        close = series_first.ZigZag(type='close', pivot_legs=pivot_legs)
+        assert int(np.isfinite(close.pivots).sum()) > 0
+        assert not np.array_equal(close.pivots, high_low.pivots, equal_nan=True), \
+            f'type=close must move the corners in the pivot_legs={pivot_legs} mode'
+

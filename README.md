@@ -54,6 +54,13 @@ present on disk are left untouched and may be removed by the user.
   the lower price of a corner, so `ZigZag(type='close')` no longer fails when `pivot_legs` is not
   set. `type='high_low'` and the confirmed pivots requested by `pivot_legs` keep their previous
   results. See [ZigZag price sources](#zigzag-price-sources-type).
+- **ZigZag settings for replay.** Both `ZigZag` modes now return `type` and `pivot_legs` in
+  `out.parameters` together with `delta`, `depth` and `end_points`: the classic result reports
+  `pivot_legs=None`, and a confirmed result keeps the accepted integer. `ZigZag(**out.parameters)`
+  reproduces the original call, so a `ZigZag(type='close')` result no longer replays as `high_low`.
+  Consumers that compare the dictionary as a whole see the two new keys, and a chart subtitle built
+  from it now shows `type` and `pivot_legs` too. See
+  [Repeating a calculation from out.parameters](#repeating-a-calculation-from-outparameters).
 
 ## What’s new in 2.0.0
 
@@ -466,6 +473,32 @@ and copies preserve the same behavior.
 `lti.indicators_list()` and `lti.help(mode)` remain available, and the headline of every help entry is
 exactly the signature of its catalog record.
 
+### Repeating a calculation from out.parameters
+
+Every built-in `IndicatorData` result reports its settings in `out.parameters`. The dictionary holds
+exactly the names listed in the `parameters` of that indicator's catalog record, so calling the same
+method with `**out.parameters` over the same history repeats the calculation, also on a second
+independent `Indicators` pool:
+
+```python
+out = first.ZigZag(type='close')
+again = second.ZigZag(**out.parameters)
+```
+
+Both results describe the same corners: `out.parameters` carries the selected `type`, and the replay
+never falls back to `high_low`.
+
+The data source, the symbol, the call timeframe, the dates and the way Range Bars were built stay
+external context of the call: they are not stored in the dictionary, and the caller passes them again.
+The original `OHLCV` answer uses its own `OHLCV_data` interface and is outside this rule.
+
+A result may report a normalized value that names what it really used: `ADX(period=14, smooth=None)`
+keeps the `smooth=14` window of the calculation, so the replay passes that value instead of `None`.
+Slices and copies of a result carry the dictionary of the original calculation; to reproduce a slice,
+repeat the full calculation and apply the same slice. Consumers that compare the whole dictionary
+should read settings by name: `ZigZag` now reports `type` and `pivot_legs`, and dictionaries stored
+from earlier versions have neither key.
+
 ### Getting real-time data (the last 3 minutes on the 1m timeframe without an incomplete bar)
 To get real-time data, you **don't have to specify an end date**.
 ```python
@@ -706,6 +739,11 @@ confirmed = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, type='close', pivo
 print(classic.series_names())    # ['pivots', 'pivot_types']
 print(confirmed.series_names())  # ['pivots', 'pivot_types', 'pivot_highs', 'pivot_lows']
 ```
+
+`out.parameters` returns the selected `type` in both modes, and the classic result reports
+`pivot_legs=None`, so a calculation repeated from the result dictionary keeps the price source. See
+[Repeating a calculation from out.parameters](#repeating-a-calculation-from-outparameters).
+
 ### Fibonacci Retracement
 `FibonacciRetracement(symbol, timeframe, deviation=3.0, pivot_legs=10, reverse=False)` draws the Auto
 Fib levels from the last two pivots accepted by the same confirmed-pivot core as `ZigZag`. The

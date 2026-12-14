@@ -268,7 +268,8 @@ def get_indicator_out_pivot_legs(indicators, symbol, timeframe, time_begin, time
 
     return IndicatorData({
         'indicators': indicators,
-        'parameters': {'delta': delta, 'depth': depth, 'end_points': end_points, 'pivot_legs': pivot_legs},
+        'parameters': {'delta': delta, 'depth': depth, 'type': type, 'end_points': end_points,
+                       'pivot_legs': pivot_legs},
         'name': 'ZigZag',
         'output_series': OUTPUT_SERIES_PIVOT_LEGS,
         'symbol': symbol,
@@ -325,7 +326,8 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, delta
 
     return IndicatorData({
         'indicators': indicators,
-        'parameters': {'delta': delta, 'depth': depth, 'end_points': end_points},
+        'parameters': {'delta': delta, 'depth': depth, 'type': type, 'end_points': end_points,
+                       'pivot_legs': None},
         'name': 'ZigZag',
         'output_series': OUTPUT_SERIES,
         'symbol': symbol,

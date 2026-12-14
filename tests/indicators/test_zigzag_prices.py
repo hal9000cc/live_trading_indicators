@@ -205,7 +205,8 @@ def test_classic_branch_calculates_every_single_price_source(pool, price_type, p
 
     assert out.series_names() == ['pivots', 'pivot_types']
     assert corners(out) == classic_expected(price_type, False)
-    assert out.data['parameters'] == {'delta': DELTA, 'depth': DEPTH, 'end_points': False}
+    assert out.data['parameters'] == {'delta': DELTA, 'depth': DEPTH, 'type': price_type,
+                                      'end_points': False, 'pivot_legs': None}
 
 
 @pytest.mark.parametrize('price_type', PRICE_TYPES)
@@ -383,8 +384,8 @@ def test_confirmed_mode_ignores_depth_and_end_points(pool, price_type, end_point
 
     assert corners(out) == CONFIRMED_CORNERS[price_type]
     assert corners(wide) == CONFIRMED_CORNERS[price_type]
-    assert out.data['parameters'] == {'delta': DELTA, 'depth': DEPTH, 'end_points': end_points,
-                                      'pivot_legs': PIVOT_LEGS}
+    assert out.data['parameters'] == {'delta': DELTA, 'depth': DEPTH, 'type': price_type,
+                                      'end_points': end_points, 'pivot_legs': PIVOT_LEGS}
 
 
 # --------------------------------------------------------------------- time and both ends

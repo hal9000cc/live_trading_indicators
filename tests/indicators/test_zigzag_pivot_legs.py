@@ -563,8 +563,8 @@ def test_legacy_calls_keep_rows_types_and_parameters():
             assert np.asarray(out.pivot_types).dtype == np.dtype('int8')
             assert np.array_equal(np.asarray(out.time),
                                   frame['time'].to_numpy('datetime64[ms]'))
-            assert dict(out.data['parameters']) == {'delta': 0.05, 'depth': depth,
-                                                    'end_points': end_points}
+            assert dict(out.data['parameters']) == {'delta': 0.05, 'depth': depth, 'type': 'high_low',
+                                                    'end_points': end_points, 'pivot_legs': None}
             assert out.name == 'ZigZag'
 
 
