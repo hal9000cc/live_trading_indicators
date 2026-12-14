@@ -54,6 +54,13 @@ present on disk are left untouched and may be removed by the user.
   the lower price of a corner, so `ZigZag(type='close')` no longer fails when `pivot_legs` is not
   set. `type='high_low'` and the confirmed pivots requested by `pivot_legs` keep their previous
   results. See [ZigZag price sources](#zigzag-price-sources-type).
+- **Result names of `MA` and `Awesome`.** `out.name` is a lookup key: `lti.metadata(out.name)` is how
+  a client describes a result it was handed. `MA` published `SMA`, so that lookup answered with the
+  record of another indicator, and `Awesome` published `awesome`, so it raised `KeyError`. Both now
+  publish their own catalog name: `MA` for every `ma_type` and every `value`, `Awesome` for both
+  `normalized` modes. The standalone `SMA` indicator still publishes `SMA`, and no series name,
+  value, parameter or drawing metadata moves. See
+  [MA and Awesome result names](#ma-and-awesome-result-names).
 
 ## What’s new in 2.0.0
 
@@ -355,6 +362,10 @@ configuration, opens a network connection or writes files: the catalog is genera
 modules on the first request, cached in memory, and every answer is an independent copy. An unknown
 name raises `KeyError(name)`, a name that is not a string raises `TypeError`, and every record passes
 `json.dumps(record, allow_nan=False)`.
+
+Every built-in result carries the key of its own record in `out.name`, so `lti.metadata(out.name)`
+describes a result the client received, and slices and copies carry the same name. `OHLCV` quotes are
+their own result type and carry no name.
 
 ```python
 import json
@@ -666,6 +677,55 @@ line = out.data['obv']  # also spec['series']['obv'] and the layer field 'obv'
 The line layer of the `obv` scale now references the `obv` field. Hardcoded lookups of the old key
 must be updated; code that iterates `spec['layers']` and reads `out.data[layer['field']]` keeps
 working unchanged.
+
+#### MA and Awesome result names
+
+A result names the indicator that calculated it, and `lti.metadata(out.name)` is how a client reads
+that description back (see [Reading the indicator catalog](#reading-the-indicator-catalog)). The name
+is a lookup key, so the exact string matters. `MA` published `SMA`: the lookup answered with the
+record of the standalone simple average instead of the average the caller asked for. `Awesome`
+published lowercase `awesome`: the lookup raised `KeyError`. Both now publish their catalog name.
+`MA` does so for all eight `ma_type` values (`sma`, `ema`, `mma`, `ema0`, `mma0`, `wma`, `emaw`,
+`mmaw`) and for every `value`, and `Awesome` does so with `normalized` both off and on. The
+standalone `SMA` indicator keeps publishing `SMA`, and the catalog gains no alias, no extra
+identifier and no case change.
+
+Nothing else moves. The numeric rows keep their names `move_average`, `sma` and `awesome`, and the
+values, the time axis, the NaN masks, `out.parameters`, `out.series_names()` and the
+[drawing metadata](#reading-drawing-metadata) are what they were, as are the plot title and the panel
+label. Slices and copies carry the corrected name, so a result a client stored keeps its description.
+Only comparisons of the two old literals change:
+
+##### Example (calling code)
+```python
+out = indicators.MA('ethusdt', '1h', period=20, ma_type='ema')
+# before
+out.name                  # 'SMA'
+lti.metadata(out.name)    # the record of SMA, another indicator
+# after
+out.name                  # 'MA'
+lti.metadata(out.name) == lti.metadata('MA')  # True
+```
+##### Example (the oscillator keeps its catalog case)
+```python
+oscillator = indicators.Awesome('ethusdt', '1h')
+# before
+oscillator.name                # 'awesome'
+lti.metadata(oscillator.name)  # KeyError: 'awesome'
+# after
+oscillator.name                # 'Awesome'
+lti.metadata(oscillator.name) == lti.metadata('Awesome')  # True
+```
+##### Example (consumer of names)
+Match the catalog name of the indicator you call; the old literals are gone without an alias:
+```python
+is_average = out.name == 'MA'          # the moving average of the selected type
+is_simple = out.name == 'SMA'          # the standalone simple moving average
+is_oscillator = oscillator.name == 'Awesome'  # the Awesome oscillator
+```
+`OHLCV` quotes are their own result type and carry no indicator name, and a custom indicator keeps
+the name it sets for itself.
+
 #### ZigZag confirmed pivots (pivot_legs)
 `ZigZag` accepts an optional `pivot_legs` (an integer >= 2, NumPy integer scalars included). When set,
 only confirmed pivots are returned, in the event order of TradingView/ZigZag: a corner at bar j needs

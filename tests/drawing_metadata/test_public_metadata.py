@@ -330,7 +330,7 @@ def mutate_tree(spec):
         spec.append("mutation")
 
 
-@pytest.mark.parametrize("kind", ["ADL", "Ichimoku", "OHLCV", "RSI", "VolumeClusters"])
+@pytest.mark.parametrize("kind", ["ADL", "Awesome", "Ichimoku", "MA", "OHLCV", "RSI", "VolumeClusters"])
 def test_metadata_reads_are_pure_and_deeply_independent(kind, regular_pool, request, monkeypatch):
     if kind == "VolumeClusters":
         pool, source, _ = request.getfixturevalue("minute_pool")
@@ -338,7 +338,7 @@ def test_metadata_reads_are_pure_and_deeply_independent(kind, regular_pool, requ
         call_count = len(source.requests)
     else:
         pool = regular_pool
-        params = {"ADL": {"ma_period": 14}, "RSI": {"period": 14}}.get(kind, {})
+        params = {"ADL": {"ma_period": 14}, "MA": {"period": 5}, "RSI": {"period": 14}}.get(kind, {})
         out = getattr(pool, kind)(**params)
         source = None
     outputs = (out, out[:5], out.copy())
@@ -483,3 +483,50 @@ def test_series_names_and_catalog_ranks_match_the_aggregated_fields(name, minute
 
     for part in (out[:5], out.copy()):
         assert part.series_names() == out.series_names()
+
+
+# ---------------------------------------------------------------------- the name a result carries
+#
+# A result, its catalog record and the module that calculated it must agree on one exact name: that is
+# how a client finds what produced a result, and how the purity harness above silences the recomputation
+# of the very indicator it guards.
+
+NAME_CASES = (
+    ('MA', {'period': 5}),
+    ('MA', {'period': 5, 'ma_type': 'ema'}),
+    ('MA', {'period': 5, 'ma_type': 'mmaw'}),
+    ('SMA', {'period': 5}),
+    ('Awesome', {}),
+    ('Awesome', {'normalized': True}),
+)
+
+
+@pytest.mark.parametrize(('kind', 'arguments'), NAME_CASES)
+def test_a_result_name_resolves_to_its_module_and_catalog_record(kind, arguments, regular_pool):
+    out = getattr(regular_pool, kind)(**arguments)
+
+    module = import_module(f'live_trading_indicators.indicators_set.{out.name}')
+    record = lti.metadata(out.name)
+    declared = [entry['name'] for entry in module.OUTPUT_SERIES]
+
+    assert out.name == kind
+    assert module.__name__.rsplit('.', 1)[1] == kind
+    assert record['name'] == kind
+    assert [entry['name'] for entry in record['output_series']] == declared
+    assert out.series_names() == declared
+
+    for part in (out[:20], out.copy()):
+        assert part.name == kind
+        assert part.series_names() == declared
+
+
+@pytest.mark.parametrize('name', LOWER_TIMEFRAME)
+def test_an_aggregated_result_name_resolves_to_its_module_and_record(name, minute_pool):
+    pool, _, _ = minute_pool
+    out = getattr(pool, name)(SYMBOL, '1h', timeframe_low='1m', bars_on_bins=5)
+
+    module = import_module(f'live_trading_indicators.indicators_set.{out.name}')
+
+    assert out.name == name
+    assert module.__name__.rsplit('.', 1)[1] == name
+    assert lti.metadata(out.name)['name'] == name
