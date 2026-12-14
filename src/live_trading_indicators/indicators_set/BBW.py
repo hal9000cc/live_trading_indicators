@@ -14,6 +14,9 @@ from ..exceptions import *
 # The numerical calculation below still uses that cache.
 no_cached = True
 
+# The band window counts bars; the two rolling-extreme lengths stay switchable with 0.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'bbw': Output(unit='percent', scale='bbw'),
     'highest_expansion': Output(unit='percent', scale='bbw'),

@@ -5,6 +5,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
+# The same window drives the three passes and the trailing rate of change.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'trix': Output(unit='percent', scale='trix'),
 }, (

@@ -4,6 +4,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
+# The smoothing window counts bars.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'ema': Output(source_parameter='value'),
 }, (

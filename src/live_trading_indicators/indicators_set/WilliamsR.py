@@ -6,6 +6,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
 
+# The %R window counts bars.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'williams_r': Output(unit='index', scale='williams_r', bounds=(-100, 0)),
 }, (

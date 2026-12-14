@@ -21,6 +21,9 @@ from ..rolling_statistics import calc_std_deviations
 # duration reaches the numeric guard. The numerical calculation still uses the cache.
 no_cached = True
 
+# The band window counts bars; the deviations and the side multipliers keep their own rules.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'mid_line': Output(source_parameter='value', legacy_type='price'),
     'up_line': Output(source_parameter='value', legacy_type='price'),

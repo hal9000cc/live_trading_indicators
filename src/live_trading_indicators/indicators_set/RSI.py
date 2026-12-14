@@ -6,6 +6,9 @@ from ..drawing_metadata import DrawingDeclaration, Output
 from ..constants import PRICE_TYPE
 from ..move_average import ma_calculate, MA_Type
 
+# The window counts price changes in both smoothed halves.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'rsi': Output(unit='index', scale='rsi', bounds=(0, 100)),
 }, (

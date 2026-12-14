@@ -10,6 +10,9 @@ from ..move_average import ma_calculate, MA_Type
 
 no_cached = True
 
+# All three windows count bars; the entry below keeps the order relation between them.
+POSITIVE_WINDOW_SETTINGS = ('period_short', 'period_long', 'period_signal')
+
 DRAWING = DrawingDeclaration({
     'macd': Output(scale='macd'),
     'signal': Output(scale='macd'),

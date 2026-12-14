@@ -5,6 +5,9 @@ from numba import njit
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 
+# The lookback window counts bars on both sides of the oscillator.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'up': Output(unit='index', scale='aroon', bounds=(0, 100)),
     'down': Output(unit='index', scale='aroon', bounds=(0, 100)),

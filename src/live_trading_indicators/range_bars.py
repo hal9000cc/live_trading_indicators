@@ -23,6 +23,7 @@ from .exceptions import (LTIExceptionBadParameterValue, LTIExceptionBadTimeframe
                          LTIExceptionTimeBeginLaterTimeEnd)
 from .indicator_data import IndicatorData, OHLCV_data, extra_module
 from .indicators_set import IndicatorsMode, IndicatorProxy, PivotPoints, _history_bounds_now
+from .period_validation import check_declared_windows
 from .timeframe import Timeframe
 
 
@@ -326,6 +327,10 @@ class RangeBarsSeries:
     def get_indicator_out_raw(self, indicator_name, indicator_module, symbols, timeframe,
                               indicator_kwargs, time_begin, time_end):
         self._reject_unsupported(indicator_name)
+
+        # A declared bar-count window below 1 is refused before the rows of this
+        # series are prepared and before any candle of the source timeframe is read.
+        check_declared_windows(indicator_module, indicator_kwargs)
 
         if indicator_name == 'OHLCV':
             horizon = self._horizon(time_end)
