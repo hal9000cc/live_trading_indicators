@@ -557,6 +557,7 @@ same mode without recommendations again, in the same order and with the same val
 
 Use suggestions to populate form fields. Validation, calculations, and the resolution of
 `when` and `null_means` use the values accepted by the API.
+A suggested value never becomes a call default.
 
 ```python
 import live_trading_indicators as lti
@@ -1100,8 +1101,8 @@ live-trading-indicators supports the following types of moving averages:
 - 'mma' - Modified moving average with alpha = 1 / n, initialized by SMA (as in some binance indicators)
 - 'mma0' - Modified moving average with alpha = 1 / n, initialized by the first value
 - 'wma' - weighted moving average: the last n observations weighted 1 (oldest) through n (newest)
-- `emaw` - exponential moving average with `alpha = 2 / (n + 1)` after initialization
-- `mmaw` - modified moving average with `alpha = 1 / n` after initialization
+- 'emaw' - exponential moving average with `alpha = 2 / (n + 1)` after initialization
+- 'mmaw' - modified moving average with `alpha = 1 / n` after initialization
 
 For `emaw` and `mmaw`, `n` is the period. Starting at the first non-NaN value, both methods
 compute a running mean over the first `n` bars. Each new observation at step `i` (counting
