@@ -742,11 +742,12 @@ published lowercase `awesome`: the lookup raised `KeyError`. Both now publish th
 standalone `SMA` indicator keeps publishing `SMA`, and the catalog gains no alias, no extra
 identifier and no case change.
 
-Nothing else moves. The numeric rows keep their names `move_average`, `sma` and `awesome`, and the
-values, the time axis, the NaN masks, `out.parameters`, `out.series_names()` and the
-[drawing metadata](#reading-drawing-metadata) are what they were, as are the plot title and the panel
-label. Slices and copies carry the corrected name, so a result a client stored keeps its description.
-Only comparisons of the two old literals change:
+The numeric rows keep their names `move_average`, `sma` and `awesome`. Their values, the time axis,
+the NaN masks, `out.parameters`, `out.series_names()` and the
+[drawing metadata](#reading-drawing-metadata) are unchanged. Plot titles now use `MA` and `Awesome`,
+and the oscillator panel label changes from `awesome` to `Awesome`. The drawing rules stay the same.
+Slices and copies carry the corrected name. Update comparisons that use the old result names and
+checks of the old plot captions:
 
 ##### Example (calling code)
 ```python
