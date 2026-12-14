@@ -346,3 +346,74 @@ def test_the_catalog_republishes_the_documented_required_and_empty_forms():
                                             "ma_type='ema', ma_type_signal='sma', value='close')")
     assert records['Stochastic']['signature'] == "Stochastic(period=5, period_d=3, smooth=3, ma_type='sma')"
     assert records['CCI']['signature'] == 'CCI(period=20)'
+
+
+# ------------------------------------------------------------- ZigZag short help sentence
+#
+# lti.help(mode=1) and lti.help(mode=2) print the signature line and the physical line that follows
+# it, so the whole first sentence of a module docstring must fit on that line. The ZigZag summary
+# used to break in the middle ("...all five type choices work with"), and the same stale wording
+# reserved four price sources for the pivot_legs mode in the README.
+
+ZIGZAG_RETIRED_LIMITS = ("use type='high_low' when", 'work only with', 'require pivot_legs')
+
+
+def zigzag_entry(mode):
+    entries = [line for line in str(lti.help(mode)).splitlines() if line.startswith('- ZigZag(')]
+    assert len(entries) == 1, f'expected one ZigZag entry in lti.help(mode={mode}): {entries}'
+    return entries[0]
+
+
+def zigzag_docstring_lines():
+    module = importlib.import_module('live_trading_indicators.indicators_set.ZigZag')
+
+    return (module.__doc__ or '').strip().splitlines()
+
+
+@pytest.mark.parametrize('mode', (1, 2))
+def test_zigzag_short_help_ends_the_first_sentence(mode):
+    headline = zigzag_entry(mode)
+    signature = lti.metadata('ZigZag')['signature']
+    prefix = f'- {signature} - '
+
+    assert headline.startswith(prefix), f'lti.help(mode={mode}) diverges from the catalog record'
+    short = headline[len(prefix):]
+    assert short.endswith('.'), f'lti.help(mode={mode}) truncates the first sentence: {short!r}'
+    assert short == lti.metadata('ZigZag')['description']
+
+
+@pytest.mark.parametrize('mode', (1, 2))
+def test_zigzag_first_sentence_is_physically_one_docstring_line(mode):
+    lines = zigzag_docstring_lines()
+    sentence = lines[1]
+
+    assert sentence.endswith('.'), f'the first sentence does not end on its own line: {sentence!r}'
+    assert sentence in zigzag_entry(mode), 'the short help does not carry the whole line'
+    assert all(limit not in sentence for limit in ZIGZAG_RETIRED_LIMITS), sentence
+
+
+def test_zigzag_help_lists_every_price_source_in_the_detailed_modes():
+    for mode in (0, 1):
+        entry = catalog_entry(str(lti.help(mode)), 'ZigZag')
+        for price_type in ('high_low', 'open', 'high', 'low', 'close'):
+            assert f"'{price_type}'" in entry, f'lti.help(mode={mode}) omits {price_type!r}'
+        assert zigzag_docstring_lines()[0] == lti.metadata('ZigZag')['signature']
+
+
+@pytest.mark.parametrize('mode', (0, 1, 2))
+def test_no_help_mode_publishes_the_retired_zigzag_limitation(mode):
+    text = str(lti.help(mode))
+    for retired in ZIGZAG_RETIRED_LIMITS:
+        assert retired not in text, f'lti.help(mode={mode}) still says {retired!r}'
+
+
+def test_readme_zigzag_entry_carries_the_current_description():
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    entries = [line for line in readme.splitlines() if line.startswith('- ZigZag(')]
+    assert len(entries) == 1, f'expected one ZigZag catalog line in the README: {entries}'
+
+    record = lti.metadata('ZigZag')
+    assert entries[0] == f'- {record["signature"]} - {record["description"]}'
+
+    for retired in ZIGZAG_RETIRED_LIMITS:
+        assert retired not in readme, f'the README still says {retired!r}'

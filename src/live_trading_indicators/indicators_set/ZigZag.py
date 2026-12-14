@@ -1,12 +1,11 @@
 """ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None)
-Zig-zag pivots: use type='high_low' when pivot_legs=None; all five type choices work with
-pivot_legs set.
+Zig-zag pivots: all five type choices work both with pivot_legs=None and with pivot_legs set.
+One price row becomes both the high and the low price of a corner, 'high_low' keeps them apart.
 Return pivots prices and pivots types.
 Parameters:
     delta - fraction of the price change at which the corner is formed (float)
     depth - minimum distance pivots H-H and L-L
-    type - price values used for corners (can be 'high_low', 'close', 'open', 'high', 'low');
-        only 'high_low' works with pivot_legs=None, the other choices require pivot_legs
+    type - price values used for corners (can be 'high_low', 'open', 'high', 'low', 'close')
     end_points - if True, incomplete pivots will be formed at the end
     pivot_legs - if set, return only confirmed pivots: a corner needs max(2, pivot_legs // 2) bars
         on each side and is accepted in the TradingView/ZigZag order (first pivot is kept, an
@@ -296,7 +295,7 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, delta
     if type == 'high_low':
         high, low = ohlcv.high, ohlcv.low
     elif type in {'open', 'high', 'low', 'close'}:
-        high, low = ohlcv.data[type]
+        high = low = ohlcv.data[type]
     else:
         raise LTIExceptionBadParameterValue(f'type = {type}')
 

@@ -1028,21 +1028,32 @@ def test_ppo_signal_average_applies_only_when_signal_is_enabled(pool):
         pool.PPO(period_signal=0, ma_type_signal='not-a-moving-average')
 
 
-def test_zigzag_type_description_identifies_the_classic_branch_limit():
+def test_zigzag_type_description_offers_all_five_sources_in_both_modes():
+    # The owner kept every price source in both modes, so the description states that instead of
+    # reserving one mode for one value of type.
     record = catalog()['ZigZag']
-    assert record['parameter_specs']['type']['enum'] == ['high_low', 'open', 'high', 'low', 'close']
-    assert "type='high_low'" in record['description']
-    assert 'pivot_legs=None' in record['description']
-    assert 'all five' in record['description']
+    spec = record['parameter_specs']['type']
+
+    assert spec['enum'] == ['high_low', 'open', 'high', 'low', 'close']
+    assert spec['default'] == 'high_low'
+    assert 'when' not in spec, 'a price source applies in both modes: no condition may restrict it'
+
+    description = record['description']
+    assert 'all five' in description
+    assert 'pivot_legs=None' in description and 'pivot_legs set' in description
+    for retired in ("use type='high_low' when", 'work only with', 'require pivot_legs'):
+        assert retired not in description, f'the retired limitation is still published: {retired!r}'
 
 
 @pytest.mark.parametrize(('pivot_legs', 'price_type'),
-                         [(None, 'high_low')] + [(10, name) for name in
-                          ('high_low', 'open', 'high', 'low', 'close')])
+                         [(legs, name) for legs in (None, 10)
+                          for name in ('high_low', 'open', 'high', 'low', 'close')])
 def test_zigzag_documented_type_combinations_are_usable(pool, pivot_legs, price_type):
+    record = catalog()['ZigZag']
     out = pool.ZigZag(pivot_legs=pivot_legs, type=price_type)
-    expected = {'pivots', 'pivot_types'}
-    if pivot_legs is not None:
-        expected |= {'pivot_highs', 'pivot_lows'}
+    expected = set(forecast(record, pivot_legs=pivot_legs))
+
+    assert expected == ({'pivots', 'pivot_types'} if pivot_legs is None
+                        else {'pivots', 'pivot_types', 'pivot_highs', 'pivot_lows'})
     assert set(out.series_names()) == expected
     assert set(out.drawing_metadata()['series']) == expected

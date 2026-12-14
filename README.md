@@ -49,6 +49,11 @@ present on disk are left untouched and may be removed by the user.
   `LTIExceptionBadParameterValue` before reading quotes or calculating results.
   For example, `MACD(period_short=12, period_long=10, period_signal=9)` reports
   `Bad parameter value: MACD requires period_short < period_long (period_short=12, period_long=10)`.
+- **ZigZag price sources.** `ZigZag` calculates all five `type` values both with and without
+  `pivot_legs`. A single price row (`open`, `high`, `low` or `close`) is used as both the upper and
+  the lower price of a corner, so `ZigZag(type='close')` no longer fails when `pivot_legs` is not
+  set. `type='high_low'` and the confirmed pivots requested by `pivot_legs` keep their previous
+  results. See [ZigZag price sources](#zigzag-price-sources-type).
 
 ## What’s new in 2.0.0
 
@@ -404,9 +409,9 @@ inherits the `period` window, and an omitted `BollingerBands.deviation_up` inher
 both bands keep their own multiplier when you set them.
 
 `PPO.ma_type_signal` affects the calculation only when `period_signal > 0`, although its value is
-validated in both modes. `ZigZag.type` lists all five price choices: use `type='high_low'` when
-`pivot_legs=None`; `open`, `high`, `low` and `close` work only with `pivot_legs` set. These are limits
-of the existing calculation paths, not changes to their accepted arguments.
+validated in both modes. `ZigZag.type` lists all five price choices and carries no `when`: every one
+of them calculates both with and without `pivot_legs`, and the mode decides only which series the
+result carries. See [ZigZag price sources](#zigzag-price-sources-type).
 
 A `relations` entry holds its operands and one operator: `lt`, `lte`, `gt`, `divides` (a whole
 multiple), `nests` (whole bars inside one period on the UTC grid) and `two_bins_min` (the window leaves
@@ -611,7 +616,7 @@ print(lti.help())
 - VolumeOsc(period_short=5, period_long=10, ma_type='ema') - Volume oscillator. Requires `period_short < period_long`.
 - WilliamsR(period=14) - Williams %R oscillator.
 - WMA(period=9, value='close') - Weighted moving average (Linear Weighted Moving Average, LWMA): last N observations weighted 1..N, oldest to newest.
-- ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None) - Zig-zag pivots: use type='high_low' when pivot_legs=None; all five type choices work with pivot_legs set.
+- ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None) - Zig-zag pivots: all five type choices work both with pivot_legs=None and with pivot_legs set.
 #### Supertrend renamed parameter and output series
 The Supertrend keyword argument `multipler` is spelled `multiplier` now, and the second output series
 `sumpertrend_mid` is named `supertrend_mid`. The numeric content of both series is unchanged. The old
@@ -676,6 +681,30 @@ and type -1. `depth` and `end_points` do not take part in this calculation; for 
 ```python
 out = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, pivot_legs=10)
 highs, lows = out.pivot_highs, out.pivot_lows
+```
+#### ZigZag price sources (`type`)
+`type` chooses the prices that form a corner, and all five values work in both modes:
+
+| `type` | Corner prices |
+| --- | --- |
+| `high_low` | the candle high for an upper corner, the candle low for a lower one |
+| `open`, `high`, `low`, `close` | the selected row, used for both upper and lower corners |
+
+With one price row its values are both sides of a corner: a corner sits where that row turns, and
+its price is the value of the row on the corner bar. No other price is substituted, so
+`type='low', pivot_legs=10` confirms corners of the low row, never the corners of the candle range.
+The selected row decides which corners exist, so corners move from bar to bar together with the turns
+of that row.
+
+`pivot_legs` only decides whether a corner is reported once it is confirmed and whether
+`pivot_highs` and `pivot_lows` are published; it never narrows `type`.
+##### Example
+```python
+classic = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, type='close')
+confirmed = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, type='close', pivot_legs=10)
+
+print(classic.series_names())    # ['pivots', 'pivot_types']
+print(confirmed.series_names())  # ['pivots', 'pivot_types', 'pivot_highs', 'pivot_lows']
 ```
 ### Fibonacci Retracement
 `FibonacciRetracement(symbol, timeframe, deviation=3.0, pivot_legs=10, reverse=False)` draws the Auto
