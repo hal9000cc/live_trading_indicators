@@ -5,7 +5,7 @@ with Python 3.11 or newer, run its install command in the environment used by
 the standard Python kernel. Open the downloaded file and choose
 **Restart & Run All**. The examples and gallery request bounded public market
 data over HTTPS without credentials; the benchmark defaults to a full year.
-Internet access to the named sources is required.
+Internet access is required when the inputs are absent from the local database.
 
 | Notebook | Install command | Public data |
 | --- | --- | --- |
@@ -22,12 +22,13 @@ its own folder.
 
 The benchmark is a simple demonstration: it is prepared for a full year of
 Binance spot ETHUSDT one-second candles (2021, an expected grid of 31,536,000
-bars) and calculates the whole dynamic indicator catalogue with library defaults
-(only the parameters the API requires are passed, and they are printed). That
-annual run is performed **by the user on their own host**; the committed notebook
-carries no outputs, so this repository claims no annual measurement. It reports
-actual output bar counts and timeframes per row; `OHLCVM` and `VolumeClusters`
-aggregate a `1m` lower timeframe, so they run in a separate honest `1h` group
+bars) and measures the whole dynamic indicator catalogue. The saved output
+shows a full-year run with its actual versions, bar counts and timeframes.
+Eight indicators require calculation arguments beyond the symbol and timeframe.
+The notebook prints explicit parameters for those eight (EMA, MA, MACD, RSI,
+SMA, TEMA, TRIX and VWMA) and for CCI, which uses `period=14` for comparison
+across releases. All other entries use API defaults. `OHLCVM` and `VolumeClusters`
+aggregate a `1m` lower timeframe, so they run in a separate `1h` group
 with their real defaults and actual input counts. Each result is released before
 the next calculation using `del`, `Indicators.reset()` and `gc.collect()`, and
 inputs are preloaded outside the calculation timers. A hardware line reports the
@@ -35,9 +36,8 @@ CPU model, RAM type and storage type on a best-effort basis without guessing
 physical details of a virtual machine.
 
 The [benchmark guide](../testing/demo-benchmark.md) describes how to run it with
-your existing LTI database. The annual profile requires much more network,
-storage and memory; memory release between rows does not guarantee that the
-heaviest individual indicator will fit. Restored source gaps can still leave
+your existing LTI database. The annual profile needs substantial storage and memory, plus network access
+when quotes are missing. Allow enough memory for the heaviest individual indicator. Restored source gaps can still leave
 missing volume values that some indicators reject. Such failures are reported
 rather than counted as successful measurements.
 

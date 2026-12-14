@@ -16,13 +16,15 @@ This is a recorded result, not a timing guarantee for the current version or a f
 The [benchmark notebook](https://github.com/hal9000cc/live_trading_indicators/blob/main/benchmarks.ipynb) reports the actual input size and
 environment for each new run.
 
-The [demonstration benchmark](https://github.com/hal9000cc/live_trading_indicators/blob/main/benchmarks.ipynb) is prepared for a full year of Binance spot ETHUSDT one-second candles (an expected grid of
-31,536,000 bars) and calculates the entire dynamic indicator catalogue with
-library defaults, with explicit arguments for the nine indicators that require
-them. It uses the standard LTI configuration and the user's regular
-quotation database, releasing each indicator's memory before the next one.
-That annual profile is the demonstration and is run by the user on their own host:
-the committed notebook carries no outputs, so no annual measurement is claimed here.
+The [demonstration benchmark](https://github.com/hal9000cc/live_trading_indicators/blob/main/benchmarks.ipynb)
+includes a saved full-year run on Binance spot ETHUSDT (2021 UTC, an expected
+grid of 31,536,000 one-second bars). It measures the entire dynamic indicator
+catalogue and releases each result before the next calculation. Eight indicators
+require calculation arguments beyond the symbol and timeframe. The benchmark
+passes explicit arguments to those eight (EMA, MA, MACD, RSI, SMA, TEMA, TRIX and
+VWMA) and to CCI, whose period is fixed at 14 for comparison across releases.
+All other entries use API defaults. A rerun uses the standard LTI configuration
+and your regular quotation database.
 
 To calculate indicators, you can also use the Pandas Data Frame as a data source.
 
@@ -40,72 +42,30 @@ it requests the missing days from the online source and saves complete closed da
 Old per-day block files (`*.ltc`) are neither searched for, read, nor written any more; files already
 present on disk are left untouched and may be removed by the user.
 
-## What’s new in 2.0.1
+## What’s new in 2.1.0
 
-- **Indicator parameter validation.** Awesome requires `period_fast < period_slow`.
-  MACD and VolumeOsc require `period_short < period_long`. ParabolicSAR requires
-  `start <= maximum`, so its starting acceleration can equal the maximum.
-  Previously accepted calls that violate these relations now raise
-  `LTIExceptionBadParameterValue` before reading quotes or calculating results.
-  For example, `MACD(period_short=12, period_long=10, period_signal=9)` reports
-  `Bad parameter value: MACD requires period_short < period_long (period_short=12, period_long=10)`.
-- **ZigZag price sources.** `ZigZag` calculates all five `type` values both with and without
-  `pivot_legs`. A single price row (`open`, `high`, `low` or `close`) is used as both the upper and
-  the lower price of a corner, so `ZigZag(type='close')` no longer fails when `pivot_legs` is not
-  set. `type='high_low'` and the confirmed pivots requested by `pivot_legs` keep their previous
-  results. See [ZigZag price sources](#zigzag-price-sources-type).
-- **ZigZag settings for replay.** Both `ZigZag` modes now return `type` and `pivot_legs` in
-  `out.parameters` together with `delta`, `depth` and `end_points`: the classic result reports
-  `pivot_legs=None`, and a confirmed result keeps the accepted integer. `ZigZag(**out.parameters)`
-  reproduces the original call, so a `ZigZag(type='close')` result no longer replays as `high_low`.
-  Both modes add `type`; classic results also add `pivot_legs=None`. Confirmed results already
-  included the selected `pivot_legs` in 2.0.0. Consumers comparing whole dictionaries and chart
-  subtitles built from them will see the additional fields. See
-  [Repeating a calculation from out.parameters](#repeating-a-calculation-from-outparameters).
-- **Lower bound for bar-count windows.** `SMA.period` and the `bars_on_bins` of `OHLCVM` and
-  `VolumeClusters` count bars, so each of them accepts whole numbers of at least 1. An integer
-  below 1 now raises `LTIExceptionBadParameterValue` on the call itself, before the entry reads
-  quotes or divides. For example, `SMA(period=0)` reports
-  `Bad parameter value: period must be an integer of at least 1`. The
-  [indicator catalog](#reading-the-indicator-catalog) publishes the same limit as `"minimum": 1`
-  in the record of each of these three settings, so a settings form can refuse the value before
-  it calls. A positive divisor keeps its own rule: `bars_on_bins=60` for a `1h` candle built from
-  `1m` quotes leaves a single price interval and stays rejected.
-- **Result names of `MA` and `Awesome`.** `out.name` is a lookup key: `lti.metadata(out.name)` is how
-  a client describes a result it was handed. `MA` published `SMA`, so that lookup answered with the
-  record of another indicator, and `Awesome` published `awesome`, so it raised `KeyError`. Both now
-  publish their own catalog name: `MA` for every `ma_type` and every `value`, `Awesome` for both
-  `normalized` modes. The standalone `SMA` indicator still publishes `SMA`, and no series name,
-  value, parameter or drawing metadata moves. See
-  [MA and Awesome result names](#ma-and-awesome-result-names).
-- **Optional parameter hints.** `lti.metadata(include_descriptions=True)` adds one English
-  `description` to every entry of `parameter_specs`, in the full catalog and in a single record
-  alike, for building form tooltips next to the machine fields. Calls without the argument keep
-  the ordinary schema v1 answer unchanged. See
-  [reading the indicator catalog](#reading-the-indicator-catalog).
-- **Positive windows across the catalog.** Thirty-four more settings count bars:
-  the windows of `ADL`, `ADX`, `ATR`, `Aroon`, `Awesome`, `BBW`, `BollingerBands`, `CCI`,
-  `Chandelier`, `EMA`, `Ichimoku`, `Keltner`, `MA`, `MACD`, `MFI`, `ROC`, `RSI`, `Stochastic`,
-  `Supertrend`, `TEMA`, `TRIX`, `VWMA`, `VolumeOsc` and `WilliamsR`.
-  Each publishes `"minimum": 1` in the [indicator catalog](#reading-the-indicator-catalog), and a
-  Python or NumPy integer below 1, signed or unsigned, now raises
-  `LTIExceptionBadParameterValue` before the pool reads quotes, prepares Range Bars or runs any
-  nested calculation. `MA(period=0)`, `RSI(period=0)` and
-  `MACD(period_short=12, period_long=26, period_signal=0)` all answer with the bound of their own
-  setting, and a nested window keeps the public name: `Keltner(period_atr=0)` reports `period_atr`,
-  and `ADX(period=0)` now reports `period`, not the substituted `smooth`. Some zero-window calls
-  previously returned values, including averages using `ema0`; they now raise the same early error.
-  The `0` in `ema0` names its first-value initialization, not a zero-length window. Positive-window
-  calculations keep their numbers, and an ordered pair keeps both rules with `1/2` as the smallest
-  valid call, `None` still switches off `ADL.ma_period` and inherits `ADX.smooth`, zero stays legal
-  for `PPO.period_signal`, `StochRSI.smooth_d` and both rolling lengths of `BBW`, signed offsets
-  remain unbounded, and stricter bounds such as `CHOP.period` of 2 keep their own answer.
-- **Start values for a settings form.** `lti.metadata(include_suggestions=True)` adds one
-  `suggested` start value to the classic windows a form would otherwise leave empty: `RSI.period`
-  is `14`, and `MACD.period_short`, `period_long` and `period_signal` are `12`, `26` and `9`. No
-  other setting suggests a value, a setting never carries both `default` and `suggested`, and a
-  suggestion never becomes a call default. Calls without the argument keep the ordinary schema v1
-  answer unchanged. See [reading the indicator catalog](#reading-the-indicator-catalog).
+- **[Indicator catalog](#reading-the-indicator-catalog).** Use `lti.metadata()` to explore all
+  built-in indicators or `lti.metadata(name)` to see one indicator’s signature and possible outputs.
+  After a calculation, `out.series_names()` lists the numeric series in the result.
+- **Settings forms.** The catalog provides defaults, limits, and constraints across parameters.
+  Apply defaults before evaluating `when`. Request `include_descriptions=True` for tooltips
+  and `include_suggestions=True` for suggested RSI and MACD periods. These periods remain required.
+- **[Asymmetric Bollinger Bands](#plotting-indicators-charts).** Set `deviation_up` and
+  `deviation_down` independently. An omitted multiplier inherits `deviation`.
+- **[Moving average initialization](#types-of-move-average).** Choose `ma_type='emaw'` or
+  `'mmaw'` to compute the initial average one observation at a time.
+- **CCI default.** You can now omit `period` to use 20 bars. In 2.0.0, `period` was required.
+- **Package metadata.** The package declares `MIT` using SPDX and includes the license file.
+  PyPI links to notebooks and guides now point directly to GitHub.
+- **Breaking changes since 2.0.0**
+  - [OBV](#obv-renamed-output-series) renames the series and drawing field from `OBV` to `obv` without an alias.
+  - [MA and Awesome](#ma-and-awesome-result-names) change `out.name` and chart titles from `SMA` to `MA`
+    and from `awesome` to `Awesome`. The oscillator panel also reads `Awesome`.
+  - `BollingerBands` adds `deviation_up` and `deviation_down` to `out.parameters` and chart subtitles.
+  - Awesome requires `period_fast < period_slow`.
+  - MACD and VolumeOsc require `period_short < period_long`.
+  - ParabolicSAR requires `start <= maximum`.
+  - `SMA.period` and `bars_on_bins` for OHLCVM and VolumeClusters must be at least 1.
 
 ## What’s new in 2.0.0
 
@@ -174,7 +134,8 @@ See the [documentation index](https://github.com/hal9000cc/live_trading_indicato
 
 Download an individual notebook, install its listed extras into your Python
 3.11+ Jupyter environment, and choose **Restart & Run All** in a standard
-Python kernel. Each file obtains its own public market data over HTTPS.
+Python kernel. The notebooks use public market data. Cached input can be
+reused, and missing quotes are requested over HTTPS.
 
 - [Examples](https://github.com/hal9000cc/live_trading_indicators/blob/main/examples.ipynb) uses the `pandas`, `ccxt`, and `plotting` extras.
 - [Indicator showcase](https://github.com/hal9000cc/live_trading_indicators/blob/main/examples_show.ipynb) uses the `plotting` extra.
@@ -314,8 +275,8 @@ bb.show()
 ![live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h](https://raw.githubusercontent.com/hal9000cc/live_trading_indicators/main/images/bb_show_example.png "live_trading_indicators library example chart: Bollinger bands for BTCUSDT timeframe 4h")
 The band deviations are independent: `deviation_up` multiplies the standard deviation above the middle
 line and `deviation_down` below it. Each omitted side inherits the general `deviation`, so a call with
-`deviation=2` alone still draws the classic symmetric bands, and only a given side must be a positive
-number.
+`deviation=2` alone still draws the classic symmetric bands, and each explicit side multiplier must be
+a finite positive number.
 
 ```python
 bb = indicators.BollingerBands('btcusdt', '4h', '2022-07-05', '2022-07-15', period=14,
@@ -466,8 +427,8 @@ both bands keep their own multiplier when you set them.
 
 `PPO.ma_type_signal` affects the calculation only when `period_signal > 0`, although its value is
 validated in both modes. `ZigZag.type` lists all five price choices and carries no `when`: every one
-of them calculates both with and without `pivot_legs`, and the mode decides only which series the
-result carries. See [ZigZag price sources](#zigzag-price-sources-type).
+of them calculates both with and without `pivot_legs`, and the mode determines how pivots are
+identified and which series the result carries. See [ZigZag price sources](#zigzag-price-sources-type).
 
 A `relations` entry holds its operands and one operator: `lt`, `lte`, `gt`, `divides` (a whole
 multiple), `nests` (whole bars inside one period on the UTC grid) and `two_bins_min` (the window leaves
@@ -479,7 +440,7 @@ setting: that is how `PivotPoints.pivot_timeframe` and the `timeframe_low` of `O
 `minimum` is the divisor itself, while `two_bins_min` counts the price intervals that divisor leaves
 inside the candle. A `1h` call over `1m` quotes divides sixty bars, so `1` and `5` are accepted and `60`
 is refused, because one interval is not enough. `SMA.period`, the required window of the simple moving
-average, publishes `minimum: 1`, as do the 34 additional positive-window settings listed above.
+average, publishes `minimum: 1`, as do other windows that require at least one bar.
 Other existing bounds stay in place, including the minimum of 2 for `CHOP.period`. Signed offsets
 carry no bound, and a window documented to switch itself off publishes `0` instead, as
 `PPO.period_signal`, `StochRSI.smooth_d` and the rolling lengths of `BBW` do.
@@ -594,11 +555,14 @@ The two keys are mutually exclusive. `ADX.smooth` keeps its `None` default, `Awe
 `MA.period` carries neither key. Drop the `suggested` keys and an extended answer is the answer of the
 same mode without recommendations again, in the same order and with the same values and types.
 
-A suggestion is reference text for people, never a rule: it is not a call default, and validators,
-calculations, required arguments and the resolution of `when` and `null_means` ignore it.
+Use suggestions to populate form fields. Validation, calculations, and the resolution of
+`when` and `null_means` use the values accepted by the API.
 
 ```python
 import live_trading_indicators as lti
+
+
+MISSING = object()
 
 
 def initial_value(spec):
@@ -606,13 +570,17 @@ def initial_value(spec):
         return spec['default']
     if 'suggested' in spec:
         return spec['suggested']
-    return None  # neither key: the user fills this field
+    return MISSING
 
 
 record = lti.metadata('MACD', include_suggestions=True)
 start = {name: initial_value(spec) for name, spec in record['parameter_specs'].items()}
 assert start == {'period_short': 12, 'period_long': 26, 'period_signal': 9,
                  'ma_type': 'ema', 'ma_type_signal': 'sma', 'value': 'close'}
+ma_window = lti.metadata('MA')['parameter_specs']['period']
+adx_smooth = lti.metadata('ADX')['parameter_specs']['smooth']
+assert initial_value(ma_window) is MISSING
+assert initial_value(adx_smooth) is None
 
 out = indicators.MACD(period_short=12, period_long=26, period_signal=9)
 assert out.name == 'MACD'
@@ -621,8 +589,10 @@ assert lti.metadata('RSI', include_suggestions=True)['parameter_specs']['period'
 rsi = indicators.RSI(period=14)
 ```
 
-An empty `start` entry means the user has to type a value, and a call that leaves a required argument
-out still raises: a recommendation never fills it in for the caller.
+A field initialized to `MISSING` needs a user value. An explicit `None` is a
+real setting, such as inheriting the ADX window for smoothing. Build call
+arguments from the user's selections and keep `None` when they choose it.
+A call that omits a required argument still raises `TypeError`.
 
 ### Repeating a calculation from out.parameters
 
@@ -692,8 +662,8 @@ Now is 2022-11-04 09:37:07.372986 UTC
 3 2022-11-04 09:37:00  20611.11  20611.89  20608.17  20609.02   15.15800
 ```
 ## Details
-live-trading-indicators supports the following timeframes: 1s, 1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, 12h, 1d.
-The specific supported timeframes for the source depend on the source.
+Supported timeframes include 1s, 1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 6h, 8h, 12h, 1d, 1w, 1M, 3M, 1Y.
+Availability depends on the data source.
 ### Checking quotes
 **live-trading-indicators** check the integrity of quotes when they are loaded.
 The fraction of lost quotes should not exceed max_empty_bars_fraction. The number of lost quotes in a row should not exceed max_empty_bars_consecutive.
@@ -752,7 +722,8 @@ indicators = lti.Indicators(dataframe)
 macd = indicators.MACD(period_short=15, period_long=26, period_signal=9)
 sma = indicators.SMA('2022-08-15T03:00', '2022-08-15T06:00', period=9)
 ```
-The list of supported indicators and their parameters can be obtained by calling lti.help(). Parameters *symbol*, *timeframe*, *time_start*, *time_end* are omitted for brevity.
+Use `lti.help()` to list indicators and their parameters. The list omits the online call arguments
+`symbols`, `timeframe`, `time_begin`, and `time_end`.
 The same catalogue is also available as data: [lti.metadata()](#reading-the-indicator-catalog) returns one machine-readable record per indicator.
 ```python
 import live_trading_indicators as lti
@@ -856,45 +827,29 @@ working unchanged.
 
 #### MA and Awesome result names
 
-A result names the indicator that calculated it, and `lti.metadata(out.name)` is how a client reads
-that description back (see [Reading the indicator catalog](#reading-the-indicator-catalog)). The name
-is a lookup key, so the exact string matters. `MA` published `SMA`: the lookup answered with the
-record of the standalone simple average instead of the average the caller asked for. `Awesome`
-published lowercase `awesome`: the lookup raised `KeyError`. Both now publish their catalog name.
-`MA` does so for all eight `ma_type` values (`sma`, `ema`, `mma`, `ema0`, `mma0`, `wma`, `emaw`,
-`mmaw`) and for every `value`, and `Awesome` does so with `normalized` both off and on. The
-standalone `SMA` indicator keeps publishing `SMA`, and the catalog gains no alias, no extra
-identifier and no case change.
+Use `out.name` to look up a result in the [indicator catalog](#reading-the-indicator-catalog).
+For every `ma_type` and `value`, `MA` now sets `out.name` to `'MA'` instead of `'SMA'`.
+The standalone `SMA` keeps the name `'SMA'`. With either value of `normalized`, `Awesome`
+now sets `out.name` to `'Awesome'` instead of `'awesome'`. Slices and copies retain the result name.
 
-The numeric rows keep their names `move_average`, `sma` and `awesome`. Their values, the time axis,
-the NaN masks, `out.parameters`, `out.series_names()` and the
-[drawing metadata](#reading-drawing-metadata) are unchanged. Plot titles now use `MA` and `Awesome`,
-and the oscillator panel label changes from `awesome` to `Awesome`. The drawing rules stay the same.
-Slices and copies carry the corrected name. Update comparisons that use the old result names and
-checks of the old plot captions:
+Chart titles use these names, as does the Awesome panel label. For the numeric series
+and [drawing metadata](#reading-drawing-metadata), use `move_average` for `MA`, `sma` for
+`SMA`, and `awesome` for `Awesome`.
 
 ##### Example (calling code)
 ```python
 out = indicators.MA('ethusdt', '1h', period=20, ma_type='ema')
-# before
-out.name                  # 'SMA'
-lti.metadata(out.name)    # the record of SMA, another indicator
-# after
-out.name                  # 'MA'
-lti.metadata(out.name) == lti.metadata('MA')  # True
+assert out.name == 'MA'
+assert lti.metadata(out.name) == lti.metadata('MA')
 ```
 ##### Example (the oscillator keeps its catalog case)
 ```python
 oscillator = indicators.Awesome('ethusdt', '1h')
-# before
-oscillator.name                # 'awesome'
-lti.metadata(oscillator.name)  # KeyError: 'awesome'
-# after
-oscillator.name                # 'Awesome'
-lti.metadata(oscillator.name) == lti.metadata('Awesome')  # True
+assert oscillator.name == 'Awesome'
+assert lti.metadata(oscillator.name) == lti.metadata('Awesome')
 ```
 ##### Example (consumer of names)
-Match the catalog name of the indicator you call; the old literals are gone without an alias:
+Compare the result name with the exact catalog key.
 ```python
 is_average = out.name == 'MA'          # the moving average of the selected type
 is_simple = out.name == 'SMA'          # the standalone simple moving average
@@ -906,14 +861,14 @@ the name it sets for itself.
 #### ZigZag confirmed pivots (pivot_legs)
 `ZigZag` accepts an optional `pivot_legs` (an integer >= 2, NumPy integer scalars included). When set,
 only confirmed pivots are returned, in the event order of TradingView/ZigZag: a corner at bar j needs
-`max(2, pivot_legs // 2)` bars on each side and is accepted after the bar `j + k` has closed. The first
+`k = max(2, pivot_legs // 2)` bars on each side and is accepted after the bar `j + k` has closed. The first
 confirmed pivot is kept; an opposite corner is accepted on a move of at least `delta` (a fraction of
 the last pivot price) in its direction; a stronger corner of the same kind moves the last pivot. The
 result carries the price rows `pivot_highs` and `pivot_lows` aligned with the OHLCV axis: NaN where a
 point of that kind is absent, on one bar the high is handled before the low and both rows can be
 filled. The compatible `pivots`/`pivot_types` follow the rows: a bar with both points keeps the low
-and type -1. `depth` and `end_points` do not take part in this calculation; for previous calls and for
-`pivot_legs=None` everything stays exactly as before.
+and type -1. Classic mode (`pivot_legs=None`) uses `depth` and `end_points`.
+Confirmed mode ignores both settings.
 ##### Example
 ```python
 out = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, pivot_legs=10)
@@ -933,8 +888,8 @@ its price is the value of the row on the corner bar. No other price is substitut
 The selected row decides which corners exist, so corners move from bar to bar together with the turns
 of that row.
 
-`pivot_legs` only decides whether a corner is reported once it is confirmed and whether
-`pivot_highs` and `pivot_lows` are published; it never narrows `type`.
+Set `pivot_legs` to request confirmed corners and the additional `pivot_highs` and `pivot_lows`
+series. All five price sources remain available.
 ##### Example
 ```python
 classic = indicators.ZigZag('um/btcusdt', '1h', delta=0.05, type='close')
@@ -1017,7 +972,7 @@ before any candle request: `series.VolumeClusters()` with the message
 `VolumeClusters is not supported on Range Bars.` and `series.OHLCVM()` with the message
 `OHLCVM is not supported on Range Bars.`. On regular timeframes both indicators keep working.
 ### Specifying the period
-There are three strategies for specifying a time period:
+Online sources support three ways to set the period. For a DataFrame, the table sets the period.
 #### 1. The time period is specified when creating Indicators (base period)
 Indicator values can be obtained for any period within the interval specified for *Indicators*. When exiting the specified interval, an exception will be raised *LTIExceptionOutOfThePeriod*.
 ##### Example
@@ -1033,7 +988,7 @@ In this variant, when getting indicator data, the period should always be specif
 ```python
 indicators = lti.Indicators('binance') # period not specified
 ohlcv = indicators.OHLCV('um/ethusdt', '1h', 20220801, 20220815) # the period must be specified
-ma22 = indicators.SMA('um/ethusdt', '1h', 'close', 22, 20220905, 20220915) # the period must be specified
+sma22 = indicators.SMA('um/ethusdt', '1h', 20220905, 20220915, period=22, value='close')
 ```
 #### 3. Real-time mode
 In this variant, when creating *Indicators*, only the start date is specified. The data is always received up to the current moment.
@@ -1145,8 +1100,14 @@ live-trading-indicators supports the following types of moving averages:
 - 'mma' - Modified moving average with alpha = 1 / n, initialized by SMA (as in some binance indicators)
 - 'mma0' - Modified moving average with alpha = 1 / n, initialized by the first value
 - 'wma' - weighted moving average: the last n observations weighted 1 (oldest) through n (newest)
-- 'emaw' - classical exponential moving average with alpha = 2 / (n + 1), initialized by a sequential running mean
-- 'mmaw' - Modified moving average with alpha = 1 / n, initialized by a sequential running mean
+- `emaw` - exponential moving average with `alpha = 2 / (n + 1)` after initialization
+- `mmaw` - modified moving average with `alpha = 1 / n` after initialization
+
+For `emaw` and `mmaw`, `n` is the period. Starting at the first non-NaN value, both methods
+compute a running mean over the first `n` bars. Each new observation at step `i` (counting
+from 1) gets weight `1 / i`. The first `n - 1` bars of this window show `NaN`. The last bar
+shows the running mean. From the next bar onward, the new observation gets weight `alpha`
+and the previous average gets weight `1 - alpha`.
 
 ## live_trading_indicators library settings
 The settings can be obtained as dict using *config()*:
