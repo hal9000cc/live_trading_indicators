@@ -1,4 +1,4 @@
-"""TRIX(period=, value='close')
+"""TRIX(period, value='close')
 TRIX oscillator."""
 import numpy as np
 from ..indicator_data import IndicatorData

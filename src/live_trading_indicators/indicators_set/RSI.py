@@ -1,4 +1,4 @@
-"""RSI(period=, ma_type='mma', value='close')
+"""RSI(period, ma_type='mma', value='close')
 Relative strength index."""
 import numpy as np
 from ..indicator_data import IndicatorData

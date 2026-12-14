@@ -100,6 +100,20 @@ class DrawingDeclaration:
     def output_series(self):
         return tuple(output.legacy(name) for name, output in self._outputs.items())
 
+    def declared_outputs(self):
+        """Declared potential outputs, keyed by series name in declaration order."""
+        return dict(self._outputs)
+
+    def field_ranks(self):
+        """Axis count a drawing requires for each field; a matrix role needs two axes."""
+        ranks = {}
+        for layer in self._layers:
+            for role, rank in layer_roles(layer).items():
+                name = layer[role]
+                if rank > ranks.get(name, 1):
+                    ranks[name] = rank
+        return ranks
+
     def project(self, data):
         time_len = len(data['time'])
         parameters = data.get('parameters', {})

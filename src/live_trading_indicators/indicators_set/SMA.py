@@ -1,4 +1,4 @@
-"""SMA(period=, value='close')
+"""SMA(period, value='close')
 Simple moving average."""
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData

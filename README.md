@@ -305,7 +305,8 @@ older releases, check `callable(getattr(type(out), "drawing_metadata", None))` b
 calling it, since the instance resolves unknown attributes as result fields. Check the
 schema version and use only the layers and hints your renderer understands. A missing
 layer or null hint leaves that rendering decision to the consumer. `output_series`
-continues to describe potential outputs for compatibility.
+continues to describe potential outputs for compatibility. To read those potentials before any
+calculation, see [reading the indicator catalog](#reading-the-indicator-catalog).
 
 #### Declaring outputs in a custom indicator
 
@@ -339,6 +340,112 @@ per-bar values. To supply candles and volume from the result itself, declare a
 `candles` layer with `open`, `high`, `low`, and `close` roles and a `bars` layer
 whose field uses the volume scale. Unannotated one-dimensional numeric fields on a
 result with no layers use the default line plot.
+
+### Reading the indicator catalog
+
+`lti.metadata()` describes every built-in indicator as data, so a client can build a settings form and
+list the possible result fields before it creates an indicator pool. `lti.metadata(name)` returns the
+same record for one exact name. Neither call reads quotes, calculates anything, loads the
+configuration, opens a network connection or writes files: the catalog is generated from the indicator
+modules on the first request, cached in memory, and every answer is an independent copy. An unknown
+name raises `KeyError(name)`, a name that is not a string raises `TypeError`, and every record passes
+`json.dumps(record, allow_nan=False)`.
+
+```python
+import json
+import live_trading_indicators as lti
+
+print(json.dumps(lti.metadata('ADL'), indent=2))
+```
+
+```json
+{
+  "schema_version": 1,
+  "name": "ADL",
+  "signature": "ADL(ma_period=None, ma_type='sma')",
+  "description": "Accumulation/distribution line.",
+  "parameters": ["ma_period", "ma_type"],
+  "parameter_specs": {
+    "ma_period": {"type": "integer", "nullable": true, "default": null},
+    "ma_type": {
+      "type": "string",
+      "default": "sma",
+      "enum": ["ema", "sma", "mma", "ema0", "mma0", "wma", "emaw", "mmaw"],
+      "when": {"parameter": "ma_period", "op": "not_null"}
+    }
+  },
+  "output_series": [
+    {"name": "adl", "type": "none", "range": null, "rank": 1, "unit": "volume"},
+    {"name": "adl_smooth", "type": "none", "range": null, "rank": 1, "unit": "volume",
+     "when": {"parameter": "ma_period", "op": "not_null"}}
+  ]
+}
+```
+
+The catalog lists indicator settings only. The data source and the call window stay out of it, and the
+same holds for the `**kwargs` of `OHLCV`. A parameter with no `default` key is required, as in
+`MA(period, value='close', ma_type='sma')`.
+
+| Field | Meaning |
+| --- | --- |
+| `type` | `boolean`, `integer`, `number`, `string` or `timeframe`: an `enum` name or a `Timeframe` member |
+| `default` | the literal of the real call signature; absent for a required argument |
+| `nullable` | `None` is accepted, and `null_means` says what it resolves to |
+| `enum` | the literals this parameter accepts |
+| `minimum`, `exclusive_minimum` | the inclusive and the strict lower bound the entry checks; no bound means no published limit |
+| `when` | for a parameter, when it applies; for an output, when the series is present |
+| `null_means` | `{"parameter": "period"}`: a `None` value takes the window of that setting |
+| `relations` | rules between settings, with the operands and the operator |
+
+Resolve `when` after the defaults: `{"parameter": "smooth_d", "op": "gt", "value": 0}` says that
+`StochRSI` publishes `value_d` only while the smoothing is positive, and that a row of only NaN still
+counts as present. `null_means` is a substitution rather than a condition: an omitted `ADX.smooth`
+inherits the `period` window, and an omitted `BollingerBands.deviation_up` inherits `deviation`, while
+both bands keep their own multiplier when you set them.
+
+A `relations` entry holds its operands and one operator: `lt`, `lte`, `gt`, `divides` (a whole
+multiple), `nests` (whole bars inside one period on the UTC grid) and `two_bins_min` (the window leaves
+room for at least two bins). The reserved operand `timeframe` names the timeframe of the call, never a
+setting: that is how `PivotPoints.pivot_timeframe` and the `timeframe_low` of `OHLCVM` and
+`VolumeClusters` are described.
+
+In `output_series`, `name`, `type` and `range` keep the format of `out.output_series`. `rank` is the
+number of axes a field carries: `1` for a series and `2` for the price edges and volumes of
+`VolumeClusters`. A field whose unit follows a setting publishes `source_parameter` instead of `unit`,
+so the moving average measures volume with `value='volume'` and price with the default `close`.
+
+A client can predict the result fields and then compare them with a real calculation:
+
+```python
+record = lti.metadata('PPO')
+values = {name: spec['default'] for name, spec in record['parameter_specs'].items()}
+values['period_signal'] = 9
+
+
+def holds(condition):
+    actual = values[condition['parameter']]
+    if condition['op'] == 'is_null':
+        return actual is None
+    if condition['op'] == 'not_null':
+        return actual is not None
+    return actual > condition['value']
+
+
+promised = [entry['name'] for entry in record['output_series']
+            if 'when' not in entry or holds(entry['when'])]
+
+out = indicators.PPO(period_signal=9)
+assert sorted(out.series_names()) == sorted(promised)
+```
+
+`series_names()` returns the numeric fields a result actually carries, in the order of `out.data` and
+without the time axis. It is available on full results, slices and copies, and it matches the `series`
+keys of [reading drawing metadata](#reading-drawing-metadata). A custom indicator adds its own numeric
+fields to the same list; do not name a result field after a result method, because the method wins the
+attribute lookup.
+
+`lti.indicators_list()` and `lti.help(mode)` remain available, and the headline of every help entry is
+exactly the signature of its catalog record.
 
 ### Getting real-time data (the last 3 minutes on the 1m timeframe without an incomplete bar)
 To get real-time data, you **don't have to specify an end date**.
@@ -440,6 +547,7 @@ macd = indicators.MACD(period_short=15, period_long=26, period_signal=9)
 sma = indicators.SMA('2022-08-15T03:00', '2022-08-15T06:00', period=9)
 ```
 The list of supported indicators and their parameters can be obtained by calling lti.help(). Parameters *symbol*, *timeframe*, *time_start*, *time_end* are omitted for brevity.
+The same catalogue is also available as data: [lti.metadata()](#reading-the-indicator-catalog) returns one machine-readable record per indicator.
 ```python
 import live_trading_indicators as lti
 print(lti.help())
@@ -458,13 +566,13 @@ print(lti.help())
 - CMF(period=20) - Chaikin Money Flow: volume weighted position of the close within the bar range.
 - Chandelier(period=22, multiplier=3, use_close=False) - Chandelier Exit.
 - DonchianChannels(period=20, offset=1) - Donchian channel: rolling maximum of high and minimum of low with their half-sum and a signed bar shift.
-- EMA(period=, value='close') - Exponential moving average.
+- EMA(period, value='close') - Exponential moving average.
 - FibonacciRetracement(deviation=3.0, pivot_legs=10, reverse=False) - Auto Fib Retracement: eleven TradingView default price levels drawn from the last two ZigZag pivots confirmed on each bar's close, with a per-bar ATR threshold.
 - HV(period=10, bars_per_year=None) - Historical volatility: annualized percent standard deviation of log close returns.
 - Ichimoku(period_short=9, period_mid=26, period_long=52, offset_senkou=26, offset_chikou=26) - Ichimoku indicator.
 - Keltner(period=10, multiplier=1, period_atr=10, ma_type='ema', ma_type_atr='mma') - Keltner channel.
-- MA(period=, value='close', ma_type='sma') - Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0', 'wma', 'emaw', 'mmaw'
-- MACD(period_short=, period_long=, period_signal=, ma_type='ema', ma_type_signal='sma', value='close') - Moving Average Convergence/Divergence. Requires `period_short < period_long`.
+- MA(period, value='close', ma_type='sma') - Moving average of different types: 'sma', 'ema', 'mma', 'ema0', 'mma0', 'wma', 'emaw', 'mmaw'
+- MACD(period_short, period_long, period_signal, ma_type='ema', ma_type_signal='sma', value='close') - Moving Average Convergence/Divergence. Requires `period_short < period_long`.
 - MFI(period=14) - Money flow index.
 - MOM(period=10, value='close') - Momentum: the change of the selected field over the given number of bars.
 - OBV() - On Balance Volume.
@@ -474,17 +582,17 @@ print(lti.help())
 - ParabolicSAR(start=0.02, maximum=0.2, increment=0.02) - Parabolic SAR. Requires `start <= maximum`.
 - PivotPoints(pivot_timeframe='1d') - Traditional pivot points: the pivot and five resistance and five support levels from the previous closed pivot candle, repeated on every bar of the price panel.
 - ROC(period=14, ma_period=14, ma_type='sma', value='close') - Rate of Change.
-- RSI(period=, ma_type='mma', value='close') - Relative strength index.
-- SMA(period=, value='close') - Simple moving average.
+- RSI(period, ma_type='mma', value='close') - Relative strength index.
+- SMA(period, value='close') - Simple moving average.
 - StdDev(period=20, value='close', ddof=0) - Standard deviation of the selected field over the last observations, NaN values skipped: ddof 0 is the population value, 1 the sample value.
 - StochRSI(period_rsi=14, period_stoch=14, smooth_k=3, smooth_d=3, value='close') - Stochastic RSI: the position of Wilder RSI inside the range of its own consecutive window.
-- Stochastic(period=, period_d=, smooth=3, ma_type='sma') - Stochastic oscillator.
+- Stochastic(period=5, period_d=3, smooth=3, ma_type='sma') - Stochastic oscillator.
 - Supertrend(period=10, multiplier=3, ma_type='mma') - Supertrend indicator.
-- TEMA(period=, value='close') - Triple exponential moving average.
-- TRIX(period=, value='close') - TRIX oscillator.
+- TEMA(period, value='close') - Triple exponential moving average.
+- TRIX(period, value='close') - TRIX oscillator.
 - UO(period_fast=7, period_mid=14, period_slow=28) - Ultimate Oscillator: the fixed weights 4, 2 and 1 of the argument names combine the buyer pressure over true range ratios of three independent windows into one row on a separate 0-100 scale.
 - VWAP() - Volume-weighted average price.
-- VWMA(period=, value='close') - Volume Weighted Moving Average.
+- VWMA(period, value='close') - Volume Weighted Moving Average.
 - VolumeClusters(timeframe_low='1m', bars_on_bins=5) - OHLCVM and volume clusters is determined by the lower timeframe.
 - VolumeOsc(period_short=5, period_long=10, ma_type='ema') - Volume oscillator. Requires `period_short < period_long`.
 - WilliamsR(period=14) - Williams %R oscillator.

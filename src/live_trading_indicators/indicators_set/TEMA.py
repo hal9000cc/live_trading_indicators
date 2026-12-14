@@ -1,4 +1,4 @@
-"""TEMA(period=, value='close')
+"""TEMA(period, value='close')
 Triple exponential moving average."""
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output

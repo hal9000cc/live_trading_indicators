@@ -3,6 +3,7 @@ from .exceptions import *
 from .indicator_data import *
 from .history_bounds import HistoryBounds
 from .indicators_set import Indicators, help, indicators_list
+from .indicator_metadata import metadata
 from .timeframe import Timeframe
 from .config import config_get_default, config_load, config_save
 from .constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE

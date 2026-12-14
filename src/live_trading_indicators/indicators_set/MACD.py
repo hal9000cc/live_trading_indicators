@@ -1,4 +1,4 @@
-"""MACD(period_short=, period_long=, period_signal=, ma_type='ema', ma_type_signal='sma', value='close')
+"""MACD(period_short, period_long, period_signal, ma_type='ema', ma_type_signal='sma', value='close')
 Moving Average Convergence/Divergence. Requires period_short < period_long.
 Invalid period pairs now raise LTIExceptionBadParameterValue."""
 from types import SimpleNamespace

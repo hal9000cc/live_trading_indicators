@@ -421,3 +421,65 @@ def test_ambiguous_duplicate_layers_require_stable_ids():
     layers = [{"kind": "line", "field": "reading"}, {"kind": "line", "field": "reading"}]
     with pytest.raises(ValueError):
         DrawingDeclaration({"reading": Output()}, layers)
+
+
+# ---------------------------------------------------------------- the catalog against aggregations
+#
+# OHLCVM and VolumeClusters read a second, lower timeframe, so their context relations are checked
+# here against a real two-series source, together with the matrix fields of the clusters result.
+
+LOWER_TIMEFRAME = ('OHLCVM', 'VolumeClusters')
+
+
+def test_the_lower_timeframe_relations_describe_the_call_context():
+    for name in LOWER_TIMEFRAME:
+        specs = lti.metadata()[name]['parameter_specs']
+
+        assert specs['timeframe_low']['relations'] == [
+            {'parameters': ['timeframe_low', 'timeframe'], 'op': 'divides'}]
+        assert specs['bars_on_bins']['relations'] == [
+            {'parameters': ['bars_on_bins', 'timeframe_low', 'timeframe'], 'op': 'two_bins_min'}]
+        assert '1M' not in specs['timeframe_low']['enum'], 'calendar lows are refused'
+
+
+@pytest.mark.parametrize('name', LOWER_TIMEFRAME)
+def test_the_lower_timeframe_must_divide_the_call_timeframe(name, minute_pool):
+    pool, _, _ = minute_pool
+    call = getattr(pool, name)
+
+    call(SYMBOL, '1h', timeframe_low='1m', bars_on_bins=5)
+    for rejected in ('4h', '1M', '1Y'):
+        with pytest.raises(lti.LTIExceptionBadParameterValue):
+            call(SYMBOL, '1h', timeframe_low=rejected, bars_on_bins=5)
+
+
+@pytest.mark.parametrize('name', LOWER_TIMEFRAME)
+def test_two_bins_of_the_lower_timeframe_must_fit_the_call_bar(name, minute_pool):
+    pool, _, _ = minute_pool
+    call = getattr(pool, name)
+
+    # A 1h bar holds 60 one-minute bars, so 30 bins of 2 minutes still fill the row and 31 cannot.
+    call(SYMBOL, '1h', timeframe_low='1m', bars_on_bins=30)
+    with pytest.raises(lti.LTIExceptionBadParameterValue):
+        call(SYMBOL, '1h', timeframe_low='1m', bars_on_bins=31)
+
+
+@pytest.mark.parametrize('name', LOWER_TIMEFRAME)
+def test_series_names_and_catalog_ranks_match_the_aggregated_fields(name, minute_pool):
+    pool, _, _ = minute_pool
+    out = getattr(pool, name)(SYMBOL, '1h', timeframe_low='1m', bars_on_bins=5)
+
+    promised = lti.metadata()[name]['output_series']
+    ranks = {entry['name']: entry['rank'] for entry in promised}
+    series = out.drawing_metadata()['series']
+
+    assert out.series_names() == list(series)
+    assert {name for name, rank in ranks.items() if rank == 2} == {
+        field for field, values in out.data.items() if isinstance(values, np.ndarray) and values.ndim == 2
+    } - {'time'}
+    for field, declaration in series.items():
+        assert declaration['rank'] == out.data[field].ndim == ranks[field], (name, field)
+        assert declaration['rank'] == 2 or out.data[field].shape == (len(out.time),)
+
+    for part in (out[:5], out.copy()):
+        assert part.series_names() == out.series_names()

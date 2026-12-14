@@ -278,3 +278,71 @@ def test_readme_types_of_move_average_defines_every_name():
     body = parts[1].split('\n## ', 1)[0]
     for ma_name in MA_TYPE_NAMES:
         assert f"- '{ma_name}' -" in body, f'Types of move average omits {ma_name!r}'
+
+
+# ----------------------------------------------------- the whole catalog against every surface
+#
+# TASK-086 keeps three published descriptions of the same call form: the real signature, every
+# lti.help(mode) headline and the README catalog line. The metadata catalog is the data view of that
+# form, so all four are compared for all 46 built-in indicators, not only for the renamed ones.
+
+INDICATOR_NAMES = frozenset(lti.indicators_list())
+
+
+def help_signatures(text):
+    catalog = {}
+    for line in text.splitlines():
+        if not line.startswith('- ') or '(' not in line:
+            continue
+        name = line[2:].split('(', 1)[0]
+        if name in INDICATOR_NAMES:
+            assert name not in catalog, f'duplicate catalog entry for {name}'
+            start = line.index(f'{name}(')
+            catalog[name] = line[start:line.index(')', start) + 1]
+    return catalog
+
+
+def test_indicators_list_is_the_catalog_key_order():
+    records = lti.metadata()
+
+    assert list(records) == lti.indicators_list()
+    assert len(records) == 46
+
+
+@pytest.mark.parametrize('mode', (0, 1, 2))
+def test_every_help_mode_lists_the_whole_catalog_once(mode):
+    assert set(help_signatures(str(lti.help(mode)))) == set(INDICATOR_NAMES)
+
+
+@pytest.mark.parametrize('mode', (0, 1, 2))
+def test_every_help_headline_is_the_catalog_record_signature(mode):
+    records = lti.metadata()
+
+    for name, headline in help_signatures(str(lti.help(mode))).items():
+        assert headline == records[name]['signature'], f'{name}: lti.help(mode={mode}) diverges'
+
+
+def test_readme_catalog_lists_the_whole_catalog_once():
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+
+    assert set(help_signatures(readme)) == set(INDICATOR_NAMES)
+
+
+def test_readme_catalog_signatures_match_the_catalog_records():
+    records = lti.metadata()
+    documented = help_signatures((ROOT / 'README.md').read_text(encoding='utf-8'))
+
+    for name, headline in documented.items():
+        assert headline == records[name]['signature'], f'{name}: README diverges from the catalog'
+
+
+def test_the_catalog_republishes_the_documented_required_and_empty_forms():
+    records = lti.metadata()
+
+    for name in ('OBV', 'OHLCV', 'VWAP'):
+        assert records[name]['signature'] == f'{name}()'
+    assert records['MA']['signature'] == "MA(period, value='close', ma_type='sma')"
+    assert records['MACD']['signature'] == ('MACD(period_short, period_long, period_signal, '
+                                            "ma_type='ema', ma_type_signal='sma', value='close')")
+    assert records['Stochastic']['signature'] == "Stochastic(period=5, period_d=3, smooth=3, ma_type='sma')"
+    assert records['CCI']['signature'] == 'CCI(period=20)'

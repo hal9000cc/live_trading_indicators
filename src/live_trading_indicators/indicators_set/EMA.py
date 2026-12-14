@@ -1,4 +1,4 @@
-"""EMA(period=, value='close')
+"""EMA(period, value='close')
 Exponential moving average."""
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
