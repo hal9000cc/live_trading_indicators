@@ -6,8 +6,14 @@ from the fixed construction start. Expected values are an independent scalar
 running mean over the delivered closes.
 """
 
-import numpy as np
+import re
 
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+import live_trading_indicators as lti
 import _oracle
 from series_helpers import assert_series
 
@@ -113,6 +119,72 @@ def test_sma_subrange_keeps_history(offline_pools):
     expected = np.asarray(scalar_sma(full_bars.close, 20), dtype='float64')[mask]
     np.testing.assert_allclose(windowed, expected, rtol=0, atol=1e-12)
     np.testing.assert_allclose(windowed[defined], naive[defined], rtol=0, atol=1e-12)
+
+
+def assert_period_bound(message):
+    # The public entry names the setting and where its accepted domain starts.
+    assert 'period' in message, message
+    assert re.search(r'(?<![\d.])1(?![\d])', message), f'the bound 1 is missing: {message}'
+
+
+@pytest.mark.parametrize('period', [0, -1])
+@pytest.mark.parametrize('warm', [False, True], ids=['cold-series', 'warm-series'])
+def test_sma_period_below_one_is_refused_on_range_bars(offline_pools, period, warm):
+    # The supported Range Bars entry gives the same diagnostic as a plain pool: an integer window
+    # below 1 never reaches the window arithmetic, warm cache included.
+    series = offline_pools(swing_rows()).range_bars(SYMBOL, range_size=1.0)
+    if warm:
+        assert len(series.SMA(period=20)) > 20
+
+    with pytest.raises(lti.LTIExceptionBadParameterValue) as error:
+        series.SMA(period=period)
+
+    assert_period_bound(str(error.value))
+
+
+@pytest.mark.parametrize('period', [0, -1, np.int64(0), np.int64(-1), np.uint32(0)])
+@pytest.mark.parametrize('warm', [False, True], ids=['strict-empty-source', 'warm-series'])
+def test_sma_bad_period_precedes_source_and_range_rows(local_source, pools, monkeypatch, period, warm):
+    empty = {(SYMBOL, '1m'): []}
+    states = [{(SYMBOL, '1m'): swing_rows(count=24 * 60, first='00:00')}, empty] if warm else [empty]
+    source = local_source(states)
+    series = pools(DAY, DAY, endpoints_required=True).range_bars(SYMBOL, range_size=1.0)
+    if warm:
+        assert len(series.SMA(period=20)) > 20
+        assert source.requests
+        source.select(1)
+
+    requests_before = len(source.requests)
+    rows = Mock(wraps=series._rows)
+    monkeypatch.setattr(series, '_rows', rows)
+
+    with pytest.raises(lti.LTIExceptionBadParameterValue) as error:
+        series.SMA(period=period)
+
+    assert_period_bound(str(error.value))
+    assert len(source.requests) == requests_before
+    rows.assert_not_called()
+
+    if not warm:
+        # A legal period must still reach the genuine missing-data error on the same source.
+        with pytest.raises(lti.LTIExceptionQuotationDataNotFound):
+            series.SMA(period=1)
+        assert len(source.requests) == requests_before + 1
+        rows.assert_called_once()
+
+
+def test_sma_period_one_repeats_the_delivered_range_bar_closes(offline_pools):
+    rows = swing_rows()
+    series = offline_pools(rows).range_bars(SYMBOL, range_size=1.0)
+
+    bars = series.OHLCV()
+    sma = series.SMA(period=1)
+
+    assert len(sma) == len(bars)
+    np.testing.assert_array_equal(np.asarray(sma.time), np.asarray(bars.time))
+    np.testing.assert_array_equal(np.asarray(sma.sma, dtype='float64'),
+                                  np.asarray(bars.close, dtype='float64'))
+    assert np.isfinite(sma.sma).all(), 'a one row window has no warmup'
 
 
 def test_sma_after_first_query_order(offline_pools):

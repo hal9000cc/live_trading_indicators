@@ -384,6 +384,7 @@ def test_confirmed_mode_ignores_depth_and_end_points(pool, price_type, end_point
 
     assert corners(out) == CONFIRMED_CORNERS[price_type]
     assert corners(wide) == CONFIRMED_CORNERS[price_type]
+    assert wide.parameters['depth'] == 4
     assert out.data['parameters'] == {'delta': DELTA, 'depth': DEPTH, 'type': price_type,
                                       'end_points': end_points, 'pivot_legs': PIVOT_LEGS}
 

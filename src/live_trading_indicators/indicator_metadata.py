@@ -75,6 +75,7 @@ _LOWER_TIMEFRAME_RULES = {
         TIMEFRAME_NAMES_INTRADAY,
         relations=_relation('timeframe_low', CALL_TIMEFRAME, op='divides')),
     'bars_on_bins': _integer(
+        minimum=1,
         relations=_relation('bars_on_bins', 'timeframe_low', CALL_TIMEFRAME, op='two_bins_min')),
 }
 
@@ -194,7 +195,7 @@ _PARAMETER_RULES = {
         'value': _choice(VALUE_FIELDS),
     },
     'RSI': {'period': _integer(), 'ma_type': _choice(MA_TYPE_NAMES), 'value': _choice(VALUE_FIELDS)},
-    'SMA': {'period': _integer(), 'value': _choice(VALUE_FIELDS)},
+    'SMA': {'period': _integer(minimum=1), 'value': _choice(VALUE_FIELDS)},
     'StdDev': {'period': _integer(minimum=1), 'value': _choice(VALUE_FIELDS), 'ddof': _integer(enum=[0, 1])},
     'StochRSI': {
         'period_rsi': _integer(minimum=1),

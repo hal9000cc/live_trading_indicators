@@ -78,7 +78,9 @@ INCLUSIVE_MINIMUM = {
     ('CHOP', 'period'): 2, ('CMF', 'period'): 1, ('DonchianChannels', 'period'): 1,
     ('FibonacciRetracement', 'deviation'): 0, ('FibonacciRetracement', 'pivot_legs'): 2,
     ('HV', 'period'): 1, ('MOM', 'period'): 1,
+    ('OHLCVM', 'bars_on_bins'): 1, ('VolumeClusters', 'bars_on_bins'): 1,
     ('PPO', 'period_short'): 1, ('PPO', 'period_long'): 1, ('PPO', 'period_signal'): 0,
+    ('SMA', 'period'): 1,
     ('StdDev', 'period'): 1,
     ('StochRSI', 'period_rsi'): 1, ('StochRSI', 'period_stoch'): 1, ('StochRSI', 'smooth_k'): 1,
     ('StochRSI', 'smooth_d'): 0,
@@ -89,8 +91,8 @@ INCLUSIVE_MINIMUM = {
 EXCLUSIVE_MINIMUM = {('BollingerBands', 'deviation_up'): 0, ('BollingerBands', 'deviation_down'): 0,
                      ('HV', 'bars_per_year'): 0}
 
-# A rejected value and a legal value for every inclusive bound, with the companion settings the
-# other rules of the same indicator require.
+# A rejected value and a legal value for every inclusive bound that the single-series offline pool
+# can express, with the companion settings the other rules of the same indicator require.
 BOUND_CASES = [
     ('AC', 'period_fast', 0, {'period_fast': 1, 'period_slow': 6}),
     ('AC', 'period_slow', 0, {'period_fast': 1, 'period_slow': 2}),
@@ -111,6 +113,7 @@ BOUND_CASES = [
     ('PPO', 'period_short', 0, {'period_short': 1}),
     ('PPO', 'period_long', 0, {'period_short': 1, 'period_long': 2}),
     ('PPO', 'period_signal', -1, {'period_signal': 0}),
+    ('SMA', 'period', 0, {'period': 1}),
     ('StdDev', 'period', 0, {'period': 1}),
     ('StochRSI', 'period_rsi', 0, {'period_rsi': 1}),
     ('StochRSI', 'period_stoch', 0, {'period_stoch': 1}),
@@ -146,8 +149,12 @@ BASE_ARGUMENTS = {
 }
 
 # A lower timeframe aggregates a second series, so these two are covered against a dedicated source
-# in tests/drawing_metadata/test_public_metadata.py instead of the single-series offline pool.
+# in tests/drawing_metadata/test_public_metadata.py instead of the single-series offline pool. Their
+# own bounds are exercised there too: the divisor of both is checked below 1 and on it with a real
+# 1h/1m and 1M/1d pair in tests/core/test_indicator_bounds.py.
 NEEDS_A_LOWER_TIMEFRAME = ('OHLCVM', 'VolumeClusters')
+
+LOWER_TIMEFRAME_MINIMUM = {key for key in INCLUSIVE_MINIMUM if key[0] in NEEDS_A_LOWER_TIMEFRAME}
 
 MISSING = object()
 
@@ -600,18 +607,21 @@ def test_the_catalog_claims_exactly_these_bounds():
 
     assert inclusive == INCLUSIVE_MINIMUM
     assert exclusive == EXCLUSIVE_MINIMUM
-    assert {(name, argument) for name, argument, _, _ in BOUND_CASES} == set(INCLUSIVE_MINIMUM)
+    asserted = {(name, argument) for name, argument, _, _ in BOUND_CASES} | set(LOWER_TIMEFRAME_MINIMUM)
+    assert asserted == set(INCLUSIVE_MINIMUM)
+    assert {name for name, _ in LOWER_TIMEFRAME_MINIMUM} == set(NEEDS_A_LOWER_TIMEFRAME)
 
 
 @pytest.mark.parametrize(('name', 'argument', 'rejected', 'legal'), BOUND_CASES)
 def test_declared_minimum_matches_the_public_check(pool, name, argument, rejected, legal):
+    # One merged call form: the case has to be able to replace the companion argument of the base.
     base = dict(BASE_ARGUMENTS.get(name, {}))
 
     with pytest.raises(lti.LTIExceptionBadParameterValue) as error:
-        getattr(pool, name)(**base, **{argument: rejected})
+        getattr(pool, name)(**{**base, argument: rejected})
     assert argument in str(error.value)
 
-    getattr(pool, name)(**base, **legal)
+    getattr(pool, name)(**{**base, **legal})
 
 
 @pytest.mark.parametrize(('name', 'argument'), sorted(EXCLUSIVE_MINIMUM))

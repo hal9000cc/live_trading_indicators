@@ -58,9 +58,19 @@ present on disk are left untouched and may be removed by the user.
   `out.parameters` together with `delta`, `depth` and `end_points`: the classic result reports
   `pivot_legs=None`, and a confirmed result keeps the accepted integer. `ZigZag(**out.parameters)`
   reproduces the original call, so a `ZigZag(type='close')` result no longer replays as `high_low`.
-  Consumers that compare the dictionary as a whole see the two new keys, and a chart subtitle built
-  from it now shows `type` and `pivot_legs` too. See
+  Both modes add `type`; classic results also add `pivot_legs=None`. Confirmed results already
+  included the selected `pivot_legs` in 2.0.0. Consumers comparing whole dictionaries and chart
+  subtitles built from them will see the additional fields. See
   [Repeating a calculation from out.parameters](#repeating-a-calculation-from-outparameters).
+- **Lower bound for bar-count windows.** `SMA.period` and the `bars_on_bins` of `OHLCVM` and
+  `VolumeClusters` count bars, so each of them accepts whole numbers of at least 1. An integer
+  below 1 now raises `LTIExceptionBadParameterValue` on the call itself, before the entry reads
+  quotes or divides. For example, `SMA(period=0)` reports
+  `Bad parameter value: period must be an integer of at least 1`. The
+  [indicator catalog](#reading-the-indicator-catalog) publishes the same limit as `"minimum": 1`
+  in the record of each of these three settings, so a settings form can refuse the value before
+  it calls. A positive divisor keeps its own rule: `bars_on_bins=60` for a `1h` candle built from
+  `1m` quotes leaves a single price interval and stays rejected.
 
 ## What’s new in 2.0.0
 
@@ -426,6 +436,12 @@ room for at least two bins). The reserved operand `timeframe` names the timefram
 setting: that is how `PivotPoints.pivot_timeframe` and the `timeframe_low` of `OHLCVM` and
 `VolumeClusters` are described.
 
+`bars_on_bins` of `OHLCVM` and `VolumeClusters` carries two limits that do not replace each other:
+`minimum` is the divisor itself, while `two_bins_min` counts the price intervals that divisor leaves
+inside the candle. A `1h` call over `1m` quotes divides sixty bars, so `1` and `5` are accepted and `60`
+is refused, because one interval is not enough. `SMA.period`, the required window of the simple moving
+average, publishes the same `minimum` of 1: a window always covers at least one bar.
+
 For `HV.bars_per_year`, `null_means` refers to an automatic annualization derived from that context,
 not a literal copy of its duration: keep `None` to request it (`1h` gives 8760 bars per year).
 Timeframe enums list canonical names, not every Python representation accepted by an entry.
@@ -496,8 +512,11 @@ A result may report a normalized value that names what it really used: `ADX(peri
 keeps the `smooth=14` window of the calculation, so the replay passes that value instead of `None`.
 Slices and copies of a result carry the dictionary of the original calculation; to reproduce a slice,
 repeat the full calculation and apply the same slice. Consumers that compare the whole dictionary
-should read settings by name: `ZigZag` now reports `type` and `pivot_legs`, and dictionaries stored
-from earlier versions have neither key.
+should account for the added fields: both `ZigZag` modes now include `type`, and classic results
+also include `pivot_legs=None`. Confirmed results already included the selected `pivot_legs` value
+in 2.0.0. When replaying a saved 2.0.0 result, keep any existing `pivot_legs` value and supply the
+original price source if it differed from `high_low`; an old dictionary does not recover that
+missing choice.
 
 ### Getting real-time data (the last 3 minutes on the 1m timeframe without an incomplete bar)
 To get real-time data, you **don't have to specify an end date**.
