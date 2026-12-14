@@ -90,7 +90,7 @@ present on disk are left untouched and may be removed by the user.
   Each publishes `"minimum": 1` in the [indicator catalog](#reading-the-indicator-catalog), and a
   Python or NumPy integer below 1, signed or unsigned, now raises
   `LTIExceptionBadParameterValue` before the pool reads quotes, prepares Range Bars or runs any
-  nested calculation. `MA(period=0)` and `RSI(period=0)`, which failed inside NumPy, and
+  nested calculation. `MA(period=0)`, `RSI(period=0)` and
   `MACD(period_short=12, period_long=26, period_signal=0)` all answer with the bound of their own
   setting, and a nested window keeps the public name: `Keltner(period_atr=0)` reports `period_atr`,
   and `ADX(period=0)` now reports `period`, not the substituted `smooth`. Some zero-window calls

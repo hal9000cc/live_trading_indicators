@@ -12,14 +12,17 @@ the zero `smooth_d` of `StochRSI`, the zero rolling lengths of `BBW`, signed off
 bounds and period relations of the other entries.
 """
 
+import importlib
 import re
+import sys
 from unittest.mock import Mock
+from uuid import uuid4
 
 import numpy as np
 import pytest
 
 import live_trading_indicators as lti
-from live_trading_indicators.exceptions import LTIExceptionBadParameterValue, LTIExceptionTooLittleData
+from live_trading_indicators.exceptions import LTIException, LTIExceptionBadParameterValue, LTIExceptionTooLittleData
 
 from support.source import LocalSource
 
@@ -172,7 +175,9 @@ SEEDED_AVERAGE_WINDOWS = [
 def test_seeded_average_kind_keeps_a_positive_window(local_frame, monkeypatch, name, setting, settings):
     pool = lti.Indicators(local_frame, print_log=False)
     accepted = getattr(pool, name)(**{**settings, setting: 1})
-    assert any(np.isfinite(accepted.data[field]).any() for field in accepted.series_names())
+    field = {'Awesome': 'awesome', 'MA': 'move_average', 'ADL': 'adl_smooth',
+             'ATR': 'atr', 'MACD': 'signal', 'RSI': 'rsi'}[name]
+    assert np.isfinite(accepted.data[field]).any(), 'the series affected by the window really calculated'
     refuse_quotes(pool, monkeypatch)
     with pytest.raises(LTIExceptionBadParameterValue) as error:
         getattr(pool, name)(**{**settings, setting: 0})
@@ -265,15 +270,16 @@ def test_the_bound_refuses_no_value_it_accepted_and_admits_no_new_one(local_fram
         pool.MA(period=5.0)
 
     out = pool.MA(period=True)
-    np.testing.assert_array_equal(out.move_average, pool.MA(period=1).move_average)
-    np.testing.assert_array_equal(pool.RSI(period=np.uint32(14)).rsi, pool.RSI(period=14).rsi)
+    reference = lti.Indicators(local_frame, print_log=False)
+    np.testing.assert_array_equal(out.move_average, reference.MA(period=1).move_average)
+    np.testing.assert_array_equal(pool.RSI(period=np.uint32(14)).rsi, reference.RSI(period=14).rsi)
 
     # A window wider than the bound never meets this guard on its way: an unsigned NumPy period
     # keeps exactly the answer of the accepted base, which for this convolution path is the
     # library's own data error, and that stays true here because nothing converted it.
-    with pytest.raises(Exception) as untouched:
+    with pytest.raises(LTIException, match=r'^Bad data length$') as untouched:
         pool.MA(period=np.uint64(3))
-    assert not isinstance(untouched.value, LTIExceptionBadParameterValue), 'the bound admitted a new refusal'
+    assert type(untouched.value) is LTIException, 'the bound admitted a new refusal'
 
 
 # --------------------------------------------------------------------------- the bound and above it
@@ -502,3 +508,70 @@ def test_the_range_bars_nested_window_names_the_original_setting(local_frame, mo
     message = str(error.value)
     assert 'period_atr' in message and 'period=' not in message, message
     assert_bound_diagnostic(error.value, 'period_atr')
+
+
+@pytest.fixture
+def custom_optional_windows(tmp_path, monkeypatch):
+    # A custom module may reuse built-in drawing and calculation helpers through import *.
+    # Its own optional window must not inherit the built-in module's parameter policy.
+    package_name = f'optional_windows_{uuid4().hex}'
+    package = tmp_path / package_name
+    package.mkdir()
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    source = '''from live_trading_indicators.indicators_set.MA import *
+
+def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period=0, value='close'):
+    quotes = indicators.OHLCV.full_data(symbol, timeframe)
+    values = quotes.data[value]
+    result = ma_calculate(values, period, MA_Type.sma) if period else values.copy()
+    return IndicatorData(dict(indicators=indicators, parameters=dict(period=period, value=value),
+        name=__name__.rsplit('.', 1)[-1], output_series=OUTPUT_SERIES, symbol=symbol,
+        timeframe=timeframe, time=quotes.time, move_average=result, allowed_nan=True), drawing=DRAWING)
+'''
+    for name in ('OptionalMA', 'MA'):
+        (package / f'{name}.py').write_text(source, encoding='utf-8')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        yield package_name + '.'
+    finally:
+        for name in tuple(sys.modules):
+            if name == package_name or name.startswith(package_name + '.'):
+                sys.modules.pop(name)
+
+
+@pytest.mark.parametrize('name', ['OptionalMA', 'MA'], ids=['distinct-name', 'shadows-builtin'])
+@pytest.mark.parametrize('range_axis', [False, True], ids=['time-bars', 'range-bars'])
+def test_custom_imported_declaration_keeps_its_own_optional_window(
+        local_frame, custom_optional_windows, name, range_axis):
+    module = importlib.import_module(custom_optional_windows + name)
+    assert module.POSITIVE_WINDOW_SETTINGS == ('period',), 'the inherited declaration is really present'
+    pool = lti.Indicators(local_frame, custom_indicators=custom_optional_windows, print_log=False)
+    target = pool.range_bars('sample', 1.0, timeframe_low='1h') if range_axis else pool
+    expected = target.OHLCV()
+    calculate = getattr(target, name)
+    default = calculate()
+    assert default.parameters == {'period': 0, 'value': 'close'}
+    for kwargs in ({'period': 0}, {'period': np.int64(0)}, default.parameters):
+        result = calculate(**kwargs)
+        np.testing.assert_array_equal(result.time, expected.time)
+        np.testing.assert_array_equal(result.move_average, expected.close)
+        assert result.parameters['period'] == 0
+        assert result.name == name
+    smoothed = calculate(period=3)
+    oracle = np.full(len(expected), np.nan)
+    oracle[2:] = np.convolve(expected.close, np.ones(3) / 3, mode='valid')
+    np.testing.assert_allclose(smoothed.move_average, oracle, rtol=1e-14, atol=1e-12, equal_nan=True)
+
+
+@pytest.mark.parametrize('range_axis', [False, True], ids=['time-bars', 'range-bars'])
+def test_missing_custom_module_keeps_the_builtin_window_guard(
+        local_frame, custom_optional_windows, monkeypatch, range_axis):
+    pool = lti.Indicators(local_frame, custom_indicators=custom_optional_windows, print_log=False)
+    target = pool.range_bars('sample', 1.0, timeframe_low='1h') if range_axis else pool
+    refuse_quotes(pool, monkeypatch)
+    if range_axis:
+        monkeypatch.setattr(target, '_rows', lambda *args, **kwargs: pytest.fail('prepared Range Bars rows'))
+    with pytest.raises(LTIExceptionBadParameterValue) as error:
+        target.RSI(period=0)
+    assert_bound_diagnostic(error.value, 'period')

@@ -1,6 +1,6 @@
 """The shared lower bound for the bar-count windows the indicator modules declare.
 
-An indicator marks its strictly positive windows in POSITIVE_WINDOW_SETTINGS; the name alone never
+A built-in indicator marks its strictly positive windows in POSITIVE_WINDOW_SETTINGS; the name alone never
 decides: the same word carries a different meaning across entries, and only the module knows which
 of its settings count bars. A pool checks exactly the declared names among the keyword arguments a
 public call supplied, before the cache, the quotes and any nested calculation are reached, and the
@@ -30,6 +30,11 @@ def check_positive_window(name, value):
 
 
 def check_declared_windows(indicator_module, indicator_kwargs):
+    # A custom module can inherit this attribute through `from ...MA import *` or define its
+    # own namesake. Only the selected built-in module owns the built-in parameter policy.
+    if getattr(indicator_module, '__package__', None) != f'{__package__}.indicators_set':
+        return
+
     # The pool protocol always carries the client settings as keyword arguments, so an omitted
     # setting keeps its signature default and no declared name is silently invented here.
     for name in getattr(indicator_module, 'POSITIVE_WINDOW_SETTINGS', ()):
