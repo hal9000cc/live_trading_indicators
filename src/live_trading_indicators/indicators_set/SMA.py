@@ -19,8 +19,9 @@ DRAWING = DrawingDeclaration({
 OUTPUT_SERIES = DRAWING.output_series()
 
 
-def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, period, value='close'):
+def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, **kwargs):
 
+    period = kwargs.get('period')
     is_integer = (isinstance(period, int)
                   or isinstance(period, np.integer) and period.dtype.kind in ('i', 'u'))
     if is_integer and period < 1:
@@ -28,7 +29,7 @@ def get_indicator_out(indicators, symbol, timeframe, time_begin, time_end, perio
 
     return indicators.get_indicator_out_cached(
         'SMA', _cached_calculation, symbol, timeframe,
-        {'period': period, 'value': value}, time_begin, time_end)
+        kwargs, time_begin, time_end)
 
 
 def _calculate(indicators, symbol, timeframe, out_for_grow, period, value='close'):

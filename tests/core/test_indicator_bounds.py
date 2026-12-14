@@ -243,6 +243,57 @@ def test_numpy_integer_sma_boundary_keeps_the_selected_row(local_frame, integer_
     np.testing.assert_array_equal(out.time, local_frame.time.to_numpy(dtype='datetime64[ms]'))
 
 
+def _sma_cache_target(local_frame, use_range_bars):
+    pool = lti.Indicators(local_frame, print_log=False)
+    return pool.range_bars('sample', 1.0, timeframe_low='1h') if use_range_bars else pool
+
+
+@pytest.mark.parametrize('use_range_bars', [False, True], ids=['plain', 'range-bars'])
+@pytest.mark.parametrize('first, second', [
+    pytest.param({'period': np.int64(5)}, {'period': 5, 'value': 'close'}, id='numpy-to-int-default'),
+    pytest.param({'period': 5}, {'period': np.int64(5), 'value': 'close'}, id='int-to-numpy-default'),
+    pytest.param({'period': 1}, {'period': True, 'value': 'close'}, id='int-to-bool-default'),
+    pytest.param({'period': 5, 'value': 'close'}, {'value': 'close', 'period': np.int64(5)},
+                 id='keyword-order'),
+])
+def test_sma_retains_parameter_types_for_distinct_keyword_forms(local_frame, use_range_bars, first, second):
+    target = _sma_cache_target(local_frame, use_range_bars)
+    target.SMA(**first)
+    out = target.SMA(**second)
+    cold = _sma_cache_target(local_frame, use_range_bars).SMA(**second)
+
+    assert type(out.parameters['period']) is type(second['period'])
+    np.testing.assert_array_equal(out.sma, cold.sma)
+    np.testing.assert_array_equal(out.time, cold.time)
+    repeated = target.SMA(**second)
+    assert type(repeated.parameters['period']) is type(second['period'])
+    assert np.shares_memory(out.sma, repeated.sma)
+
+
+@pytest.mark.parametrize('use_range_bars', [False, True], ids=['plain', 'range-bars'])
+@pytest.mark.parametrize('first, second', [
+    pytest.param({'period': 5}, {'period': 5.0, 'value': 'close'}, id='omitted-default'),
+    pytest.param({'period': 5, 'value': 'close'}, {'value': 'close', 'period': 5.0}, id='value-first'),
+    pytest.param({'value': 'close', 'period': 5}, {'period': 5.0, 'value': 'close'}, id='period-first'),
+])
+def test_sma_does_not_add_cache_hits_for_float_periods(local_frame, use_range_bars, first, second):
+    target = _sma_cache_target(local_frame, use_range_bars)
+    target.SMA(**first)
+    with pytest.raises(TypeError):
+        target.SMA(**second)
+
+
+@pytest.mark.parametrize('use_range_bars', [False, True], ids=['plain', 'range-bars'])
+def test_sma_preserves_the_legacy_equal_key_alias(local_frame, use_range_bars):
+    # Equal int/float keys with the same keyword form already shared the cache on the base.
+    # The local repair preserves that behavior rather than adding a new float restriction.
+    target = _sma_cache_target(local_frame, use_range_bars)
+    first = target.SMA(period=5)
+    out = target.SMA(period=5.0)
+    assert type(out.parameters['period']) is int
+    assert np.shares_memory(first.sma, out.sma)
+
+
 # --------------------------------------------------------- the divisor of both aggregating entries
 
 @pytest.mark.parametrize('warm', [False, True], ids=['cold-pool', 'warm-pool'])
