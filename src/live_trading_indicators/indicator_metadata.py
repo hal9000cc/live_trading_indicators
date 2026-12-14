@@ -2,7 +2,9 @@
 
 Signatures provide the parameter order and the exact defaults, drawing declarations provide the outputs,
 their units and their axis count, and this module adds only the constraints the public entries really
-apply. Descriptions come from the module docstring. Nothing here reads quotes or a configuration.
+apply. Descriptions come from the module docstring. The keyword `include_descriptions` of `metadata`
+appends the static English parameter hints of `indicator_descriptions`; plain calls never carry them.
+Nothing here reads quotes or a configuration.
 """
 
 from copy import deepcopy
@@ -11,6 +13,7 @@ import inspect
 
 from . import indicators_set
 from .drawing_metadata import OHLCV_DRAWING, OHLCV_OUTPUTS
+from .indicator_descriptions import PARAMETER_DESCRIPTIONS
 from .move_average import MA_Type
 from .timeframe import Timeframe
 
@@ -448,6 +451,7 @@ def _record(name):
 
 
 _catalog = None
+_catalog_with_descriptions = None
 
 
 def _get_catalog():
@@ -459,18 +463,61 @@ def _get_catalog():
     return _catalog
 
 
+def _described_record(record):
+    described = deepcopy(record)
+
+    hints = PARAMETER_DESCRIPTIONS.get(record['name'])
+    if hints is None:
+        raise AssertionError(f"{record['name']}: the hints table has no entry")
+
+    specs = described['parameter_specs']
+    if set(hints) != set(specs):
+        raise AssertionError(f"{record['name']}: hints {sorted(set(hints) ^ set(specs))} "
+                             f'diverged from the settings')
+
+    for parameter, spec in specs.items():
+        if 'description' in spec:
+            raise AssertionError(f"{record['name']}.{parameter}: schema v1 already carries a description")
+
+        text = hints[parameter]
+        if not isinstance(text, str) or not text.strip() or text != text.strip() or '\n' in text:
+            raise AssertionError(f'{record["name"]}.{parameter}: a hint must be one non-blank stripped line')
+        spec['description'] = text
+
+    return described
+
+
+def _get_described_catalog():
+    global _catalog_with_descriptions
+
+    if _catalog_with_descriptions is None:
+        _catalog_with_descriptions = {name: _described_record(record)
+                                      for name, record in _get_catalog().items()}
+
+    return _catalog_with_descriptions
+
+
 _NOT_SET = object()
 
 
-def metadata(name=_NOT_SET):
+def metadata(name=_NOT_SET, *, include_descriptions=False):
     """Describe every built-in indicator, or one of them by its exact name.
 
     The catalog is built on the first call and cached in memory; every answer is an independent
     copy, so a client may change what it received. No indicator pool, quote, calculation,
     configuration or network access is involved. An unknown name raises KeyError and any
     non-string name, `None` included, raises TypeError.
+
+    Pass `include_descriptions=True` to add one static English hint under
+    `parameter_specs[<name>]['description']` of every setting, in the full catalog and in a
+    single record alike. The key is appended last, so dropping it returns exactly the ordinary
+    schema v1 record; calls without the argument never carry hints. A value that is not a bool
+    raises TypeError.
     """
-    catalog = _get_catalog()
+    if not isinstance(include_descriptions, bool):
+        raise TypeError(f'include_descriptions must be a bool, got {type(include_descriptions).__name__}')
+
+    catalog = _get_described_catalog() if include_descriptions else _get_catalog()
 
     if name is _NOT_SET:
         return deepcopy(catalog)
