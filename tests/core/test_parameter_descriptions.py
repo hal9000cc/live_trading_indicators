@@ -9,6 +9,7 @@ claim checked here is re-read against a real small public call or against the ma
 import inspect
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 import subprocess
 import sys
@@ -106,7 +107,7 @@ def test_dropping_only_the_hints_restores_the_ordinary_catalog():
 
 
 def test_every_setting_gets_one_english_hint_after_the_machine_fields():
-    records = described()
+    records, base = described(), plain()
 
     assert list(records) == lti.indicators_list()
     assert len(records) == 46
@@ -115,7 +116,7 @@ def test_every_setting_gets_one_english_hint_after_the_machine_fields():
 
     for name, record in records.items():
         assert list(record) == list(RECORD_KEYS), name
-        assert record['description'] == plain()[name]['description'], name
+        assert record['description'] == base[name]['description'], name
 
         for argument, spec in record['parameter_specs'].items():
             text = spec['description']
@@ -123,8 +124,7 @@ def test_every_setting_gets_one_english_hint_after_the_machine_fields():
             assert text == text.strip() and '\n' not in text, (name, argument)
             assert text.isascii(), (name, argument)
             assert list(spec)[-1] == 'description', (name, argument)
-            assert list(spec)[:-1] == [key for key in SPEC_KEYS_V1 if key in spec] \
-                or set(list(spec)[:-1]) <= SPEC_KEYS_V1, (name, argument)
+            assert list(spec)[:-1] == list(base[name]['parameter_specs'][argument]), (name, argument)
 
 
 def test_the_hint_is_the_only_added_key_in_every_mode():
@@ -296,7 +296,7 @@ def test_the_bars_on_bins_hint_counts_the_intervals_of_the_real_grid():
 
 
 def test_the_off_switches_described_for_zero_and_none_are_the_public_behavior():
-    pool = lti.Indicators(Path(__file__).parent and default_frame(), print_log=False)
+    pool = lti.Indicators(default_frame(), print_log=False)
 
     hints = described()
     assert '0 turns signal and hist off' in hints['PPO']['parameter_specs']['period_signal']['description']
@@ -324,6 +324,12 @@ def test_the_signed_offset_hints_follow_the_public_shift():
     np.testing.assert_array_equal(shifted[:-2], base[2:])
     assert np.isnan(shifted[-2:]).all()
 
+    channel = pool.DonchianChannels(period=14, offset=0)
+    moved = pool.DonchianChannels(period=14, offset=1)
+    for field in channel.series_names():
+        np.testing.assert_array_equal(moved.data[field][1:], channel.data[field][:-1])
+        assert np.isnan(moved.data[field][0])
+
 
 def test_the_minimum_one_hint_matches_the_refused_and_the_smallest_call():
     pool = lti.Indicators(default_frame(), print_log=False)
@@ -349,6 +355,118 @@ def default_frame(rows=96):
         'low': np.minimum(opening, closing) - 2, 'close': closing,
         'volume': 10.0 + i % 7,
     })
+
+
+def test_pivot_hint_puts_call_bars_inside_the_previous_pivot_period():
+    hint = described()['PivotPoints']['parameter_specs']['pivot_timeframe']['description']
+    assert 'previous closed candle' in hint
+    assert 'call bars must fit inside each pivot period' in hint
+    assert 'equal timeframes are allowed' in hint
+    pool = lti.Indicators(default_frame(), print_log=False)
+    for timeframe in ('1h', '1d'):
+        assert np.isfinite(pool.PivotPoints(pivot_timeframe=timeframe).p).any()
+    with pytest.raises(lti.LTIExceptionBadParameterValue):
+        pool.PivotPoints(pivot_timeframe='5m')
+
+
+@pytest.mark.parametrize('name,unit', [
+    ('BBTrend', 'percent'), ('BBW', 'percent'), ('PPO', 'percent'), ('TRIX', 'percent'),
+    ('RSI', 'index'), ('StochRSI', 'index'),
+])
+def test_selecting_volume_does_not_change_percent_or_index_units(name, unit):
+    record = lti.metadata(name, include_descriptions=True)
+    assert 'Output units are listed separately' in record['parameter_specs']['value']['description']
+    assert all(field['unit'] == unit for field in record['output_series'])
+    frame = default_frame(192)
+    scaled = frame.copy()
+    scaled['volume'] *= 10
+    settings = {'period': 14} if name in ('TRIX', 'RSI') else {}
+    left = getattr(lti.Indicators(frame, print_log=False), name)(value='volume', **settings)
+    right = getattr(lti.Indicators(scaled, print_log=False), name)(value='volume', **settings)
+    for field in left.series_names():
+        assert np.isfinite(left.data[field]).any()
+        np.testing.assert_allclose(left.data[field], right.data[field], rtol=1e-10, atol=1e-10)
+
+
+def test_bollinger_value_hint_does_not_assign_input_units_to_z_score():
+    record = lti.metadata('BollingerBands', include_descriptions=True)
+    fields = {field['name']: field for field in record['output_series']}
+    assert fields['mid_line']['source_parameter'] == 'value'
+    assert fields['z_score']['unit'] == 'index'
+    assert 'Output units are listed separately' in record['parameter_specs']['value']['description']
+    frame = default_frame()
+    scaled = frame.copy()
+    scaled['volume'] *= 10
+    left = lti.Indicators(frame, print_log=False).BollingerBands(value='volume')
+    right = lti.Indicators(scaled, print_log=False).BollingerBands(value='volume')
+    np.testing.assert_allclose(right.mid_line, 10 * left.mid_line, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(right.z_score, left.z_score, rtol=1e-12, atol=1e-12)
+
+
+def test_calendar_bin_hint_uses_the_shortest_complete_period(monkeypatch, lti_environment):
+    from support.source import LocalSource
+    from core.test_indicator_bounds import daily_rows, SYMBOL
+
+    source = LocalSource([{(SYMBOL, '1d'): daily_rows(60)}], history_start='2024-02-01')
+    pool = lti.Indicators(source.install(monkeypatch), '2024-02-01', '2024-03-31',
+                          quotation_database=str(lti_environment.work / 'hints-calendar.sqlite'),
+                          print_log=False)
+    with closing(pool.source_data.sql_bars_cache.sl3base):
+        result = pool.VolumeClusters(SYMBOL, '1M', timeframe_low='1d', bars_on_bins=5)
+        peak = pool.OHLCVM(SYMBOL, '1M', timeframe_low='1d', bars_on_bins=5)
+        # February and March contain 29 and 31 daily bars, but both rows share five bins.
+        assert result.clusters_volume.shape == (2, min(29, 31) // 5)
+        assert result.clusters_price.shape == (2, 6)
+        np.testing.assert_array_equal(peak.mv_price, result.mv_price)
+    for name in ('OHLCVM', 'VolumeClusters'):
+        specs = described()[name]['parameter_specs']
+        assert 'Fixed-duration' in specs['timeframe_low']['description']
+        assert '1d' in specs['timeframe_low']['enum']
+        assert 'minimum lower-bar count' in specs['bars_on_bins']['description']
+
+
+def test_zigzag_hints_do_not_promise_spacing_or_confirmation_by_threshold_alone():
+    specs = described()['ZigZag']['parameter_specs']
+    assert 'does not guarantee spacing' in specs['depth']['description']
+    classic = closes_pool([100, 110] * 6).ZigZag(type='close', depth=5)
+    highs = np.flatnonzero(classic.pivot_types == 1)
+    assert (np.diff(highs) < 5).any()
+    assert 'threshold alone does not confirm' in specs['delta']['description']
+    prefix = [95, 96, 97, 98, 99, 100, 99.9, 99.8, 99.6, 99.5]
+    falling = closes_pool(prefix + [98, 97, 96, 95, 94, 93]).ZigZag(type='close', pivot_legs=10, delta=.02)
+    rising = closes_pool(prefix + [98, 99, 100, 101, 102, 103]).ZigZag(type='close', pivot_legs=10, delta=.02)
+    assert np.isnan(falling.pivot_lows[10])
+    assert rising.pivot_lows[10] == 98
+
+
+def test_uo_window_names_are_weights_not_order_constraints():
+    specs = described()['UO']['parameter_specs']
+    pool = lti.Indicators(default_frame(), print_log=False)
+    for key, weight in [('period_fast', 4), ('period_mid', 2), ('period_slow', 1)]:
+        assert f'weight {weight}' in specs[key]['description']
+        assert 'any order or be equal' in specs[key]['description']
+    assert np.isfinite(pool.UO(period_fast=28, period_mid=14, period_slow=7).uo).any()
+    assert np.isfinite(pool.UO(period_fast=7, period_mid=7, period_slow=7).uo).any()
+
+
+def test_aroon_and_ac_hints_name_the_actual_price_windows():
+    assert 'period + 1 bars' in described()['Aroon']['parameter_specs']['period']['description']
+    # The oldest of three bars wins for period=2, not the newest of the last two.
+    assert closes_pool([110, 101, 102]).Aroon(period=2).up[2] == 0
+    ac = described()['AC']['parameter_specs']
+    assert all('median price' in ac[key]['description'] for key in ('period_fast', 'period_slow'))
+    pool = lti.Indicators(default_frame(), print_log=False)
+    quotes = pool.OHLCV()
+    median = (quotes.high + quotes.low) / 2
+    fast = np.full(len(median), np.nan)
+    slow = fast.copy()
+    fast[1:] = np.convolve(median, np.ones(2) / 2, mode='valid')
+    slow[3:] = np.convolve(median, np.ones(4) / 4, mode='valid')
+    awesome = fast - slow
+    signal = np.full(len(median), np.nan)
+    signal[1:] = (awesome[:-1] + awesome[1:]) / 2
+    np.testing.assert_allclose(pool.AC(period_fast=2, period_slow=4, period_signal=2).ac,
+                               awesome - signal, rtol=1e-12, atol=1e-12)
 
 
 # ------------------------------------------------------------------ lazy and offline

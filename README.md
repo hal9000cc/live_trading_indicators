@@ -505,7 +505,8 @@ and copies preserve the same behavior.
 `lti.indicators_list()` and `lti.help(mode)` remain available, and the headline of every help entry is
 exactly the signature of its catalog record.
 
-Ordinary calls publish machine fields only. Pass the keyword `include_descriptions=True` when a form
+In ordinary calls, `parameter_specs` publishes machine fields without parameter hints; the record
+already has its indicator-level `description`. Pass `include_descriptions=True` when a form
 wants a short English hint beside each setting: every entry of `parameter_specs` then carries a
 non-empty `description` with the meaning, the unit and the special values of that setting, while the
 rest of the record stays exactly as above.
@@ -522,18 +523,21 @@ print(json.dumps(record['parameter_specs']['delta'], indent=2))
 {
   "type": "number",
   "default": 0.02,
-  "description": "Reversal threshold given as a fraction of the price: 0.02 means 2%, so a move of 0.02 * price forms or confirms a leg."
+  "description": "Reversal threshold as a fraction of the reference pivot price: 0.02 means 2%. In confirmed mode a local extremum must also pass the side-window checks; the threshold alone does not confirm a corner."
 }
 ```
 
 `ZigZag.pivot_legs=10` asks for `k = max(2, pivot_legs // 2)`, five bars on each side of a confirmed
 corner, and `bars_on_bins=5` of `OHLCVM` or `VolumeClusters` divides the lower bars of a candle, so a
-`1h` call over `1m` quotes keeps `60 // 5 = 12` price intervals; the hints say so next to the same
+fixed-duration `1h` call over `1m` quotes keeps `60 // 5 = 12` price intervals. Calendar call periods
+share a bin count based on the shortest complete included period: February and March 2024 over `1d`
+with divisor 5 both have `29 // 5 = 5` intervals. Daily lower quotes are supported too; a lower calendar
+timeframe is not. The hints appear next to the same
 `minimum` and `relations` you already see without the keyword. Drop the new keys and the extended
 answer is the ordinary catalog again, in the same order and with the same values and types.
 
-A hint is reference text for people, never a rule: validation and calculation keep using the machine
-fields, and neither `when` nor `null_means` consults a description. A reader must therefore treat the
+A hint is reference text for people, never a rule. Clients can use the machine fields to build forms;
+the library's validators and calculations do not read these descriptions or the catalog. A reader treats the
 hint as optional, because a catalog from an older release or from a peer library may carry none:
 
 ```python
@@ -543,7 +547,7 @@ for name, spec in record['parameter_specs'].items():
 ```
 
 Both `lti.metadata()` and `lti.metadata(name)` accept the keyword, every answer is an independent
-copy like any other, a value that is not a bool raises `TypeError`, and building the hints reads no
+copy like any other, a non-bool `include_descriptions` raises `TypeError`, and building the hints reads no
 quotes, no configuration and no network.
 
 ### Repeating a calculation from out.parameters

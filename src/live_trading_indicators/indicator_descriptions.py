@@ -13,24 +13,28 @@ def _ma_kind(use):
 
 
 def _source_field(use):
-    return (f'Which OHLCV field feeds {use}; the unit of the result follows this choice, '
-            'and the default reads the closing price.')
+    return (f'Which OHLCV field feeds {use}; the default reads the closing price. '
+            'Output units are listed separately for each result series.')
 
 
 _VALUE = _source_field('the indicator')
 
 # The two aggregating indicators share one meaning for these settings, so they share one text.
-TIMEFRAME_LOW = ('Timeframe aggregated into every candle of the call; only intraday names apply and the call '
-                 'timeframe must contain it a whole number of times.')
-BARS_ON_BINS = ('Divisor that turns the aggregated lower bars into price intervals: a row keeps '
-                '(lower bars inside one call bar) // bars_on_bins intervals, so a 1h call over 1m quotes with 5 '
-                'gets 60 // 5 = 12; at least 1 and at least two intervals must remain.')
+TIMEFRAME_LOW = ('Fixed-duration lower timeframe from enum, including 1d and 1w, or its duration in '
+                 'milliseconds; it must fit the call timeframe on the UTC grid. Calendar lower periods '
+                 'are not supported, and the requested lower data must be available.')
+BARS_ON_BINS = ('Divisor of the lower-bar count, at least 1. For a fixed-duration call bar, the number of '
+                'price intervals is (lower bars inside one call bar) // bars_on_bins: 1h over 1m with 5 '
+                'gets 60 // 5 = 12. Calendar call bars use the minimum lower-bar count among complete '
+                'included periods, divided by bars_on_bins, for a common width across returned rows; '
+                'at least two intervals must remain.')
 
 PARAMETER_DESCRIPTIONS = {
     'AC': {
-        'period_fast': 'Bars of the fast average of the momentum line whose own average is subtracted; at '
+        'period_fast': 'Bars of the fast simple average of median price, (high + low) / 2; at '
                        'least 1 and the value must stay below period_slow.',
-        'period_slow': 'Bars of the slow average of the momentum line that builds the Awesome component; at least 1.',
+        'period_slow': 'Bars of the slow simple average of median price, (high + low) / 2; at least 1. '
+                       'Subtracting it from the fast average gives the Awesome component.',
         'period_signal': 'Bars of the simple moving average subtracted from Awesome to obtain AC; at least 1.',
     },
     'ADL': {
@@ -48,12 +52,14 @@ PARAMETER_DESCRIPTIONS = {
         'ma_type': _ma_kind('the true-range smoothing'),
     },
     'Aroon': {
-        'period': 'Bars of the window in which the ages of the highest high and the lowest low are measured.',
+        'period': 'Number of previous bars searched together with the current bar for the highest high '
+                  'and the lowest low: the search contains period + 1 bars.',
     },
     'Awesome': {
-        'period_fast': 'Bars of the fast average of the median price; at least 1 and the value must stay below '
-                       'period_slow.',
-        'period_slow': 'Bars of the slow average of the median price; at least 1.',
+        'period_fast': 'Window of the fast average of median price; it must stay below period_slow. '
+                       'The selected moving-average kind determines its accepted window values.',
+        'period_slow': 'Window of the slow average of median price; it must exceed period_fast. '
+                       'The selected moving-average kind determines its accepted window values.',
         'ma_type_fast': _ma_kind('the fast average'),
         'ma_type_slow': _ma_kind('the slow average'),
         'normalized': 'True divides the oscillator by the current median price and reports a fraction of it '
@@ -152,7 +158,9 @@ PARAMETER_DESCRIPTIONS = {
         'value': _source_field('both averages'),
     },
     'MFI': {
-        'period': 'Bars of the window that weights the typical price by money flow.',
+        'period': 'Bars over which positive and negative raw money flows are summed. Each raw flow is '
+                  'typical price, (high + low + close) / 3, multiplied by volume; its sign follows '
+                  'the change in typical price.',
     },
     'MOM': {
         'period': 'Bars between the two values of the selected field that are compared; at least 1.',
@@ -174,13 +182,15 @@ PARAMETER_DESCRIPTIONS = {
         'value': _source_field('both averages'),
     },
     'ParabolicSAR': {
-        'start': 'Acceleration added per new extreme point when a trend begins; must stay at or below maximum.',
+        'start': 'Initial acceleration factor, also restored when the trend reverses; it must stay at or '
+                 'below maximum. New extreme points increase the factor by increment.',
         'maximum': 'Ceiling the acceleration factor climbs to; must not fall below start.',
         'increment': 'Amount added to the acceleration factor at every new extreme point of a trend.',
     },
     'PivotPoints': {
-        'pivot_timeframe': 'Timeframe of the closed candle whose high, low and close produce the levels; whole '
-                           'bars of it must fit inside one bar of the call timeframe on the UTC grid.',
+        'pivot_timeframe': 'Timeframe of the previous closed candle whose high, low and close produce the '
+                           'levels. Whole call bars must fit inside each pivot period on the UTC grid; '
+                           'equal timeframes are allowed, for example 1h calls accept 1h or 1d pivots.',
     },
     'ROC': {
         'period': 'Bars between the two values of the selected field that form the rate of change.',
@@ -230,9 +240,12 @@ PARAMETER_DESCRIPTIONS = {
         'value': _source_field('the triple-smoothed series'),
     },
     'UO': {
-        'period_fast': 'Bars of the shortest money-flow momentum window; at least 1.',
-        'period_mid': 'Bars of the middle money-flow momentum window; at least 1.',
-        'period_slow': 'Bars of the longest money-flow momentum window; at least 1.',
+        'period_fast': 'Bars of the buying-pressure to true-range sums whose ratio has weight 4; at least 1. '
+                       'The three windows may have any order or be equal.',
+        'period_mid': 'Bars of the buying-pressure to true-range sums whose ratio has weight 2; at least 1. '
+                      'The three windows may have any order or be equal.',
+        'period_slow': 'Bars of the buying-pressure to true-range sums whose ratio has weight 1; at least 1. '
+                       'The three windows may have any order or be equal.',
     },
     'VWAP': {},
     'VWMA': {
@@ -256,10 +269,11 @@ PARAMETER_DESCRIPTIONS = {
         'period': 'Bars of the high-low range the close position is measured inside.',
     },
     'ZigZag': {
-        'delta': 'Reversal threshold given as a fraction of the price: 0.02 means 2%, so a move of 0.02 * price '
-                 'forms or confirms a leg.',
-        'depth': 'Minimum bars between corners of the same kind in the classic mode; the parameter applies only '
-                 'while pivot_legs is not set.',
+        'delta': 'Reversal threshold as a fraction of the reference pivot price: 0.02 means 2%. In confirmed mode '
+                 'a local extremum must also pass the side-window checks; the threshold alone does not '
+                 'confirm a corner.',
+        'depth': 'Window used to search for an extremum when updating a classic corner; it does not guarantee '
+                 'spacing between corners and applies only while pivot_legs is not set.',
         'type': 'Price row used for the corners; all five choices calculate both with pivot_legs=None and with '
                 'pivot_legs set.',
         'end_points': 'True keeps the unfinished corner at the end of the history as a pivot; the parameter '
