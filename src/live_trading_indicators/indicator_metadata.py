@@ -175,7 +175,7 @@ _PARAMETER_RULES = {
         'period_long': _integer(minimum=1, relations=_relation('period_long', 'period_short', op='gt')),
         'period_signal': _integer(minimum=0),
         'ma_type': _choice(MA_TYPE_NAMES),
-        'ma_type_signal': _choice(MA_TYPE_NAMES),
+        'ma_type_signal': _choice(MA_TYPE_NAMES, when=_when('period_signal', 'gt', 0)),
         'value': _choice(VALUE_FIELDS),
     },
     'ParabolicSAR': {
@@ -225,7 +225,7 @@ _PARAMETER_RULES = {
         'period_long': _integer(),
         'ma_type': _choice(MA_TYPE_NAMES),
     },
-    'WMA': {'period': _integer(), 'value': _choice(VALUE_FIELDS)},
+    'WMA': {'period': _integer(minimum=1), 'value': _choice(VALUE_FIELDS)},
     'WilliamsR': {'period': _integer()},
     'ZigZag': {
         'delta': _number(),

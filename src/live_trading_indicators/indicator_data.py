@@ -21,6 +21,18 @@ def extra_module(module_name):
     return module
 
 
+class _SeriesNames:
+    """Keep the new method from shadowing an existing custom result field."""
+
+    def __init__(self, method):
+        self._method = method
+
+    def __get__(self, result, result_type=None):
+        if result is not None and 'series_names' in result.data:
+            return result.data['series_names']
+        return self._method.__get__(result, result_type)
+
+
 class TimeframeData:
 
     _drawing = UNDECLARED_DRAWING
@@ -257,12 +269,13 @@ class TimeframeData:
     def data_keys(self):
         return [key for key, value in self.data.items() if type(value) == np.ndarray]
 
+    @_SeriesNames
     def series_names(self):
         """Names of the numeric arrays this result carries, in data order.
 
         The time axis is not a series. Undeclared fields of a custom indicator are listed like every
-        other numeric field, and a slice or a copy describes its own result. A custom indicator must
-        not name a field after a result method, because attribute lookup finds the method first.
+        other numeric field, and a slice or a copy describes its own result. An existing field named
+        series_names retains attribute access; call type(result).series_names(result) in that case.
         """
         time_len = len(self.data['time'])
         return [name for name, values in self.data.items()

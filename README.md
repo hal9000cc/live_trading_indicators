@@ -388,7 +388,7 @@ same holds for the `**kwargs` of `OHLCV`. A parameter with no `default` key is r
 
 | Field | Meaning |
 | --- | --- |
-| `type` | `boolean`, `integer`, `number`, `string` or `timeframe`: an `enum` name or a `Timeframe` member |
+| `type` | `boolean`, `integer`, `number`, `string` or `timeframe`: the latter lists canonical names for the form |
 | `default` | the literal of the real call signature; absent for a required argument |
 | `nullable` | `None` is accepted, and `null_means` says what it resolves to |
 | `enum` | the literals this parameter accepts |
@@ -403,18 +403,31 @@ counts as present. `null_means` is a substitution rather than a condition: an om
 inherits the `period` window, and an omitted `BollingerBands.deviation_up` inherits `deviation`, while
 both bands keep their own multiplier when you set them.
 
+`PPO.ma_type_signal` affects the calculation only when `period_signal > 0`, although its value is
+validated in both modes. `ZigZag.type` lists all five price choices: use `type='high_low'` when
+`pivot_legs=None`; `open`, `high`, `low` and `close` work only with `pivot_legs` set. These are limits
+of the existing calculation paths, not changes to their accepted arguments.
+
 A `relations` entry holds its operands and one operator: `lt`, `lte`, `gt`, `divides` (a whole
 multiple), `nests` (whole bars inside one period on the UTC grid) and `two_bins_min` (the window leaves
 room for at least two bins). The reserved operand `timeframe` names the timeframe of the call, never a
 setting: that is how `PivotPoints.pivot_timeframe` and the `timeframe_low` of `OHLCVM` and
 `VolumeClusters` are described.
 
+For `HV.bars_per_year`, `null_means` refers to an automatic annualization derived from that context,
+not a literal copy of its duration: keep `None` to request it (`1h` gives 8760 bars per year).
+Timeframe enums list canonical names, not every Python representation accepted by an entry.
+`PivotPoints.pivot_timeframe` accepts a name or `Timeframe` member; `OHLCVM` and `VolumeClusters`
+also accept millisecond durations for `timeframe_low`, such as `60000` for `1m`.
+
 In `output_series`, `name`, `type` and `range` keep the format of `out.output_series`. `rank` is the
 number of axes a field carries: `1` for a series and `2` for the price edges and volumes of
 `VolumeClusters`. A field whose unit follows a setting publishes `source_parameter` instead of `unit`,
 so the moving average measures volume with `value='volume'` and price with the default `close`.
 
-A client can predict the result fields and then compare them with a real calculation:
+A client can predict the result fields and then compare them with a real calculation. This example
+uses an offline pool `indicators` created with `lti.Indicators(dataframe)`; an online pool instead
+requires a symbol and timeframe in the indicator call:
 
 ```python
 record = lti.metadata('PPO')
@@ -441,8 +454,9 @@ assert sorted(out.series_names()) == sorted(promised)
 `series_names()` returns the numeric fields a result actually carries, in the order of `out.data` and
 without the time axis. It is available on full results, slices and copies, and it matches the `series`
 keys of [reading drawing metadata](#reading-drawing-metadata). A custom indicator adds its own numeric
-fields to the same list; do not name a result field after a result method, because the method wins the
-attribute lookup.
+fields to the same list. If an existing custom field is itself named `series_names`, attribute access
+still returns that field; use `type(out).series_names(out)` to call the method in that case. Slices
+and copies preserve the same behavior.
 
 `lti.indicators_list()` and `lti.help(mode)` remain available, and the headline of every help entry is
 exactly the signature of its catalog record.
@@ -597,7 +611,7 @@ print(lti.help())
 - VolumeOsc(period_short=5, period_long=10, ma_type='ema') - Volume oscillator. Requires `period_short < period_long`.
 - WilliamsR(period=14) - Williams %R oscillator.
 - WMA(period=9, value='close') - Weighted moving average (Linear Weighted Moving Average, LWMA): last N observations weighted 1..N, oldest to newest.
-- ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None) - Zig-zag indicator (pivots).
+- ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None) - Zig-zag pivots: use type='high_low' when pivot_legs=None; all five type choices work with pivot_legs set.
 #### Supertrend renamed parameter and output series
 The Supertrend keyword argument `multipler` is spelled `multiplier` now, and the second output series
 `sumpertrend_mid` is named `supertrend_mid`. The numeric content of both series is unchanged. The old

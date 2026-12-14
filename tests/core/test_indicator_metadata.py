@@ -83,6 +83,7 @@ INCLUSIVE_MINIMUM = {
     ('StochRSI', 'period_rsi'): 1, ('StochRSI', 'period_stoch'): 1, ('StochRSI', 'smooth_k'): 1,
     ('StochRSI', 'smooth_d'): 0,
     ('UO', 'period_fast'): 1, ('UO', 'period_mid'): 1, ('UO', 'period_slow'): 1,
+    ('WMA', 'period'): 1,
     ('ZigZag', 'pivot_legs'): 2,
 }
 EXCLUSIVE_MINIMUM = {('BollingerBands', 'deviation_up'): 0, ('BollingerBands', 'deviation_down'): 0,
@@ -118,6 +119,7 @@ BOUND_CASES = [
     ('UO', 'period_fast', 0, {'period_fast': 1}),
     ('UO', 'period_mid', 0, {'period_mid': 1}),
     ('UO', 'period_slow', 0, {'period_slow': 1}),
+    ('WMA', 'period', 0, {'period': 1}),
     ('ZigZag', 'pivot_legs', 1, {'pivot_legs': 2}),
 ]
 
@@ -653,7 +655,7 @@ def test_adx_smooth_none_inherits_the_period(pool):
 
     for field in ('adx', 'p_di', 'm_di'):
         np.testing.assert_array_equal(inherited.data[field], explicit.data[field])
-    assert not np.array_equal(inherited.adx, other.adx)
+    assert not np.array_equal(inherited.adx, other.adx, equal_nan=True)
 
     spec = catalog()['ADX']['parameter_specs']['smooth']
     assert spec['null_means'] == {'parameter': 'period'}
@@ -672,7 +674,7 @@ def test_bollinger_bands_sides_inherit_the_general_deviation(pool):
 
     one_side = pool.BollingerBands(period=10, deviation=2, deviation_up=4)
     historical = pool.BollingerBands(period=10, deviation=2)
-    assert not np.array_equal(one_side.up_line, historical.up_line)
+    assert not np.array_equal(one_side.up_line, historical.up_line, equal_nan=True)
     np.testing.assert_array_equal(one_side.down_line, historical.down_line)
 
 
@@ -983,3 +985,64 @@ def test_no_catalog_series_hides_a_result_attribute():
 
     assert 'series_names' in reserved and 'data_keys' in reserved
     assert not series & reserved, series & reserved
+
+
+def test_custom_series_names_field_keeps_attribute_access(tmp_path, monkeypatch):
+    module = tmp_path / 'field_collision.py'
+    module.write_text(
+        'from live_trading_indicators import IndicatorData\n'
+        'def get_indicator_out(indicators, symbol, timeframe, out_for_grow):\n'
+        '    quotes = indicators.OHLCV.full_data(symbol, timeframe)\n'
+        '    return IndicatorData(dict(indicators=indicators, parameters={},\n'
+        '        name="field_collision", symbol=symbol, timeframe=timeframe,\n'
+        '        time=quotes.time, series_names=2 * quotes.close))\n'
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    indicators = lti.Indicators(frame(), custom_indicators='', print_log=False)
+    out = indicators.field_collision()
+    expected = 2 * indicators.OHLCV().close
+    try:
+        for part, values in ((out, expected), (out[:4], expected[:4]), (out.copy(), expected)):
+            assert part.series_names is part.data['series_names']
+            np.testing.assert_array_equal(part.series_names, values)
+            assert IndicatorData.series_names(part) == ['series_names']
+        ordinary = indicators.MA(period=5)
+        assert ordinary.series_names() == IndicatorData.series_names(ordinary) == ['move_average']
+    finally:
+        sys.modules.pop('field_collision', None)
+
+
+def test_ppo_signal_average_applies_only_when_signal_is_enabled(pool):
+    spec = catalog()['PPO']['parameter_specs']['ma_type_signal']
+    assert spec['when'] == {'parameter': 'period_signal', 'op': 'gt', 'value': 0}
+
+    off_sma = pool.PPO(period_signal=0, ma_type_signal='sma')
+    off_ema = pool.PPO(period_signal=0, ma_type_signal='ema')
+    assert off_sma.series_names() == off_ema.series_names() == ['ppo']
+    np.testing.assert_array_equal(off_sma.ppo, off_ema.ppo)
+    on_sma = pool.PPO(period_signal=9, ma_type_signal='sma')
+    on_ema = pool.PPO(period_signal=9, ma_type_signal='ema')
+    for field in ('signal', 'hist'):
+        assert not np.array_equal(on_sma.data[field], on_ema.data[field], equal_nan=True)
+    with pytest.raises(ValueError):
+        pool.PPO(period_signal=0, ma_type_signal='not-a-moving-average')
+
+
+def test_zigzag_type_description_identifies_the_classic_branch_limit():
+    record = catalog()['ZigZag']
+    assert record['parameter_specs']['type']['enum'] == ['high_low', 'open', 'high', 'low', 'close']
+    assert "type='high_low'" in record['description']
+    assert 'pivot_legs=None' in record['description']
+    assert 'all five' in record['description']
+
+
+@pytest.mark.parametrize(('pivot_legs', 'price_type'),
+                         [(None, 'high_low')] + [(10, name) for name in
+                          ('high_low', 'open', 'high', 'low', 'close')])
+def test_zigzag_documented_type_combinations_are_usable(pool, pivot_legs, price_type):
+    out = pool.ZigZag(pivot_legs=pivot_legs, type=price_type)
+    expected = {'pivots', 'pivot_types'}
+    if pivot_legs is not None:
+        expected |= {'pivot_highs', 'pivot_lows'}
+    assert set(out.series_names()) == expected
+    assert set(out.drawing_metadata()['series']) == expected

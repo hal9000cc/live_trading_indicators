@@ -1,10 +1,12 @@
 """ZigZag(delta=0.02, depth=1, type='high_low', end_points=False, pivot_legs=None)
-Zig-zag indicator (pivots).
+Zig-zag pivots: use type='high_low' when pivot_legs=None; all five type choices work with
+pivot_legs set.
 Return pivots prices and pivots types.
 Parameters:
     delta - fraction of the price change at which the corner is formed (float)
     depth - minimum distance pivots H-H and L-L
-    type - price values used for corners (can be 'high_low', 'close', 'open', 'high', 'low')
+    type - price values used for corners (can be 'high_low', 'close', 'open', 'high', 'low');
+        only 'high_low' works with pivot_legs=None, the other choices require pivot_legs
     end_points - if True, incomplete pivots will be formed at the end
     pivot_legs - if set, return only confirmed pivots: a corner needs max(2, pivot_legs // 2) bars
         on each side and is accepted in the TradingView/ZigZag order (first pivot is kept, an
