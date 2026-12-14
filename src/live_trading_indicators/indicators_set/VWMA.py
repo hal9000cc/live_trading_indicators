@@ -6,6 +6,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..exceptions import *
 
+# The weighted window counts bars.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'vwma': Output(source_parameter='value', legacy_type='price'),
 }, (

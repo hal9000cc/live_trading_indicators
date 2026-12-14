@@ -57,10 +57,10 @@ PARAMETER_DESCRIPTIONS = {
                   'and the lowest low: the search contains period + 1 bars.',
     },
     'Awesome': {
-        'period_fast': 'Window of the fast average of median price; it must stay below period_slow. '
-                       'The selected moving-average kind determines its accepted window values.',
-        'period_slow': 'Window of the slow average of median price; it must exceed period_fast. '
-                       'The selected moving-average kind determines its accepted window values.',
+        'period_fast': 'Bars of the fast average of median price; at least 1 for every moving-average kind, '
+                       'and the value must stay below period_slow.',
+        'period_slow': 'Bars of the slow average of median price; at least 1 for every moving-average kind, '
+                       'and the value must exceed period_fast.',
         'ma_type_fast': _ma_kind('the fast average'),
         'ma_type_slow': _ma_kind('the slow average'),
         'normalized': 'True divides the oscillator by the current median price and reports a fraction of it '

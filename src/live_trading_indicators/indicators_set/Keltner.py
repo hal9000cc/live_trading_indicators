@@ -4,6 +4,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output, PRICE_OUTPUT
 from ..move_average import ma_calculate, MA_Type
 
+# Both windows count bars, so the nested ATR is reported under its own period_atr.
+POSITIVE_WINDOW_SETTINGS = ('period', 'period_atr')
+
 DRAWING = DrawingDeclaration({
     'mid_line': PRICE_OUTPUT,
     'up_line': PRICE_OUTPUT,

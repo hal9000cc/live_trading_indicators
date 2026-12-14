@@ -83,6 +83,23 @@ present on disk are left untouched and may be removed by the user.
   alike, for building form tooltips next to the machine fields. Calls without the argument keep
   the ordinary schema v1 answer unchanged. See
   [reading the indicator catalog](#reading-the-indicator-catalog).
+- **Positive windows across the catalog.** Thirty-four more settings count bars:
+  the windows of `ADL`, `ADX`, `ATR`, `Aroon`, `Awesome`, `BBW`, `BollingerBands`, `CCI`,
+  `Chandelier`, `EMA`, `Ichimoku`, `Keltner`, `MA`, `MACD`, `MFI`, `ROC`, `RSI`, `Stochastic`,
+  `Supertrend`, `TEMA`, `TRIX`, `VWMA`, `VolumeOsc` and `WilliamsR`.
+  Each publishes `"minimum": 1` in the [indicator catalog](#reading-the-indicator-catalog), and a
+  Python or NumPy integer below 1, signed or unsigned, now raises
+  `LTIExceptionBadParameterValue` before the pool reads quotes, prepares Range Bars or runs any
+  nested calculation. `MA(period=0)` and `RSI(period=0)`, which failed inside NumPy, and
+  `MACD(period_short=12, period_long=26, period_signal=0)` all answer with the bound of their own
+  setting, and a nested window keeps the public name: `Keltner(period_atr=0)` reports `period_atr`,
+  and `ADX(period=0)` now reports `period`, not the substituted `smooth`. Some zero-window calls
+  previously returned values, including averages using `ema0`; they now raise the same early error.
+  The `0` in `ema0` names its first-value initialization, not a zero-length window. Positive-window
+  calculations keep their numbers, and an ordered pair keeps both rules with `1/2` as the smallest
+  valid call, `None` still switches off `ADL.ma_period` and inherits `ADX.smooth`, zero stays legal
+  for `PPO.period_signal`, `StochRSI.smooth_d` and both rolling lengths of `BBW`, signed offsets
+  remain unbounded, and stricter bounds such as `CHOP.period` of 2 keep their own answer.
 
 ## What’s new in 2.0.0
 
@@ -404,7 +421,7 @@ print(json.dumps(lti.metadata('ADL'), indent=2))
   "description": "Accumulation/distribution line.",
   "parameters": ["ma_period", "ma_type"],
   "parameter_specs": {
-    "ma_period": {"type": "integer", "nullable": true, "default": null},
+    "ma_period": {"type": "integer", "nullable": true, "default": null, "minimum": 1},
     "ma_type": {
       "type": "string",
       "default": "sma",
@@ -456,7 +473,10 @@ setting: that is how `PivotPoints.pivot_timeframe` and the `timeframe_low` of `O
 `minimum` is the divisor itself, while `two_bins_min` counts the price intervals that divisor leaves
 inside the candle. A `1h` call over `1m` quotes divides sixty bars, so `1` and `5` are accepted and `60`
 is refused, because one interval is not enough. `SMA.period`, the required window of the simple moving
-average, publishes the same `minimum` of 1: a window always covers at least one bar.
+average, publishes `minimum: 1`, as do the 34 additional positive-window settings listed above.
+Other existing bounds stay in place, including the minimum of 2 for `CHOP.period`. Signed offsets
+carry no bound, and a window documented to switch itself off publishes `0` instead, as
+`PPO.period_signal`, `StochRSI.smooth_d` and the rolling lengths of `BBW` do.
 
 For `HV.bars_per_year`, `null_means` refers to an automatic annualization derived from that context,
 not a literal copy of its duration: keep `None` to request it (`1h` gives 8760 bars per year).

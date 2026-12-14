@@ -12,6 +12,7 @@ from ..timeframe import *
 from .. import datasources
 from ..indicator_data import OHLCV_data
 from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE, TIME_UNITS_IN_ONE_SECOND
+from ..period_validation import check_declared_windows
 from ..datasources.history_bounds import EMPTY, MILLISECOND, UNKNOWN, known
 
 logger = logging.getLogger(__name__)
@@ -550,6 +551,10 @@ class Indicators:
 
     def get_indicator_out_raw(self, indicator_name, indicator_module, symbols, timeframe, indicator_kwargs, time_begin,
                           time_end):
+
+        # The declared bar-count windows are refused below 1 before the cache lookup,
+        # the first quote of any dependency and the first line of the calculation.
+        check_declared_windows(indicator_module, indicator_kwargs)
 
         no_cached = hasattr(indicator_module, 'no_cached') and indicator_module.no_cached
 

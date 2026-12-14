@@ -6,6 +6,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
+# The smoothing window counts true-range bars.
+POSITIVE_WINDOW_SETTINGS = ('smooth',)
+
 DRAWING = DrawingDeclaration({
     'tr': Output(unit='price', scale='atr', legacy_type='none'),
     'atr': Output(unit='price', scale='atr', legacy_type='none'),

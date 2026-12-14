@@ -6,6 +6,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
+# The channel window counts bars for the mean and the mean absolute deviation.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'cci': Output(scale='cci'),
 }, (

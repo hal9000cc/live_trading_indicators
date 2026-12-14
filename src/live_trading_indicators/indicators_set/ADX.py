@@ -15,6 +15,10 @@ from ..move_average import *
 # of different types. The numerical calculation still uses that cache below.
 no_cached = True
 
+# period is the directional-movement window. A substituted smooth keeps its own
+# positive guard in the entry below, so only the original argument is declared here.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'adx': Output(unit='index', scale='adx', bounds=(0, 100)),
     'p_di': Output(unit='index', scale='adx', bounds=(0, 100)),

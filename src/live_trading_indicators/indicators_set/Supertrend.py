@@ -5,6 +5,9 @@ from numba import njit
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 
+# The window serves both the nested ATR and the band reversal search.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'supertrend': PRICE_OUTPUT,
     'supertrend_mid': PRICE_OUTPUT,

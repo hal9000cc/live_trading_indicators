@@ -6,6 +6,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 from ..move_average import ma_calculate, MA_Type
 
+# The change reaches back over whole bars and the smoothing covers them too.
+POSITIVE_WINDOW_SETTINGS = ('period', 'ma_period')
+
 DRAWING = DrawingDeclaration({
     'roc': Output(scale='roc'),
     'smooth_roc': Output(scale='roc'),

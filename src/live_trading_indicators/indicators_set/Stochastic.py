@@ -6,6 +6,9 @@ from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 
+# All three windows count bars: the %K range, the first and the second smoothing.
+POSITIVE_WINDOW_SETTINGS = ('period', 'period_d', 'smooth')
+
 DRAWING = DrawingDeclaration({
     'oscillator': Output(unit='index', scale='stochastic', bounds=(0, 100)),
     'value_k': Output(unit='index', scale='stochastic', bounds=(0, 100)),

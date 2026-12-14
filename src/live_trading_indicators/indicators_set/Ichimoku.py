@@ -6,6 +6,9 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, PRICE_OUTPUT
 from ..constants import PRICE_TYPE
 
+# The three line windows count bars; the two offsets keep their signed shift behavior.
+POSITIVE_WINDOW_SETTINGS = ('period_short', 'period_mid', 'period_long')
+
 DRAWING = DrawingDeclaration({
     'tenkan': PRICE_OUTPUT,
     'kijun': PRICE_OUTPUT,

@@ -10,6 +10,9 @@ from ..drawing_metadata import DrawingDeclaration, Output
 
 no_cached = True
 
+# Both volume windows count bars; the entry below keeps the order relation between them.
+POSITIVE_WINDOW_SETTINGS = ('period_short', 'period_long')
+
 DRAWING = DrawingDeclaration({
     'osc': Output(unit='percent', scale='volume_osc'),
 })

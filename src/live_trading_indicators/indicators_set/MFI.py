@@ -4,6 +4,9 @@ import numpy as np
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
 
+# The money-flow window counts bars.
+POSITIVE_WINDOW_SETTINGS = ('period',)
+
 DRAWING = DrawingDeclaration({
     'mfi': Output(unit='index', scale='mfi', bounds=(0, 100)),
 }, (

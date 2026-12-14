@@ -11,6 +11,9 @@ from ..move_average import *
 
 no_cached = True
 
+# The smoothing window counts ADL bars whenever it is given; None keeps the row unsmoothed.
+POSITIVE_WINDOW_SETTINGS = ('ma_period',)
+
 DRAWING = DrawingDeclaration({
     'adl': Output(unit='volume', scale='adl'),
     'adl_smooth': Output(unit='volume', scale='adl'),
