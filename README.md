@@ -100,6 +100,12 @@ present on disk are left untouched and may be removed by the user.
   valid call, `None` still switches off `ADL.ma_period` and inherits `ADX.smooth`, zero stays legal
   for `PPO.period_signal`, `StochRSI.smooth_d` and both rolling lengths of `BBW`, signed offsets
   remain unbounded, and stricter bounds such as `CHOP.period` of 2 keep their own answer.
+- **Start values for a settings form.** `lti.metadata(include_suggestions=True)` adds one
+  `suggested` start value to the classic windows a form would otherwise leave empty: `RSI.period`
+  is `14`, and `MACD.period_short`, `period_long` and `period_signal` are `12`, `26` and `9`. No
+  other setting suggests a value, a setting never carries both `default` and `suggested`, and a
+  suggestion never becomes a call default. Calls without the argument keep the ordinary schema v1
+  answer unchanged. See [reading the indicator catalog](#reading-the-indicator-catalog).
 
 ## What’s new in 2.0.0
 
@@ -569,6 +575,54 @@ for name, spec in record['parameter_specs'].items():
 Both `lti.metadata()` and `lti.metadata(name)` accept the keyword, every answer is an independent
 copy like any other, a non-bool `include_descriptions` raises `TypeError`, and building the hints reads no
 quotes, no configuration and no network.
+
+`include_suggestions=True` is a second, independent opt-in for the same two calls. It appends a
+`suggested` key to the four classic windows of `RSI` and `MACD`, so a form has a starting point for a
+setting the real signature leaves required: `RSI.period` is `14`, and `MACD.period_short`,
+`period_long` and `period_signal` are `12`, `26` and `9`. No other setting carries one, and both
+keywords work together. A form picks the value in exactly one of three cases, reading the presence of
+a key and never its truthiness:
+
+| The setting has | The form starts with |
+| --- | --- |
+| a `default` key | that literal, even when it is `None`, `False` or `0` |
+| no `default` and a `suggested` key | the recommended start value |
+| neither key | nothing: the user fills the field and the argument stays required |
+
+The two keys are mutually exclusive. `ADX.smooth` keeps its `None` default, `Awesome.normalized` its
+`False` and `CHOP.offset` its `0`, and none of the three suggests anything, while the required
+`MA.period` carries neither key. Drop the `suggested` keys and an extended answer is the answer of the
+same mode without recommendations again, in the same order and with the same values and types.
+
+A suggestion is reference text for people, never a rule: it is not a call default, and validators,
+calculations, required arguments and the resolution of `when` and `null_means` ignore it.
+
+```python
+import live_trading_indicators as lti
+
+
+def initial_value(spec):
+    if 'default' in spec:
+        return spec['default']
+    if 'suggested' in spec:
+        return spec['suggested']
+    return None  # neither key: the user fills this field
+
+
+record = lti.metadata('MACD', include_suggestions=True)
+start = {name: initial_value(spec) for name, spec in record['parameter_specs'].items()}
+assert start == {'period_short': 12, 'period_long': 26, 'period_signal': 9,
+                 'ma_type': 'ema', 'ma_type_signal': 'sma', 'value': 'close'}
+
+out = indicators.MACD(period_short=12, period_long=26, period_signal=9)
+assert out.name == 'MACD'
+assert lti.metadata('RSI', include_suggestions=True)['parameter_specs']['period']['suggested'] == 14
+
+rsi = indicators.RSI(period=14)
+```
+
+An empty `start` entry means the user has to type a value, and a call that leaves a required argument
+out still raises: a recommendation never fills it in for the caller.
 
 ### Repeating a calculation from out.parameters
 

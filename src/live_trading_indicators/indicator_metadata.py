@@ -4,6 +4,8 @@ Signatures provide the parameter order and the exact defaults, drawing declarati
 their units and their axis count, and this module adds only the constraints the public entries really
 apply. Descriptions come from the module docstring. The keyword `include_descriptions` of `metadata`
 appends the static English parameter hints of `indicator_descriptions`; plain calls never carry them.
+The keyword `include_suggestions` appends the four form start values of `_PARAMETER_SUGGESTIONS`;
+plain calls never carry them either, and both keywords work together.
 Nothing here reads quotes or a configuration.
 """
 
@@ -41,6 +43,18 @@ _SPEC_KEYS = ('type', 'nullable', 'default', 'enum', 'minimum', 'exclusive_minim
 _RELATION_ARITY = {'lt': 2, 'lte': 2, 'gt': 2, 'divides': 2, 'nests': 2, 'two_bins_min': 3}
 
 _WHEN_OPERATIONS = ('is_null', 'not_null', 'gt')
+
+_ORDERED_RELATIONS = {'lt': lambda left, right: left < right,
+                      'lte': lambda left, right: left <= right,
+                      'gt': lambda left, right: left > right}
+
+# The only start values a settings form may pre-fill, offered through `include_suggestions`: the
+# classic RSI window and the classic MACD triple. Every other setting keeps requiring an explicit
+# value, because a suggestion is a form hint and never a call default.
+_PARAMETER_SUGGESTIONS = {
+    'RSI': {'period': 14},
+    'MACD': {'period_short': 12, 'period_long': 26, 'period_signal': 9},
+}
 
 
 def _integer(**constraint):
@@ -451,7 +465,9 @@ def _record(name):
 
 
 _catalog = None
+_catalog_with_suggestions = None
 _catalog_with_descriptions = None
+_catalog_with_descriptions_and_suggestions = None
 
 
 def _get_catalog():
@@ -461,6 +477,67 @@ def _get_catalog():
         _catalog = {name: _record(name) for name in indicators_set.indicators_list()}
 
     return _catalog
+
+
+def _check_suggestion(name, parameter, value, specs):
+    spec = specs.get(parameter)
+    if spec is None:
+        raise AssertionError(f'{name}.{parameter}: the catalog has no such setting')
+
+    if type(value) is not int:
+        raise AssertionError(f'{name}.{parameter}: a suggestion must be an int, '
+                             f'got {type(value).__name__}')
+
+    if spec['type'] != 'integer':
+        raise AssertionError(f"{name}.{parameter}: only an integer setting may suggest a window, "
+                             f'this one is {spec["type"]}')
+
+    if 'default' in spec:
+        raise AssertionError(f'{name}.{parameter}: a setting with a default may not also suggest '
+                             f'{value!r} against default {spec["default"]!r}')
+
+    if 'enum' in spec and value not in spec['enum']:
+        raise AssertionError(f'{name}.{parameter}: {value!r} is not one of {spec["enum"]}')
+
+    minimum = spec.get('minimum')
+    if minimum is not None and value < minimum:
+        raise AssertionError(f'{name}.{parameter}: {value!r} is below the minimum {minimum}')
+
+    exclusive = spec.get('exclusive_minimum')
+    if exclusive is not None and value <= exclusive:
+        raise AssertionError(f'{name}.{parameter}: {value!r} is not above {exclusive}')
+
+
+def _check_suggestion_relations(name, parameter, spec, resolved):
+    # The order relations are the ones the catalog alone can decide; a timeframe relation waits for
+    # the call, so a relation whose operands are not all resolved is left to the public entry.
+    for relation in spec.get('relations', ()):
+        test = _ORDERED_RELATIONS.get(relation['op'])
+        if test is None or not all(operand in resolved for operand in relation['parameters']):
+            continue
+
+        operands = [resolved[operand] for operand in relation['parameters']]
+        if not test(*operands):
+            raise AssertionError(f'{name}.{parameter}: {relation["parameters"]} = {operands} '
+                                 f'breaks the declared {relation["op"]}')
+
+
+def _suggested_record(record):
+    suggested = deepcopy(record)
+    specs = suggested['parameter_specs']
+    wanted = _PARAMETER_SUGGESTIONS.get(record['name'], {})
+
+    for parameter, value in wanted.items():
+        _check_suggestion(record['name'], parameter, value, specs)
+
+    resolved = {parameter: spec['default'] for parameter, spec in specs.items() if 'default' in spec}
+    resolved.update(wanted)
+
+    for parameter, value in wanted.items():
+        _check_suggestion_relations(record['name'], parameter, specs[parameter], resolved)
+        specs[parameter]['suggested'] = value
+
+    return suggested
 
 
 def _described_record(record):
@@ -487,6 +564,16 @@ def _described_record(record):
     return described
 
 
+def _get_suggested_catalog():
+    global _catalog_with_suggestions
+
+    if _catalog_with_suggestions is None:
+        _catalog_with_suggestions = {name: _suggested_record(record)
+                                     for name, record in _get_catalog().items()}
+
+    return _catalog_with_suggestions
+
+
 def _get_described_catalog():
     global _catalog_with_descriptions
 
@@ -497,10 +584,20 @@ def _get_described_catalog():
     return _catalog_with_descriptions
 
 
+def _get_described_suggested_catalog():
+    global _catalog_with_descriptions_and_suggestions
+
+    if _catalog_with_descriptions_and_suggestions is None:
+        _catalog_with_descriptions_and_suggestions = {name: _described_record(record)
+                                                      for name, record in _get_suggested_catalog().items()}
+
+    return _catalog_with_descriptions_and_suggestions
+
+
 _NOT_SET = object()
 
 
-def metadata(name=_NOT_SET, *, include_descriptions=False):
+def metadata(name=_NOT_SET, *, include_descriptions=False, include_suggestions=False):
     """Describe every built-in indicator, or one of them by its exact name.
 
     The catalog is built on the first call and cached in memory; every answer is an independent
@@ -513,11 +610,26 @@ def metadata(name=_NOT_SET, *, include_descriptions=False):
     single record alike. The key is appended last, so dropping it returns exactly the ordinary
     schema v1 record; calls without the argument never carry hints. A value that is not a bool
     raises TypeError.
+
+    Pass `include_suggestions=True` to add the form start value under
+    `parameter_specs[<name>]['suggested']` of the four settings that have one: `RSI.period` is
+    `14` and `MACD.period_short`, `period_long` and `period_signal` are `12`, `26` and `9`.
+    Every other setting carries no suggestion, and a setting never carries both `default` and
+    `suggested`, so a form reads `default` first by key presence and only then falls back to
+    `suggested` or to explicit user input. A suggestion is a form hint: it never becomes a call
+    default and the calculation, the required arguments and the `when` and `null_means`
+    resolution ignore it. The two keywords combine freely.
     """
     if not isinstance(include_descriptions, bool):
         raise TypeError(f'include_descriptions must be a bool, got {type(include_descriptions).__name__}')
 
-    catalog = _get_described_catalog() if include_descriptions else _get_catalog()
+    if not isinstance(include_suggestions, bool):
+        raise TypeError(f'include_suggestions must be a bool, got {type(include_suggestions).__name__}')
+
+    if include_suggestions:
+        catalog = _get_described_suggested_catalog() if include_descriptions else _get_suggested_catalog()
+    else:
+        catalog = _get_described_catalog() if include_descriptions else _get_catalog()
 
     if name is _NOT_SET:
         return deepcopy(catalog)

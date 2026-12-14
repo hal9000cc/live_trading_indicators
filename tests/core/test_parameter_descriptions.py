@@ -66,7 +66,8 @@ def closes_pool(closes):
 def test_include_descriptions_is_a_keyword_only_bool_off_by_default():
     parameters = inspect.signature(lti.metadata).parameters
 
-    assert list(parameters) == ['name', 'include_descriptions']
+    # TASK-106 added a second keyword-only flag; the description keyword keeps its own contract.
+    assert list(parameters) == ['name', 'include_descriptions', 'include_suggestions']
     keyword = parameters['include_descriptions']
     assert keyword.kind is inspect.Parameter.KEYWORD_ONLY
     assert keyword.default is False
