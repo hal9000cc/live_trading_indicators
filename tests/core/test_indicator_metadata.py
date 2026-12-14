@@ -285,6 +285,24 @@ def test_metadata_selects_the_same_record_by_name(name):
     assert lti.metadata(name) == catalog()[name]
 
 
+@pytest.mark.parametrize(('name', 'arguments'), [
+    ('MA', {'period': 5}),
+    ('MA', {'period': 5, 'ma_type': 'ema'}),
+    ('MA', {'period': 5, 'ma_type': 'mmaw'}),
+    ('SMA', {'period': 5}),
+    ('Awesome', {}),
+    ('Awesome', {'normalized': True}),
+])
+def test_a_result_name_selects_the_record_of_the_called_indicator(pool, name, arguments):
+    # `lti.metadata(out.name)` is how a client describes a result it was handed, so the string a
+    # result carries must be the key of the record of that very call. The full catalog sweep,
+    # repeats, slices and copies are in tests/core/test_result_names.py.
+    out = getattr(pool, name)(**arguments)
+
+    assert out.name == name
+    assert lti.metadata(out.name) == catalog()[name]
+
+
 @pytest.mark.parametrize('name', ['Nope', 'adl', 'ADL ', '', 'ADL.py', 'core.custom_double'])
 def test_an_unknown_name_raises_key_error_with_that_name(name):
     with pytest.raises(KeyError) as error:
