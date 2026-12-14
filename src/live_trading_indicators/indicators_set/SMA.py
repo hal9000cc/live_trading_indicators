@@ -3,6 +3,7 @@ Simple moving average."""
 from ..move_average import ma_calculate, MA_Type
 from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, Output
+from ..exceptions import LTIExceptionBadParameterValue
 
 DRAWING = DrawingDeclaration({
     'sma': Output(source_parameter='value'),
@@ -13,6 +14,9 @@ OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, period, value='close'):
+
+    if isinstance(period, int) and period < 1:
+        raise LTIExceptionBadParameterValue('period must be an integer of at least 1')
 
     ohlcv = indicators.OHLCV.full_data(symbol, timeframe)
     source_values = ohlcv.data[value]

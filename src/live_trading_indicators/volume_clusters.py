@@ -4,6 +4,14 @@ from .constants import VOLUME_TYPE, PRICE_TYPE
 from .exceptions import LTIExceptionBadParameterValue, LTIExceptionTooLittleData
 
 
+def check_bars_on_bins(bars_on_bins):
+    # Both aggregating entries divide the number of lower timeframe bars of a candle by this setting,
+    # so a non-positive divisor is refused on the public entry, before quotes are read and before the
+    # value reaches a division or the histogram. The count of price intervals is a separate rule.
+    if isinstance(bars_on_bins, int) and bars_on_bins < 1:
+        raise LTIExceptionBadParameterValue('bars_on_bins must be an integer of at least 1')
+
+
 @njit(cache=True)
 def histogram(values, bins, weights):
 

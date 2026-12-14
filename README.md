@@ -54,6 +54,15 @@ present on disk are left untouched and may be removed by the user.
   the lower price of a corner, so `ZigZag(type='close')` no longer fails when `pivot_legs` is not
   set. `type='high_low'` and the confirmed pivots requested by `pivot_legs` keep their previous
   results. See [ZigZag price sources](#zigzag-price-sources-type).
+- **Lower bound for bar-count windows.** `SMA.period` and the `bars_on_bins` of `OHLCVM` and
+  `VolumeClusters` count bars, so each of them accepts whole numbers of at least 1. An integer
+  below 1 now raises `LTIExceptionBadParameterValue` on the call itself, before the entry reads
+  quotes or divides. For example, `SMA(period=0)` reports
+  `Bad parameter value: period must be an integer of at least 1`. The
+  [indicator catalog](#reading-the-indicator-catalog) publishes the same limit as `"minimum": 1`
+  in the record of each of these three settings, so a settings form can refuse the value before
+  it calls. A positive divisor keeps its own rule: `bars_on_bins=60` for a `1h` candle built from
+  `1m` quotes leaves a single price interval and stays rejected.
 
 ## What’s new in 2.0.0
 
@@ -418,6 +427,12 @@ multiple), `nests` (whole bars inside one period on the UTC grid) and `two_bins_
 room for at least two bins). The reserved operand `timeframe` names the timeframe of the call, never a
 setting: that is how `PivotPoints.pivot_timeframe` and the `timeframe_low` of `OHLCVM` and
 `VolumeClusters` are described.
+
+`bars_on_bins` of `OHLCVM` and `VolumeClusters` carries two limits that do not replace each other:
+`minimum` is the divisor itself, while `two_bins_min` counts the price intervals that divisor leaves
+inside the candle. A `1h` call over `1m` quotes divides sixty bars, so `1` and `5` are accepted and `60`
+is refused, because one interval is not enough. `SMA.period`, the required window of the simple moving
+average, publishes the same `minimum` of 1: a window always covers at least one bar.
 
 For `HV.bars_per_year`, `null_means` refers to an automatic annualization derived from that context,
 not a literal copy of its duration: keep `None` to request it (`1h` gives 8760 bars per year).

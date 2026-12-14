@@ -5,7 +5,7 @@ from ..indicator_data import IndicatorData
 from ..drawing_metadata import DrawingDeclaration, OHLCV_OUTPUTS, Output, PRICE_OUTPUT
 from ..timeframe import Timeframe
 from ..exceptions import *
-from ..volume_clusters import fixed_volume_hist, calendar_volume_hist
+from ..volume_clusters import check_bars_on_bins, fixed_volume_hist, calendar_volume_hist
 
 DRAWING = DrawingDeclaration({
     **OHLCV_OUTPUTS,
@@ -19,6 +19,8 @@ OUTPUT_SERIES = DRAWING.output_series()
 
 
 def get_indicator_out(indicators, symbol, timeframe, out_for_grow, timeframe_low='1m', bars_on_bins=5):
+
+    check_bars_on_bins(bars_on_bins)
 
     timeframe_low_enum = Timeframe.cast(timeframe_low)
 
