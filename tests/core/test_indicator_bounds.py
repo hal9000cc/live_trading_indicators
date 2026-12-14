@@ -27,7 +27,10 @@ FIRST_DAILY_BAR = np.datetime64('2024-02-01', 'ms')
 MINUTE = np.timedelta64(1, 'm')
 DAY = np.timedelta64(1, 'D')
 
-BELOW_THE_BOUND = (0, -1)
+BELOW_THE_BOUND = ((0, -1)
+                   + tuple(kind(value) for kind in (np.int8, np.int16, np.int32, np.int64)
+                           for value in (0, -1))
+                   + tuple(kind(0) for kind in (np.uint8, np.uint16, np.uint32, np.uint64)))
 
 # What a pool reports when the quotes a legal call needs are not there.
 NO_QUOTES = (LTIExceptionQuotationDataNotFound, LTIExceptionTooLittleData, LTIExceptionOutOfThePeriod)
@@ -231,6 +234,15 @@ def test_the_bound_refuses_no_value_it_accepted_and_admits_no_new_one(local_fram
     np.testing.assert_array_equal(out.sma, expected.sma)
 
 
+@pytest.mark.parametrize('integer_type', [np.int8, np.int64, np.uint32, np.uint64])
+def test_numpy_integer_sma_boundary_keeps_the_selected_row(local_frame, integer_type):
+    pool = lti.Indicators(local_frame, print_log=False)
+    out = pool.SMA(period=integer_type(1))
+
+    np.testing.assert_array_equal(out.sma, local_frame.close.to_numpy(dtype='float64'))
+    np.testing.assert_array_equal(out.time, local_frame.time.to_numpy(dtype='datetime64[ms]'))
+
+
 # --------------------------------------------------------- the divisor of both aggregating entries
 
 @pytest.mark.parametrize('warm', [False, True], ids=['cold-pool', 'warm-pool'])
@@ -263,6 +275,18 @@ def test_a_positive_divisor_describes_the_row_it_leaves(lower_path, name, bins):
     if name == 'VolumeClusters':
         assert out.clusters_price.shape == (lower_path.rows, intervals + 1)
         assert out.clusters_volume.shape == (lower_path.rows, intervals)
+        np.testing.assert_allclose(out.clusters_volume.sum(axis=1), out.volume, rtol=1e-12, atol=1e-9)
+
+
+@pytest.mark.parametrize('integer_type', [np.int8, np.int64, np.uint32, np.uint64])
+@pytest.mark.parametrize('name', AGGREGATORS)
+def test_numpy_integer_divisor_boundary_is_still_accepted(lower_path, name, integer_type):
+    out = aggregate(lower_path, name, bars_on_bins=integer_type(1))
+
+    assert len(out) == lower_path.rows
+    assert np.isfinite(out.mv_price).all()
+    if name == 'VolumeClusters':
+        assert out.clusters_volume.shape == (lower_path.rows, lower_path.lower_bars)
         np.testing.assert_allclose(out.clusters_volume.sum(axis=1), out.volume, rtol=1e-12, atol=1e-9)
 
 

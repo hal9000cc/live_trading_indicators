@@ -8,6 +8,8 @@ running mean over the delivered closes.
 
 import re
 
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 
@@ -138,6 +140,37 @@ def test_sma_period_below_one_is_refused_on_range_bars(offline_pools, period, wa
         series.SMA(period=period)
 
     assert_period_bound(str(error.value))
+
+
+@pytest.mark.parametrize('period', [0, -1, np.int64(0), np.int64(-1), np.uint32(0)])
+@pytest.mark.parametrize('warm', [False, True], ids=['strict-empty-source', 'warm-series'])
+def test_sma_bad_period_precedes_source_and_range_rows(local_source, pools, monkeypatch, period, warm):
+    empty = {(SYMBOL, '1m'): []}
+    states = [{(SYMBOL, '1m'): swing_rows(count=24 * 60, first='00:00')}, empty] if warm else [empty]
+    source = local_source(states)
+    series = pools(DAY, DAY, endpoints_required=True).range_bars(SYMBOL, range_size=1.0)
+    if warm:
+        assert len(series.SMA(period=20)) > 20
+        assert source.requests
+        source.select(1)
+
+    requests_before = len(source.requests)
+    rows = Mock(wraps=series._rows)
+    monkeypatch.setattr(series, '_rows', rows)
+
+    with pytest.raises(lti.LTIExceptionBadParameterValue) as error:
+        series.SMA(period=period)
+
+    assert_period_bound(str(error.value))
+    assert len(source.requests) == requests_before
+    rows.assert_not_called()
+
+    if not warm:
+        # A legal period must still reach the genuine missing-data error on the same source.
+        with pytest.raises(lti.LTIExceptionQuotationDataNotFound):
+            series.SMA(period=1)
+        assert len(source.requests) == requests_before + 1
+        rows.assert_called_once()
 
 
 def test_sma_period_one_repeats_the_delivered_range_bar_closes(offline_pools):
