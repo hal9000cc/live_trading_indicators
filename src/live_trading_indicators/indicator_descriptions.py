@@ -14,7 +14,8 @@ def _ma_kind(use):
 
 def _source_field(use):
     return (f'Which OHLCV field feeds {use}; the default reads the closing price. '
-            'Output units are listed separately for each result series.')
+            'Output metadata may declare unit or source_parameter; if both are absent, it does not '
+            'specify the unit. Do not infer the result unit from the input field alone.')
 
 
 _VALUE = _source_field('the indicator')

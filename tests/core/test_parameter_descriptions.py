@@ -375,7 +375,7 @@ def test_pivot_hint_puts_call_bars_inside_the_previous_pivot_period():
 ])
 def test_selecting_volume_does_not_change_percent_or_index_units(name, unit):
     record = lti.metadata(name, include_descriptions=True)
-    assert 'Output units are listed separately' in record['parameter_specs']['value']['description']
+    assert 'may declare unit or source_parameter' in record['parameter_specs']['value']['description']
     assert all(field['unit'] == unit for field in record['output_series'])
     frame = default_frame(192)
     scaled = frame.copy()
@@ -393,7 +393,7 @@ def test_bollinger_value_hint_does_not_assign_input_units_to_z_score():
     fields = {field['name']: field for field in record['output_series']}
     assert fields['mid_line']['source_parameter'] == 'value'
     assert fields['z_score']['unit'] == 'index'
-    assert 'Output units are listed separately' in record['parameter_specs']['value']['description']
+    assert 'may declare unit or source_parameter' in record['parameter_specs']['value']['description']
     frame = default_frame()
     scaled = frame.copy()
     scaled['volume'] *= 10
@@ -401,6 +401,33 @@ def test_bollinger_value_hint_does_not_assign_input_units_to_z_score():
     right = lti.Indicators(scaled, print_log=False).BollingerBands(value='volume')
     np.testing.assert_allclose(right.mid_line, 10 * left.mid_line, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(right.z_score, left.z_score, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize('name,fields,scale,settings', [
+    ('MACD', ('macd', 'signal', 'hist'), 10, {'period_short': 6, 'period_long': 18, 'period_signal': 5}),
+    ('ROC', ('roc', 'smooth_roc'), 1, {'period': 3, 'ma_period': 2}),
+])
+def test_absent_output_unit_declarations_remain_unspecified(name, fields, scale, settings):
+    record = lti.metadata(name, include_descriptions=True)
+    hint = record['parameter_specs']['value']['description']
+    assert 'if both are absent, it does not specify the unit' in hint
+    assert 'Do not infer the result unit from the input field alone' in hint
+    assert record['output_series'] == lti.metadata(name)['output_series']
+    assert tuple(field['name'] for field in record['output_series']) == fields
+    # A form leaves these labels unspecified rather than inventing a unit from value='volume'.
+    for field in record['output_series']:
+        assert 'unit' not in field and 'source_parameter' not in field
+        assert field.get('unit', field.get('source_parameter')) is None
+    frame = default_frame(192)
+    scaled = frame.copy()
+    scaled['volume'] *= 10
+    left = getattr(lti.Indicators(frame, print_log=False), name)(value='volume', **settings)
+    right = getattr(lti.Indicators(scaled, print_log=False), name)(value='volume', **settings)
+    # Missing declarations mean neither an input unit nor dimensionlessness: MACD scales, ROC does not.
+    for field in fields:
+        values = left.data[field]
+        assert np.any(np.isfinite(values) & (values != 0))
+        np.testing.assert_allclose(right.data[field], scale * values, rtol=1e-10, atol=1e-10)
 
 
 def test_calendar_bin_hint_uses_the_shortest_complete_period(monkeypatch, lti_environment):
