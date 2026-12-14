@@ -78,6 +78,11 @@ present on disk are left untouched and may be removed by the user.
   `normalized` modes. The standalone `SMA` indicator still publishes `SMA`, and no series name,
   value, parameter or drawing metadata moves. See
   [MA and Awesome result names](#ma-and-awesome-result-names).
+- **Optional parameter hints.** `lti.metadata(include_descriptions=True)` adds one English
+  `description` to every entry of `parameter_specs`, in the full catalog and in a single record
+  alike, for building form tooltips next to the machine fields. Calls without the argument keep
+  the ordinary schema v1 answer unchanged. See
+  [reading the indicator catalog](#reading-the-indicator-catalog).
 
 ## What’s new in 2.0.0
 
@@ -499,6 +504,47 @@ and copies preserve the same behavior.
 
 `lti.indicators_list()` and `lti.help(mode)` remain available, and the headline of every help entry is
 exactly the signature of its catalog record.
+
+Ordinary calls publish machine fields only. Pass the keyword `include_descriptions=True` when a form
+wants a short English hint beside each setting: every entry of `parameter_specs` then carries a
+non-empty `description` with the meaning, the unit and the special values of that setting, while the
+rest of the record stays exactly as above.
+
+```python
+import json
+import live_trading_indicators as lti
+
+record = lti.metadata('ZigZag', include_descriptions=True)
+print(json.dumps(record['parameter_specs']['delta'], indent=2))
+```
+
+```json
+{
+  "type": "number",
+  "default": 0.02,
+  "description": "Reversal threshold given as a fraction of the price: 0.02 means 2%, so a move of 0.02 * price forms or confirms a leg."
+}
+```
+
+`ZigZag.pivot_legs=10` asks for `k = max(2, pivot_legs // 2)`, five bars on each side of a confirmed
+corner, and `bars_on_bins=5` of `OHLCVM` or `VolumeClusters` divides the lower bars of a candle, so a
+`1h` call over `1m` quotes keeps `60 // 5 = 12` price intervals; the hints say so next to the same
+`minimum` and `relations` you already see without the keyword. Drop the new keys and the extended
+answer is the ordinary catalog again, in the same order and with the same values and types.
+
+A hint is reference text for people, never a rule: validation and calculation keep using the machine
+fields, and neither `when` nor `null_means` consults a description. A reader must therefore treat the
+hint as optional, because a catalog from an older release or from a peer library may carry none:
+
+```python
+for name, spec in record['parameter_specs'].items():
+    hint = spec.get('description', '')  # absent when the catalog publishes no hints
+    print(f'{name}: {hint or "no hint; the machine fields already decide"}')
+```
+
+Both `lti.metadata()` and `lti.metadata(name)` accept the keyword, every answer is an independent
+copy like any other, a value that is not a bool raises `TypeError`, and building the hints reads no
+quotes, no configuration and no network.
 
 ### Repeating a calculation from out.parameters
 
