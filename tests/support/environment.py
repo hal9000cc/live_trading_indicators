@@ -85,6 +85,14 @@ def _close_logs(root):
                 handler.close()
 
 
+def _require_absent(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return
+    raise OSError(f"Temporary directory still exists after cleanup: {path}")
+
+
 def _remove_temporary_directory(temporary, *, is_windows=sys.platform == "win32",
                                 monotonic=time.monotonic, sleep=time.sleep):
     """Remove a TemporaryDirectory owned by the test and require that it is gone.
@@ -102,6 +110,8 @@ def _remove_temporary_directory(temporary, *, is_windows=sys.platform == "win32"
             raise
         first_error = error
     else:
+        if is_windows:
+            _require_absent(temporary.name)
         return
 
     deadline = monotonic() + WINDOWS_REMOVAL_WAIT_SECONDS
@@ -118,9 +128,11 @@ def _remove_temporary_directory(temporary, *, is_windows=sys.platform == "win32"
             if getattr(retry, "winerror", None) != WINDOWS_ERROR_DIR_NOT_EMPTY:
                 raise first_error from retry
             continue
-        if not Path(temporary.name).exists():
-            return
-        raise first_error
+        try:
+            _require_absent(temporary.name)
+        except OSError as verification_error:
+            raise first_error from verification_error
+        return
 
     if last_error is None or last_error is first_error:
         raise first_error
