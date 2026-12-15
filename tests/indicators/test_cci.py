@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 import live_trading_indicators as lti
-from live_trading_indicators.exceptions import LTIExceptionTooLittleData
+from live_trading_indicators.exceptions import LTIExceptionBadParameterValue, LTIExceptionTooLittleData
 
 START = np.datetime64('2022-07-01T00:00', 'ms')
 DEFAULT_PERIOD = 20
@@ -179,15 +179,26 @@ def test_history_exactly_the_default_period_has_one_value_after_the_warm_up():
 
 
 @pytest.mark.parametrize('period, error', [
-    pytest.param(0, ValueError, id='zero'),
-    pytest.param(-3, ValueError, id='negative'),
+    pytest.param(0, LTIExceptionBadParameterValue, id='zero'),
+    pytest.param(-3, LTIExceptionBadParameterValue, id='negative'),
     pytest.param(None, TypeError, id='none'),
     pytest.param('5', TypeError, id='string'),
     pytest.param(2.5, TypeError, id='non-integer-float'),
 ])
-def test_invalid_explicit_periods_still_raise(period, error):
+def test_invalid_explicit_periods_still_raise(period, error, monkeypatch):
     pool = offline_pool(varying_frame(48))
-    with pytest.raises(error):
+    match = None
+
+    if error is LTIExceptionBadParameterValue:
+        def reject_dependent_work(*args, **kwargs):
+            pytest.fail('CCI reached its cache or quotes before checking period')
+
+        monkeypatch.setattr(pool, 'get_indicator_out_cached', reject_dependent_work)
+        monkeypatch.setattr(pool.OHLCV, 'full_data', reject_dependent_work)
+        monkeypatch.setattr(pool.OHLCV, 'data', reject_dependent_work)
+        match = r'\bperiod must be an integer of at least 1\b'
+
+    with pytest.raises(error, match=match):
         pool.CCI(period=period)
 
 

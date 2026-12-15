@@ -27,6 +27,8 @@ from live_trading_indicators.indicator_data import IndicatorData
 from live_trading_indicators.move_average import MA_Type
 from live_trading_indicators.timeframe import Timeframe
 
+from .inputs import HOURS, SYMBOL, lower_timeframe_pool
+
 RECORD_KEYS = ('schema_version', 'name', 'signature', 'description', 'parameters',
                'parameter_specs', 'output_series')
 SPEC_KEYS = {'type', 'nullable', 'default', 'enum', 'minimum', 'exclusive_minimum',
@@ -843,13 +845,21 @@ def test_every_reference_in_the_catalog_resolves():
 # ---------------------------------------------------------- forecast against real results
 
 @pytest.mark.parametrize('name', lti.indicators_list())
-def test_the_forecast_matches_the_actual_result_with_default_settings(pool, name):
-    if name in NEEDS_A_LOWER_TIMEFRAME:
-        pytest.skip('these two need a second, lower timeframe series')
-
+def test_the_forecast_matches_the_actual_result_with_default_settings(pool, name, request):
     record = catalog()[name]
     promised = forecast(record)
-    out = getattr(pool, name)(**BASE_ARGUMENTS.get(name, {}))
+    if name in NEEDS_A_LOWER_TIMEFRAME:
+        indicators, source = request.getfixturevalue('lower_timeframe_pool')
+        assert not source.requests
+        out = getattr(indicators, name)(SYMBOL, '1h')
+
+        assert out.data['parameters'] == {'timeframe_low': '1m', 'bars_on_bins': 5}
+        assert any(read.symbol == SYMBOL and read.timeframe == '1m' and read.response_rows > 0
+                   for read in source.requests)
+        assert len(out) == HOURS and (out.volume > 0).all()
+        assert np.isfinite(out.mv_price).all() and np.ptp(out.mv_price) > 0
+    else:
+        out = getattr(pool, name)(**BASE_ARGUMENTS.get(name, {}))
 
     assert sorted(out.series_names()) == sorted(promised), name
     assert sorted(out.drawing_metadata()['series']) == sorted(promised), name

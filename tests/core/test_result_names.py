@@ -11,9 +11,7 @@ import pytest
 
 import live_trading_indicators as lti
 
-from support.source import LocalSource
-
-from .inputs import frame
+from .inputs import HOURS, SYMBOL, frame, lower_timeframe_pool
 
 MA_TYPES = ('ema', 'sma', 'mma', 'ema0', 'mma0', 'wma', 'emaw', 'mmaw')
 
@@ -59,13 +57,6 @@ AWESOME_DRAWING = {
     'layers': [{'kind': 'bars', 'field': 'awesome', 'color_by': 'increment'}],
 }
 
-HOURS = 120
-MINUTES_PER_HOUR = 60
-START = '2024-03-01'
-END = '2024-03-06'
-SYMBOL = 'FIX/USDT'
-
-
 def rolling_mean(values, period):
     """Independent rolling mean: the first value appears when the window is full."""
     result = np.full(len(values), np.nan)
@@ -74,48 +65,9 @@ def rolling_mean(values, period):
     return result
 
 
-def minute_rows():
-    """One flat hour per block, closed one point higher on a heavier last minute."""
-    rows = []
-    for hour in range(HOURS):
-        base = 100.0 + hour % 5
-        for minute in range(MINUTES_PER_HOUR):
-            last = minute == MINUTES_PER_HOUR - 1
-            price = base + (1.0 if last else 0.0)
-            rows.append((np.datetime64(START, 'ms') + (hour * MINUTES_PER_HOUR + minute) * np.timedelta64(1, 'm'),
-                         price, price, price, price, 9.0 if last else 3.0))
-    return rows
-
-
-def hourly_rows(rows):
-    """Arithmetic rollup of the rows above: open at the block price, close one point higher."""
-    result = []
-    for hour in range(HOURS):
-        block = rows[hour * MINUTES_PER_HOUR:(hour + 1) * MINUTES_PER_HOUR]
-        prices = [row[1] for row in block]
-        result.append((block[0][0], block[0][1], max(prices), min(prices), block[-1][4],
-                       sum(row[5] for row in block)))
-    return result
-
-
 @pytest.fixture
 def pool():
     return lti.Indicators(frame(96), print_log=False)
-
-
-@pytest.fixture
-def lower_timeframe_pool(monkeypatch, lti_environment):
-    """A real source read through the online path: one-minute rows behind hourly calls."""
-    minutes = minute_rows()
-    source = LocalSource([{(SYMBOL, '1m'): minutes, (SYMBOL, '1h'): hourly_rows(minutes)}],
-                         history_start=START)
-    database = lti_environment.work / 'result-names.sqlite'
-    indicators = lti.Indicators(source.install(monkeypatch), START, END,
-                                quotation_database=str(database), print_log=False)
-    try:
-        yield indicators, source
-    finally:
-        indicators.source_data.sql_bars_cache.sl3base.close()
 
 
 def described(out):
