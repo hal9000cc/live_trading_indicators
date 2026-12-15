@@ -451,7 +451,10 @@ def test_rsi_sma_preserves_underflow_policy_for_nonzero_denominator():
         with pytest.warns(RuntimeWarning, match='underflow encountered in divide') as caught:
             result = warn_pool.RSI(period=2, ma_type='sma')
         assert np.geterr() == before
-    assert len(caught) == 1
+    # Newer NumPy runtimes also raise unrelated DeprecationWarnings in the same
+    # capture: the policy check owns the RuntimeWarning count only, and the other
+    # warnings stay recorded, uncounted and visible, never filtered out.
+    assert len(runtime_warnings(caught)) == 1
     np.testing.assert_array_equal(result.rsi, [np.nan, np.nan, 0.0])
 
     with np.errstate(**POLICY_RAISE):
