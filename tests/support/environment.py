@@ -14,8 +14,17 @@ import logging
 import os
 from pathlib import Path
 import sys
+import time
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+# Windows counts a delete-pending child directory as an entry of its parent, so a
+# just-emptied case folder can fail os.rmdir with WinError 145 right after every
+# resource was released (TASK-107 full-run snapshot). Such removals get a bounded
+# wait; the first failure keeps its diagnostics. Linux and all other errors fail at once.
+WINDOWS_ERROR_DIR_NOT_EMPTY = 145
+WINDOWS_REMOVAL_WAIT_SECONDS = 2.0
+WINDOWS_REMOVAL_RETRY_SECONDS = 0.1
 
 
 @dataclass(frozen=True)
@@ -76,6 +85,48 @@ def _close_logs(root):
                 handler.close()
 
 
+def _remove_temporary_directory(temporary, *, is_windows=sys.platform == "win32",
+                                monotonic=time.monotonic, sleep=time.sleep):
+    """Remove a TemporaryDirectory owned by the test and require that it is gone.
+
+    Only an emptied case root on Windows may still report WinError 145 while the
+    filesystem finishes deleting a pending child, so only that error is retried on
+    that platform, within a total monotonic wait. Success demands an actually absent
+    directory; a permanent 145 or any other error keeps failing, preserving the
+    diagnostics of the first failure in the raised error.
+    """
+    try:
+        temporary.cleanup()
+    except OSError as error:
+        if not (is_windows and getattr(error, "winerror", None) == WINDOWS_ERROR_DIR_NOT_EMPTY):
+            raise
+        first_error = error
+    else:
+        return
+
+    deadline = monotonic() + WINDOWS_REMOVAL_WAIT_SECONDS
+    last_error = None
+    while True:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(WINDOWS_REMOVAL_RETRY_SECONDS, remaining))
+        try:
+            temporary.cleanup()
+        except OSError as retry:
+            last_error = retry
+            if getattr(retry, "winerror", None) != WINDOWS_ERROR_DIR_NOT_EMPTY:
+                raise first_error from retry
+            continue
+        if not Path(temporary.name).exists():
+            return
+        raise first_error
+
+    if last_error is None or last_error is first_error:
+        raise first_error
+    raise first_error from last_error
+
+
 class TestEnvironment:
     __test__ = False
 
@@ -130,8 +181,9 @@ class TestEnvironment:
     @contextmanager
     def test_scope(self):
         previous_paths, previous_cwd = self.paths, Path.cwd()
-        with TemporaryDirectory(prefix="case-", dir=self.root) as directory:
-            paths = EnvironmentPaths(Path(directory))
+        temporary = TemporaryDirectory(prefix="case-", dir=self.root)
+        try:
+            paths = EnvironmentPaths(Path(temporary.name))
             self.paths = paths
             with ExitStack() as cleanup:
                 cleanup.callback(setattr, self, "paths", previous_paths)
@@ -141,6 +193,9 @@ class TestEnvironment:
                 os.chdir(paths.work)
                 cleanup.enter_context(self._track_sqlite_connections(paths))
                 yield paths
+        finally:
+            # Every resource callback above has already unwound before this removal.
+            _remove_temporary_directory(temporary)
 
     def close(self):
         if self._closed:
@@ -157,5 +212,5 @@ class TestEnvironment:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        self._temporary.cleanup()
+        _remove_temporary_directory(self._temporary)
         atexit.unregister(self.close)

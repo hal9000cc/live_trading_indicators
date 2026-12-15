@@ -1,5 +1,15 @@
 """Observe actual LTI config, database, logging and cleanup in fresh processes."""
 
+import os
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+
+import pytest
+
+from support.environment import (WINDOWS_ERROR_DIR_NOT_EMPTY, WINDOWS_REMOVAL_WAIT_SECONDS,
+                                 _remove_temporary_directory)
+
 
 def test_first_import_and_per_item_paths_are_isolated(nested):
     result = nested('''
@@ -162,3 +172,189 @@ def pytest_unconfigure(config):
 ''')
     assert result.returncode == 0, result.stdout
     assert "1 passed" in result.stdout
+
+
+def test_case_directory_is_removed_after_resources_are_closed(nested):
+    # The case removal is the last unwinding step: handlers close first, then the
+    # directory goes, and its real absence is what the recorder confirms.
+    result = nested('''
+import builtins
+import logging
+from pathlib import Path
+import live_trading_indicators as lti
+
+def test_01_uses_the_case_log(lti_environment):
+    indicators = lti.Indicators('test_calendar', '2024-01-01', '2024-01-02')
+    assert indicators.config is not None
+    logging.warning('ordered cleanup sentinel')
+    log_file = Path(lti_environment.lti_home) / 'logs' / 'live-trading-indicators.log'
+    assert 'ordered cleanup sentinel' in log_file.read_text()
+
+def test_02_removal_followed_handler_close():
+    events = builtins.removal_events
+    assert [event[0] for event in events] == ['close_logs', 'remove', 'removed']
+    assert len({event[1] for event in events}) == 1
+    assert events[-1][2] is True
+''', extra_conftest='''
+import builtins
+import support.environment as environment_support
+
+builtins.removal_events = []
+
+_real_close_logs = environment_support._close_logs
+_real_remove = environment_support._remove_temporary_directory
+
+def _record_close_logs(root):
+    builtins.removal_events.append(('close_logs', str(root)))
+    return _real_close_logs(root)
+
+def _record_remove(temporary):
+    builtins.removal_events.append(('remove', str(temporary.name)))
+    _real_remove(temporary)
+    builtins.removal_events.append(('removed', str(temporary.name), not Path(temporary.name).exists()))
+    return None
+
+environment_support._close_logs = _record_close_logs
+environment_support._remove_temporary_directory = _record_remove
+''')
+    assert result.returncode == 0, result.stdout
+    assert "2 passed" in result.stdout
+
+
+class _FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+        self.slept = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+class _ScriptedTemporary:
+    """TemporaryDirectory stand-in whose cleanup() replays scripted outcomes."""
+
+    def __init__(self, directory, outcomes):
+        self.name = str(directory)
+        self.outcomes = list(outcomes)
+        self.cleanup_calls = 0
+
+    def cleanup(self):
+        if self.cleanup_calls >= len(self.outcomes):
+            raise AssertionError('cleanup called past the scripted outcomes')
+        outcome = self.outcomes[self.cleanup_calls]
+        self.cleanup_calls += 1
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if outcome == 'removed':
+            shutil.rmtree(self.name, ignore_errors=True)
+
+
+def _dir_not_empty(path):
+    error = OSError(41, 'Папка не пуста', str(path))
+    error.winerror = WINDOWS_ERROR_DIR_NOT_EMPTY
+    return error
+
+
+def _permission_denied(path):
+    error = OSError(13, 'Отказано в доступе', str(path))
+    error.winerror = 5
+    return error
+
+
+def _remove(temporary, *, is_windows, clock):
+    _remove_temporary_directory(temporary, is_windows=is_windows,
+                                monotonic=clock.monotonic, sleep=clock.sleep)
+
+
+def test_real_temporary_directory_is_removed_with_production_defaults(tmp_path):
+    temporary = TemporaryDirectory(prefix='lti-removal-', dir=tmp_path)
+    (Path(temporary.name) / 'probe.txt').write_text('probe')
+    _remove_temporary_directory(temporary)
+    assert not os.path.exists(temporary.name)
+
+
+def test_successful_removal_never_waits(tmp_path):
+    directory = tmp_path / 'case'
+    (directory / 'lti' / 'logs').mkdir(parents=True)
+    temporary = _ScriptedTemporary(directory, ['removed'])
+    clock = _FakeClock()
+    _remove(temporary, is_windows=False, clock=clock)
+    assert temporary.cleanup_calls == 1
+    assert clock.slept == []
+    assert not directory.exists()
+
+
+def test_transient_dir_not_empty_is_retried_only_on_windows(tmp_path):
+    directory = tmp_path / 'case'
+    (directory / 'lti' / 'logs').mkdir(parents=True)
+    temporary = _ScriptedTemporary(directory,
+                                   [_dir_not_empty(directory), _dir_not_empty(directory), 'removed'])
+    clock = _FakeClock()
+    _remove(temporary, is_windows=True, clock=clock)
+    assert temporary.cleanup_calls == 3
+    assert clock.slept == [pytest.approx(0.1), pytest.approx(0.1)]
+    assert not directory.exists()
+
+    blocked = _ScriptedTemporary(directory, [_dir_not_empty(directory)])
+    off_windows = _FakeClock()
+    with pytest.raises(OSError) as off:
+        _remove(blocked, is_windows=False, clock=off_windows)
+    assert off.value.winerror == WINDOWS_ERROR_DIR_NOT_EMPTY
+    assert blocked.cleanup_calls == 1
+    assert off_windows.slept == []
+
+
+def test_persistent_dir_not_empty_fails_after_the_bounded_wait(tmp_path):
+    directory = tmp_path / 'case'
+    (directory / 'lti' / 'logs').mkdir(parents=True)
+    first = _dir_not_empty(directory / 'lti')
+    temporary = _ScriptedTemporary(directory, [first] * 30)
+    clock = _FakeClock()
+    with pytest.raises(OSError) as raised:
+        _remove(temporary, is_windows=True, clock=clock)
+    assert raised.value is first
+    assert raised.value.winerror == WINDOWS_ERROR_DIR_NOT_EMPTY
+    assert sum(clock.slept) == pytest.approx(WINDOWS_REMOVAL_WAIT_SECONDS, abs=1e-9)
+    assert 20 <= temporary.cleanup_calls <= 22
+    assert directory.exists()
+
+
+def test_other_error_fails_immediately_without_retry(tmp_path):
+    directory = tmp_path / 'case'
+    directory.mkdir()
+    denied = _permission_denied(directory / 'lti')
+    temporary = _ScriptedTemporary(directory, [denied])
+    clock = _FakeClock()
+    with pytest.raises(OSError) as raised:
+        _remove(temporary, is_windows=True, clock=clock)
+    assert raised.value is denied
+    assert temporary.cleanup_calls == 1
+    assert clock.slept == []
+
+    other = _permission_denied(directory / 'lti')
+    retried = _ScriptedTemporary(directory, [_dir_not_empty(directory), other, 'removed'])
+    second_clock = _FakeClock()
+    with pytest.raises(OSError) as during_retry:
+        _remove(retried, is_windows=True, clock=second_clock)
+    assert during_retry.value is retried.outcomes[0]
+    assert during_retry.value.__cause__ is other
+    assert retried.cleanup_calls == 2
+    assert second_clock.slept == [pytest.approx(0.1)]
+    assert directory.exists()
+
+
+def test_removal_success_requires_the_directory_to_be_actually_gone(tmp_path):
+    directory = tmp_path / 'case'
+    directory.mkdir()
+    first = _dir_not_empty(directory)
+    temporary = _ScriptedTemporary(directory, [first, 'noop-while-present'])
+    clock = _FakeClock()
+    with pytest.raises(OSError) as raised:
+        _remove(temporary, is_windows=True, clock=clock)
+    assert raised.value is first
+    assert temporary.cleanup_calls == 2
+    assert directory.exists()
