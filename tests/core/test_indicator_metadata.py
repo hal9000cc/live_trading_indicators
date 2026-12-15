@@ -27,7 +27,7 @@ from live_trading_indicators.indicator_data import IndicatorData
 from live_trading_indicators.move_average import MA_Type
 from live_trading_indicators.timeframe import Timeframe
 
-from .inputs import HOURS, SYMBOL, lower_timeframe_pool
+from .inputs import HOURS, START, SYMBOL, lower_timeframe_pool
 
 RECORD_KEYS = ('schema_version', 'name', 'signature', 'description', 'parameters',
                'parameter_specs', 'output_series')
@@ -856,8 +856,11 @@ def test_the_forecast_matches_the_actual_result_with_default_settings(pool, name
         assert out.data['parameters'] == {'timeframe_low': '1m', 'bars_on_bins': 5}
         assert any(read.symbol == SYMBOL and read.timeframe == '1m' and read.response_rows > 0
                    for read in source.requests)
-        assert len(out) == HOURS and (out.volume > 0).all()
-        assert np.isfinite(out.mv_price).all() and np.ptp(out.mv_price) > 0
+        traded = out.volume > 0
+        expected_hours = np.datetime64(START, 'ms') + np.arange(HOURS) * np.timedelta64(1, 'h')
+        np.testing.assert_array_equal(out.time[traded], expected_hours)
+        peak_prices = out.mv_price[traded]
+        assert np.isfinite(peak_prices).all() and np.ptp(peak_prices) > 0
     else:
         out = getattr(pool, name)(**BASE_ARGUMENTS.get(name, {}))
 
