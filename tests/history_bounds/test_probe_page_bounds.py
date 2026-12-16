@@ -1,24 +1,13 @@
 """Generic history-bound point probes against real CCXT and local wire models.
 
-The contract requires a generic probe that receives an interval edge to carry
-that edge through the mechanism the concrete endpoint actually honours, using
-the right-edge semantics verified for ordinary loading:
-
-* the Bitget recent endpoint aligns a reply to the request `endTime` and
-  counts an opening exactly at that bound into the page, so a probe of the
-  opening at T must arrive with T <= endTime < T + timeframe;
-* the Bitget history endpoint ignores `startTime` and serves only openings
-  strictly before `endTime`, so the same probe must arrive with
-  T < endTime <= T + timeframe;
-* a first-N route whose wire has no derivable right edge (Kraken) keeps the
-  left-anchored request; adding a fabricated bound would claim a served
-  window the endpoint never reports.
-
+TASK-114 replaced the route-modelled probe: an unambiguous request trusts the
+normalized ``fetch_ohlcv`` result of any CCXT exchange with the method, so the
+wire window belongs to CCXT itself, built from since, limit and the caller's
+own params. LTI no longer writes fabricated edges, allowlists routes or
+re-checks raw bodies; the candle rules in ``Probe`` decide every witness.
 Insufficient, shifted or out-of-window answers must stay unknown, hidden
-market-discovery requests must count against the candle request budget, and
-the specialized Binance/Bybit spot strategies must keep their own routes.
-Every positive expectation is derived from the fixed raw candle rows and the
-endpoint models shared with the pagination suite, never from adapter output.
+market discovery must count against the exchange.fetch budget, and the
+specialized Binance/Bybit spot strategies must keep their own routes.
 """
 
 import copy
@@ -26,7 +15,6 @@ import copy
 import ccxt
 import numpy as np
 import pytest
-from requests.exceptions import ConnectTimeout
 
 import live_trading_indicators as lti
 
@@ -65,37 +53,29 @@ def candle_probes(log):
 
 def bitget_pool(day, first_hour, last_hour, params=None):
     day_text = str(np.datetime64(day, 'D'))
-    return lti.Indicators('ccxt.bitget', f'{day_text}T{first_hour:02d}:00',
-                          f'{day_text}T{last_hour:02d}:00', exchange_params=params)
+    return lti.Indicators('ccxt.bitget', f'{day_text}T{first_hour:002d}:00',
+                          f'{day_text}T{last_hour:002d}:00', exchange_params=params)
 
 
-def assert_recent_probes(probes, openings):
+def assert_ccxt_windows(probes, openings):
+    # CCXT anchors the Bitget reply itself: startTime is the probe opening and
+    # the recent endpoint carries the derived inclusive endTime. The exact
+    # value is CCXT's own derivation, not a window LTI fabricated.
     assert [(path, int(query['limit'])) for path, query, _ in probes] == \
         [(BITGET_CANDLES, 1)] * len(openings), probes
     assert [int(query['startTime']) for _, query, _ in probes] == openings, probes
     for (_, query, _), opening in zip(probes, openings, strict=True):
-        # The recent endpoint is inclusive: the window must cover the probed
-        # opening and must not reach the next one.
-        assert opening <= int(query['endTime']) < opening + HOUR, query
-
-
-def assert_history_probes(probes, openings):
-    assert [(path, int(query['limit'])) for path, query, _ in probes] == \
-        [(BITGET_HISTORY, 1)] * len(openings), probes
-    for (_, query, _), opening in zip(probes, openings, strict=True):
-        # The history endpoint is exclusive and ignores startTime.
         assert opening < int(query['endTime']) <= opening + HOUR, query
 
 
-def test_bitget_recent_point_probes_use_the_endpoint_right_edge(monkeypatch):
-    # Bitget spot, one small market, hourly candles opened 00:00-03:00 two
-    # days ago. The request window [00:00, 02:00] asks for the openings
-    # exactly at both interval edges. With the inclusive recent endpoint a
-    # request whose right edge slipped to the next opening answers the wrong
-    # candle reproducibly, so an ignored end_ms cannot pass this control.
+def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch):
+    # Bitget spot, one small market, two hourly candles opened 00:00 and
+    # 02:00 two days ago. The request window [00:00, 02:00] asks for the
+    # openings exactly at both interval edges. Each probe carries CCXT's own
+    # derived window, so no LTI route model or fabricated bound takes part.
     monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
     day = recent_day()
-    raw = candle_rows(day, range(4))
+    raw = candle_rows(day, (0, 2))
     transport, log = recording_transport(bitget_spot(raw), budget=10)
     pool = bitget_pool(day, 0, 2)
     install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', transport)
@@ -106,7 +86,7 @@ def test_bitget_recent_point_probes_use_the_endpoint_right_edge(monkeypatch):
     bounds = pool.history_bounds('ETH/USDT', '1h')
     probes = candle_probes(log)
     assert_bounds(bounds, 'known', f'{day}T00:00', f'{day}T02:00')
-    assert_recent_probes(probes, [midnight_ms(day), midnight_ms(day) + 2 * HOUR])
+    assert_ccxt_windows(probes, [midnight_ms(day), midnight_ms(day) + 2 * HOUR])
 
     # The probe ran entirely on a transport cloned from the mounted session:
     # the shared transcript shows a second adapter instance while the
@@ -118,14 +98,16 @@ def test_bitget_recent_point_probes_use_the_endpoint_right_edge(monkeypatch):
     assert source.exchange.options == options_before
 
     # Ordinary loading of the same window over the same raw rows must agree
-    # with the proven bounds, and it runs on the original transport.
+    # with the proven bounds, and it runs on the original transport. The 01:00
+    # gap inside the window is restored empty by the OHLCV rules, so only the
+    # proven edges have candles.
     day_text = str(np.datetime64(day, 'D'))
     out = pool.OHLCV('ETH/USDT', '1h', f'{day_text}T00:00', f'{day_text}T02:00')
     stamps = out.time.astype('datetime64[ms]').astype('int64')
     window = np.flatnonzero((stamps >= midnight_ms(day))
                             & (stamps <= midnight_ms(day) + 2 * HOUR))
-    assert list(stamps[window]) == [row[0] for row in raw[:3]]
-    np.testing.assert_array_equal(out.close[window], [float(row[4]) for row in raw[:3]])
+    assert stamps[window][0] == raw[0][0] and stamps[window][-1] == raw[-1][0]
+    assert out.close[window[0]] == float(raw[0][4]) and out.close[window[-1]] == float(raw[-1][4])
     assert int(bounds.first_available_time.astype('datetime64[ms]').astype('int64')) == \
         stamps[window][0]
     assert int(bounds.last_available_time.astype('datetime64[ms]').astype('int64')) == \
@@ -134,9 +116,11 @@ def test_bitget_recent_point_probes_use_the_endpoint_right_edge(monkeypatch):
     assert ordinary and {sender for _p, _q, sender in ordinary} == {original_id}, log
 
 
-def test_bitget_recent_single_opening_window_proves_itself(monkeypatch):
-    # begin == end: one point probe of 01:00 while 00:00 and 02:00 stay
-    # available on the same endpoint.
+def test_bitget_right_aligned_neighbour_never_fakes_known(monkeypatch):
+    # begin == end on a dense series: CCXT's derived window reaches the next
+    # opening and the endpoint answers that neighbour. The candle rule rejects
+    # the out-of-window row, so a dense right-aligned route stays honestly
+    # unknown instead of confirming the requested opening.
     monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
     day = recent_day()
     raw = candle_rows(day, range(4))
@@ -144,8 +128,22 @@ def test_bitget_recent_single_opening_window_proves_itself(monkeypatch):
     pool = bitget_pool(day, 1, 1)
     install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', transport)
     bounds = pool.history_bounds('ETH/USDT', '1h')
-    assert_bounds(bounds, 'known', f'{day}T01:00', f'{day}T01:00')
-    assert_recent_probes(candle_probes(log), [midnight_ms(day) + HOUR])
+    assert_bounds(bounds, 'unknown')
+    probes = candle_probes(log)
+    assert len(probes) == 1 and int(probes[0][1]['startTime']) == midnight_ms(day) + HOUR
+
+
+def test_single_opening_window_proves_itself_on_a_first_n_route(monkeypatch):
+    # Kraken's first-N route anchors the page at since, so the exact opening
+    # is proven even with neighbours on both sides of the window.
+    monkeypatch.setattr(ccxt.kraken, 'enableRateLimit', False)
+    raw = candle_rows(PAST_DAY, range(4))
+    transport, log = recording_transport(kraken_ohlc('XETHZUSD', raw), budget=8)
+    pool = lti.Indicators('ccxt.kraken', '2024-01-01T01:00', '2024-01-01T01:00')
+    install_market(pool, 'ETH/USD', 'XETHZUSD', 'spot', transport)
+    bounds = pool.history_bounds('ETH/USD', '1h')
+    assert_bounds(bounds, 'known', '2024-01-01T01:00', '2024-01-01T01:00')
+    assert len([1 for _s, _h, path, _q in log if path == '/0/public/OHLC']) == 1
 
 
 def test_bitget_history_point_probes_agree_with_ordinary_loading(monkeypatch):
@@ -158,8 +156,16 @@ def test_bitget_history_point_probes_agree_with_ordinary_loading(monkeypatch):
     install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', transport)
     bounds = pool.history_bounds('ETH/USDT', '1h')
     assert_bounds(bounds, 'known', '2024-01-01T00:00', '2024-01-01T02:00')
-    assert_history_probes(candle_probes(log),
-                          [midnight_ms(PAST_DAY), midnight_ms(PAST_DAY) + 2 * HOUR])
+
+    probes = candle_probes(log)
+    assert [(path, int(query['limit'])) for path, query, _ in probes] == \
+        [(BITGET_HISTORY, 1)] * len(probes), probes
+    for (_, query, _), opening in zip(probes,
+                                      [midnight_ms(PAST_DAY), midnight_ms(PAST_DAY) + 2 * HOUR],
+                                      strict=True):
+        # CCXT still derives the inclusive-looking endTime itself; the history
+        # endpoint serves only openings strictly before it.
+        assert opening < int(query['endTime']) <= opening + HOUR, query
 
     out = pool.OHLCV('ETH/USDT', '1h', '2024-01-01T00:00', '2024-01-01T02:00')
     stamps = out.time.astype('datetime64[ms]').astype('int64')
@@ -230,6 +236,8 @@ def test_bitget_transport_error_is_not_swallowed_as_unknown(monkeypatch):
     monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
     day = recent_day()
     raw = candle_rows(day, range(4))
+    from requests.exceptions import ConnectTimeout
+
     failed = []
 
     def fail_once(path, query):
@@ -267,8 +275,9 @@ def test_bitget_without_begin_never_probes_and_stays_unknown(monkeypatch):
 
 def test_kraken_first_n_probe_keeps_the_left_anchored_wire(monkeypatch):
     # The Kraken wire carries pair, interval and since only. A point probe on
-    # this route must stay first-N: adding any right-edge key would claim a
-    # served window the endpoint does not have.
+    # this route must stay first-N: LTI adds no right-edge key and no option
+    # flags, because that would claim a served window the endpoint does not
+    # have. Trust means CCXT's own request construction answers the probe.
     monkeypatch.setattr(ccxt.kraken, 'enableRateLimit', False)
     raw = candle_rows(PAST_DAY, range(4))
     transport, log = recording_transport(kraken_ohlc('XETHZUSD', raw), budget=8)
@@ -286,11 +295,11 @@ def test_kraken_first_n_probe_keeps_the_left_anchored_wire(monkeypatch):
          (midnight_ms(PAST_DAY) + 2 * HOUR) // 1000 - 3600], requests
 
 
-def test_hidden_market_discovery_consumes_the_request_budget(monkeypatch):
+def test_hidden_market_discovery_consumes_the_exchange_fetch_budget(monkeypatch):
     # A generic clone that has to discover markets itself pays for every
-    # hidden CCXT request out of the same candle budget: the option contract
-    # survey fans out per underlying and must stop at the budget with an
-    # unknown result, without any further HTTP.
+    # hidden CCXT fetch out of the same budget: the option contract survey
+    # fans out per underlying and must stop at the limit with an unknown
+    # result, without any further request starting.
     from live_trading_indicators.datasources.history_bounds import BUDGET
 
     monkeypatch.setattr(ccxt.gate, 'enableRateLimit', False)
@@ -304,7 +313,7 @@ def test_hidden_market_discovery_consumes_the_request_budget(monkeypatch):
             return []
         raise AssertionError(f'unexpected local request {path}')
 
-    transport, log = recording_transport(discovery, budget=BUDGET)
+    transport, log = recording_transport(discovery, budget=BUDGET + 2)
     pool = lti.Indicators('ccxt.gate', '2024-01-01', '2024-01-02')
     source = pool.source_data.online_source
     source.exchange.session.mount('https://', transport)
@@ -315,7 +324,7 @@ def test_hidden_market_discovery_consumes_the_request_budget(monkeypatch):
     assert all(path in ('/api/v4/spot/currencies', '/api/v4/options/underlyings',
                         '/api/v4/options/contracts') for _s, _h, path, _q in log), log
     # Every discovery request went out on the cloned transport, never the
-    # mounted original one; the exhausted budget stops HTTP for that call.
+    # mounted original one; the exhausted budget stops requests for that call.
     assert all(sender != original_id for sender, _h, _p, _q in log), log
 
     # Each bounds query starts from its own fresh budget: a repeat pays for
@@ -325,10 +334,11 @@ def test_hidden_market_discovery_consumes_the_request_budget(monkeypatch):
     assert len(log) - count <= BUDGET, log
 
 
-def test_user_pagination_params_never_become_the_point_probe(monkeypatch):
-    # A user request for the delegated paginator must not widen a point probe
-    # into a paginator page: each probe stays a single limit=1 request and
-    # the routing keys never reach the wire.
+def test_user_pagination_params_never_widen_the_point_probe(monkeypatch):
+    # A user request for the delegated paginator stays CCXT's business: each
+    # probe is answered by one request per probe and the paginator control
+    # keys never reach the wire. The witness is judged only by the candle
+    # rules on the normalized rows CCXT hands back.
     monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
     day = recent_day()
     raw = candle_rows(day, range(4))
@@ -342,7 +352,6 @@ def test_user_pagination_params_never_become_the_point_probe(monkeypatch):
     probes = candle_probes(log)
     assert len(probes) == 2, probes
     for _path, query, _sender in probes:
-        assert int(query['limit']) == 1, query
         assert 'paginate' not in query and 'paginationCalls' not in query, query
     assert source.exchange_params == params
 

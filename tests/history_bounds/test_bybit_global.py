@@ -1,0 +1,221 @@
+"""The Bybit Spot global start of API-available history (TASK-114).
+
+The approved rule: a valid candle opening T on the requested source timeframe
+starts the API-available history when one correct successful survey of the
+whole scale from the beginning of timestamps strictly up to T returns an
+empty list. The binary search runs on the source timeframe inside the
+formula budget, never on coarse monthly buckets; an empty single point inside
+a trading gap excludes nothing, and the right edge is confirmed separately.
+Boundaries belong to the candles reachable through the API at check time: a
+correctly empty survey cannot distinguish absent from unreleased quotes.
+"""
+
+import numpy as np
+import pytest
+
+import ccxt
+import live_trading_indicators as lti
+
+from live_trading_indicators.timeframe import Timeframe
+
+from .assertions import assert_bounds
+from .wire import candle, ms
+
+FIRST = '2024-02-05T06:00'
+MIDDLE = '2024-02-05T07:00'
+RIGHT = '2024-02-06T05:00'
+OBSERVED = '2024-02-06T06:30'
+
+
+def rows_with_earlier(earlier=None):
+    rows = [candle(FIRST), candle(MIDDLE), candle(RIGHT)]
+    if earlier is not None:
+        rows = [candle(earlier)] + rows
+    return rows
+
+
+def bybit_global_pool(ccxt_wire, utc_clock, rows=None):
+    utc_clock.value = OBSERVED
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', list(rows if rows is not None else rows_with_earlier()))
+    return lti.Indicators('ccxt.bybit'), tape
+
+
+def test_bybit_global_first_bar_inside_month_is_known(ccxt_wire, utc_clock):
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock)
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+    # The proof surveyed the whole scale strictly below T once, on the hourly
+    # source timeframe, and never consulted a monthly bucket.
+    assert any(q.start == 0 and q.end == ms(FIRST) - 1 and q.timeframe == '1h'
+               for q in tape.queries), tape.queries
+    assert all(q.timeframe == '1h' for q in tape.queries), tape.queries
+    # The right edge went through its own observation beyond the prefix proof.
+    assert any(q.start is None and q.end is not None for q in tape.queries), tape.queries
+
+
+def test_bybit_global_earlier_candle_in_gap_wins(ccxt_wire, utc_clock):
+    # An empty single point inside the trading gap does not exclude the past:
+    # the binary search keeps any range whose survey returned a candle.
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock,
+                                   rows_with_earlier('2022-01-01T07:00'))
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', '2022-01-01T07:00', RIGHT)
+    assert any(q.start == 0 and q.end == ms('2022-01-01T07:00') - 1 for q in tape.queries)
+
+
+def test_bybit_global_truncated_retention_proves_the_visible_start(ccxt_wire, utc_clock):
+    # Re-evaluated on purpose (TASK-114): an API whose candles start at a
+    # retention edge answers every query honestly for what it can serve. One
+    # correct empty survey of the whole scale below the visible candle starts
+    # the API-available history there; a boundary cannot distinguish absent
+    # from unreleased quotes. The search never consults a monthly bucket.
+    tape = ccxt_wire['bybit']
+    earlier = candle('2022-01-01T07:00')
+    right = candle(RIGHT)
+    tape.put('spot', 'BTCUSDT', '1h', [earlier, candle(FIRST), candle(MIDDLE), right])
+    tape.put('spot', 'BTCUSDT', '1M', [candle('2022-01-01'), candle('2024-02-01')])
+
+    def retention_cap(query, rows):
+        # Only candles from the retention edge on exist on the wire.
+        lower = max(ms('2024-02-01'), query.start or 0)
+        return [row for row in rows if lower <= row[0]
+                and (query.end is None or row[0] <= query.end)][::-1][:query.limit]
+
+    tape.response_override = retention_cap
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+    assert all(q.timeframe == '1h' for q in tape.queries), tape.queries
+    # The empty full-scale survey below the visible opening was on the wire.
+    assert any(q.start == 0 and q.end == ms(FIRST) - 1 for q in tape.queries), tape.queries
+
+
+def test_bybit_global_empty_full_scale_is_empty(ccxt_wire, utc_clock):    # A correct empty list for the whole scale up to the UTC cutoff proves
+    # absence for the queried window, with no candidate stored.
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock,
+                                   [candle('2024-03-01T00:00'), candle('2024-03-01T01:00')])
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'empty')
+    assert pool.source_data.online_source._history_left._entries == {}
+
+
+def test_bybit_global_pin_needs_the_candidate_candle(ccxt_wire, utc_clock):
+    # If the survey of the exact candidate slot comes back empty, the
+    # convergence proves nothing and no unconfirmed date is stored.
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', rows_with_earlier())
+
+    def pin_empty(query, data):
+        if query.start == ms(FIRST) == query.end:
+            return []
+
+    tape.response_override = pin_empty
+    utc_clock.value = OBSERVED
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+    assert pool.source_data.online_source._history_left._entries == {}
+
+
+def test_bybit_global_malformed_prefix_never_stores_a_date(ccxt_wire, utc_clock):
+    # A prefix answer that is not a valid candle list (here: a broken OHLC
+    # invariant) must not settle the start, now or on the next call.
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', rows_with_earlier())
+
+    def broken_prefix(query, data):
+        if query.start == 0 and query.end == ms(FIRST) - 1:
+            bad = candle('2023-01-01T00:00')
+            bad[2] = 90  # high below open breaks the OHLC invariant
+            return [bad]
+
+    tape.response_override = broken_prefix
+    utc_clock.value = OBSERVED
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+    assert pool.source_data.online_source._history_left._entries == {}
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+
+
+def test_bybit_global_exchange_error_is_visible(ccxt_wire, utc_clock):
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', rows_with_earlier())
+
+    def broken(query, data):
+        if query.end is not None and query.end < ms(FIRST):
+            raise ccxt.ExchangeError('controlled bybit prefix failure')
+
+    tape.response_override = broken
+    utc_clock.value = OBSERVED
+    pool = lti.Indicators('ccxt.bybit', request_trys=1)
+    with pytest.raises(ccxt.ExchangeError, match='controlled bybit prefix failure'):
+        pool.history_bounds('BTC/USDT', '1h')
+
+
+def test_bybit_global_timeout_is_visible(ccxt_wire, utc_clock):
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', rows_with_earlier())
+
+    def timeout(query, data):
+        if query.end is not None and query.end < ms(FIRST):
+            raise ccxt.RequestTimeout('controlled bybit prefix timeout')
+
+    tape.response_override = timeout
+    utc_clock.value = OBSERVED
+    pool = lti.Indicators('ccxt.bybit', request_trys=1)
+    with pytest.raises(ccxt.RequestTimeout, match='controlled bybit prefix timeout'):
+        pool.history_bounds('BTC/USDT', '1h')
+
+
+def test_bybit_global_right_edge_stays_separate(ccxt_wire, utc_clock):
+    # The prefix proof succeeded but the rightmost survey and every suffix
+    # page answer empty: the start alone must not produce a known range.
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', [candle(FIRST)])
+
+    def no_tail(query, data):
+        if query.start is None or (query.start is not None and query.start > ms(FIRST)):
+            return []
+
+    tape.response_override = no_tail
+    utc_clock.value = OBSERVED
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+
+
+def test_bybit_earlier_discovery_replaces_the_cached_floor(ccxt_wire, utc_clock):
+    # After the proof, the exchange opens a 2022 candle and extends the right
+    # edge to the next completed hour. Once the one-hour TTL releases the
+    # entry, the repeat search re-proves the start from scratch.
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock)
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+    cold = len(tape.queries)
+
+    tape.queries.clear()
+    utc_clock.value = '2024-02-06T06:55'
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+    warm = len(tape.queries)
+    assert 0 < warm < cold, (cold, warm)  # cached left edge, fresh right edge
+
+    extended = rows_with_earlier('2022-01-01T07:00') + [candle('2024-02-06T06:00'),
+                                                        candle('2024-02-06T07:00')]
+    tape.put('spot', 'BTCUSDT', '1h', extended)
+    utc_clock.value = '2024-02-06T08:05'
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', '2022-01-01T07:00',
+                  '2024-02-06T07:00')
+
+
+def test_bybit_bounded_query_refutes_the_seeded_floor(ccxt_wire, utc_clock):
+    # A bounded window reaching behind a still-fresh cached start proves an
+    # earlier candle; the find alone does not install a new first label, so
+    # the search removes the disproved entry and answers without a false date.
+    utc_clock.value = '2024-03-01T00:00'
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h',
+             [candle('2022-01-01T07:00'), candle('2024-02-05T06:00')])
+    pool = lti.Indicators('ccxt.bybit', '2022-01-01', '2024-02-29')
+    source = pool.source_data.online_source
+    key = ('bybit', 'spot', 'BTCUSDT', Timeframe.t1h, Timeframe.t1h)
+    source._history_left.put(key, np.datetime64('2024-03-01T00:00', 'ms'),
+                             np.datetime64(FIRST, 'ms'))
+
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+    assert source._history_left._entries == {}
+    assert any(q.start == ms('2022-01-01') and q.end == ms(FIRST) - 1
+               for q in tape.queries), tape.queries

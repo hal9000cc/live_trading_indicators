@@ -6,7 +6,7 @@ import numpy as np
 
 from ..constants import TIME_TYPE_UNIT, ONE_MILLISECOND
 from ..history_bounds import HistoryBounds
-from ..timeframe import Timeframe
+from .ccxt_capabilities import SelectionOrder
 
 logger = logging.getLogger(__name__)
 
@@ -17,32 +17,113 @@ CACHE_TTL = np.timedelta64(1, 'h')
 EPOCH = np.datetime64(0, TIME_TYPE_UNIT)
 MILLISECOND = ONE_MILLISECOND
 
+_ABSENT = object()
+
 
 def as_milliseconds(time):
-    return None if time is None else int(time.astype(np.int64))
+    if time is None:
+        return None
+    if isinstance(time, (int, np.integer)):
+        return int(time)
+    return int(time.astype(np.int64))
 
 
 def known(first, last):
     return HistoryBounds('known', first, last)
 
 
+class HistoryRequestBudgetExhausted(Exception):
+    pass
+
+
+def binary_search_limit(range_seconds):
+    """Call limit for a global binary search over the full original range.
+
+    The approved budget divides a one-second grid of the whole range up to the
+    UTC cutoff, adds a 20% margin and never falls below the base limit. One
+    binary division per level is the worst case, and the base budget is not
+    added on top. N is the number of one-second positions, so the grid is only
+    a limit formula and no candle array is ever built.
+    """
+    positions = int(range_seconds)
+    if positions <= 1:
+        return BUDGET
+    divisions = (positions - 1).bit_length()  # ceil(log2(N))
+    return max(BUDGET, (6 * divisions + 4) // 5)  # ceil(1.2 * divisions)
+
+
+class FetchBudget:
+    """One limit on actual ``exchange.fetch`` calls of a bounds operation.
+
+    Market loading, market lookups, every page and every CCXT retry that
+    re-enters the fetch seam pay into the same counter. Redirect hops and
+    transport repeats below a single fetch are not counted. A refused call
+    never starts, and a global binary search only raises the limit once;
+    already-spent calls count against the raised limit.
+    """
+
+    def __init__(self, limit=BUDGET):
+        self.limit = limit
+        self.used = 0
+        self.exhausted = False
+
+    def widen(self, limit):
+        self.limit = max(self.limit, limit)
+
+    def reserve(self):
+        if self.used >= self.limit:
+            self.exhausted = True
+            logger.debug('History bounds: exchange.fetch budget exhausted')
+            raise HistoryRequestBudgetExhausted()
+        self.used += 1
+
+    def install(self, exchange):
+        """Wrap the exchange.fetch seam; the result must go to restore()."""
+        previous = vars(exchange).get('fetch', _ABSENT)
+        real_fetch = exchange.fetch
+        budget = self
+
+        def counted_fetch(*args, **kwargs):
+            budget.reserve()
+            return real_fetch(*args, **kwargs)
+
+        exchange.fetch = counted_fetch
+        return previous
+
+    @staticmethod
+    def restore(exchange, previous):
+        if previous is _ABSENT:
+            exchange.__dict__.pop('fetch', None)
+        elif previous is not None:
+            exchange.fetch = previous
+
+
 class Probe:
-    def __init__(self, request, limit=BUDGET):
+    def __init__(self, request, limit=BUDGET, budget=None):
         self.request = request
+        # A probe with a shared FetchBudget counts calls at the exchange.fetch
+        # seam instead of a private page counter, so a global binary search is
+        # never cut at the base budget.
+        self.budget = budget
         self.remaining = limit
         # A probe belongs to one instrument/series. Coarse discovery pages
         # must not contribute witnesses for a different native timeframe.
         self.extrema = {}
 
     def page(self, timeframe, start, end, limit, *, descending=False):
-        if not self.remaining:
-            logger.debug('History bounds: candle request budget exhausted')
-            return None
-        self.remaining -= 1
+        if self.budget is None:
+            if not self.remaining:
+                logger.debug('History bounds: candle request budget exhausted')
+                return None
+            self.remaining -= 1
 
         rows = self.request(timeframe, as_milliseconds(start), as_milliseconds(end), limit)
         if not isinstance(rows, (list, tuple)) or len(rows) > limit:
             return None
+        if start is not None:
+            start = np.datetime64(as_milliseconds(start), TIME_TYPE_UNIT)
+        if end is not None:
+            end = np.datetime64(as_milliseconds(end), TIME_TYPE_UNIT)
 
         times = []
         for row in rows:
@@ -107,6 +188,16 @@ class GlobalLeftCache:
         self._entries.pop(key, None)
 
 
+def refuted_floor(probe, timeframe, begin, floor):
+    """True when the bounded window shows a valid candle strictly before the
+    cached floor. A correct empty list over the whole gap refutes nothing; an
+    unusable response cannot confirm the floor either, and the caller stops."""
+    earlier = probe.page(timeframe, begin, floor - ONE_MILLISECOND, 1)
+    if earlier is None:
+        return None
+    return bool(earlier)
+
+
 def binance_global_left(probe, timeframe):
     page = probe.page(timeframe, EPOCH, None, 1)
     if not page:
@@ -123,11 +214,75 @@ def binance_global_left(probe, timeframe):
     return None
 
 
-def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at):
+def binary_global_left(probe, timeframe, end):
+    """Locate the first available opening T by existence probes on the source
+    timeframe, then prove the whole scale below T with one full-prefix query.
+
+    Existence over ``[left..middle]`` is monotone, so each answer halves the
+    remaining range; an empty single point never excludes an earlier range
+    because every probe surveys a full interval. The search re-enters when a
+    still-earlier candle surfaces and spends no more than the shared fetch
+    budget; exhaustion raises and nothing is stored.
+    """
+    if probe.budget is not None:
+        probe.budget.widen(binary_search_limit(as_milliseconds(end) // 1000))
+
+    span = timeframe.value
+    right = as_milliseconds(end)
+    while True:
+        left = 0
+        while left < right:
+            middle = left + ((right - left) // span // 2) * span
+            half = probe.page(timeframe, left, middle, 1)
+            if half is None:
+                return None
+            if half:
+                right = middle
+            else:
+                left = middle + span
+
+        # Pin the candidate at its own slot before settling: an inconsistent
+        # answer during the halving must not leave a boundary on an empty slot.
+        candidate = probe.page(timeframe, right, right, 1)
+        if candidate is None or not candidate:
+            return None
+
+        prefix = probe.page(timeframe, EPOCH, right - 1, 1)
+        if prefix is None:
+            return None
+        if not prefix:
+            return np.datetime64(right, TIME_TYPE_UNIT)
+        # An earlier candle exists: the prefix answer itself locates it and
+        # the candidate is refined below it within the same budget.
+        right = as_milliseconds(prefix[0])
+
+
+def global_left(probe, timeframe, end, capabilities):
+    """First available opening for a global search, or None when unproven.
+
+    A direct market lookup answers the forward order; the backward order uses
+    the binary search with the full empty-prefix proof. Without a fitting
+    full-range record the global start stays unproven.
+    """
+    if capabilities is None or not capabilities.full_range:
+        return None
+    if capabilities.order is SelectionOrder.BACKWARD:
+        return binary_global_left(probe, timeframe, end)
+    return binance_global_left(probe, timeframe)
+
+
+def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, capabilities=None):
     first_global = cache.get(key, observed_at)
+    if begin is not None and first_global is not None and begin < first_global:
+        earlier = refuted_floor(probe, timeframe, begin, first_global)
+        if earlier is None:
+            return UNKNOWN
+        if earlier:
+            cache.discard(key)
+            first_global = None
     if begin is None or first_global is not None:
         if first_global is None:
-            first_global = binance_global_left(probe, timeframe)
+            first_global = global_left(probe, timeframe, end, capabilities)
             if first_global is None:
                 return UNKNOWN
             cache.put(key, observed_at, first_global)
@@ -153,7 +308,7 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at):
     if first_page is None or last_page is None:
         return UNKNOWN
     if not last_page:
-        first_global = binance_global_left(probe, timeframe)
+        first_global = global_left(probe, timeframe, end, capabilities)
         if first_global is not None and end < first_global and first_page == [first_global]:
             cache.put(key, observed_at, first_global)
             return EMPTY
@@ -174,7 +329,7 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at):
         if before is None or (before and before[0] >= begin):
             return UNKNOWN
         if not before and first_global != first:
-            if binance_global_left(probe, timeframe) != first:
+            if global_left(probe, timeframe, end, capabilities) != first:
                 return UNKNOWN
             cache.put(key, observed_at, first)
     if last < end:
@@ -205,39 +360,23 @@ def bybit_reverse(probe, timeframe, begin, end, limit):
     return None
 
 
-def bybit_global_left(probe, timeframe, end, limit):
-    month = Timeframe.t1M
-    coarse = probe.page(month, EPOCH, end, limit, descending=True)
-    if not coarse:
-        logger.debug('Bybit global left: no usable monthly candidate')
-        return None
-
-    candidate = coarse[-1]
-    candidate_end = min(end, month.next_bar_time(candidate) - ONE_MILLISECOND)
-    candidate_end = timeframe.begin_of_tf(candidate_end)
-    verified = bybit_reverse(probe, timeframe, candidate, candidate_end, limit)
-    if candidate == EPOCH:
-        return verified[0] if verified else None
-
-    earlier = bybit_reverse(probe, month, EPOCH, month.prev_bar_time(candidate), limit)
-    if earlier is None:
-        logger.debug('Bybit global left: candidate month %s, native verification %s, earlier coverage unproven',
-                     candidate, verified)
-        return None
-
-    # Earlier monthly candles exist. They cannot be excluded based on the later
-    # candidate. Verify the leading month at the requested resolution instead.
-    earliest_end = timeframe.begin_of_tf(month.next_bar_time(EPOCH) - ONE_MILLISECOND)
-    earliest = bybit_reverse(probe, timeframe, EPOCH, earliest_end, limit)
-    return earliest[0] if earliest else None
-
-
-def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, limit):
+def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, limit, capabilities=None):
     floor = cache.get(key, observed_at)
     if begin is None:
         if floor is None:
-            floor = bybit_global_left(probe, timeframe, end, limit)
+            if capabilities is None or not capabilities.full_range:
+                return UNKNOWN
+            existence = probe.page(timeframe, EPOCH, end, 1)
+            if existence is None:
+                return UNKNOWN
+            if not existence:
+                # A correct empty list over the whole scale up to the UTC
+                # cutoff proves absence for the queried window.
+                return EMPTY
+            floor = global_left(probe, timeframe, end, capabilities)
             if floor is None:
+                logger.debug('Bybit global start unproved: the prefix survey on %s '
+                             'did not settle coverage of the full scale', timeframe)
                 return UNKNOWN
             cache.put(key, observed_at, floor)
         if end < floor:
@@ -250,6 +389,15 @@ def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, lim
         return bybit_confirm_tail(probe, timeframe, first, end, limit)
     if floor is not None and end < floor:
         return EMPTY
+    if floor is not None and begin < floor:
+        earlier = refuted_floor(probe, timeframe, begin, floor)
+        if earlier is None:
+            return UNKNOWN
+        if earlier:
+            # The find alone does not set a new first label; the bounded
+            # search re-proves the edges without the refuted cache entry.
+            cache.discard(key)
+            floor = None
 
     begin = max(begin, floor) if floor is not None else begin
     probe.exact(timeframe, begin, descending=True)

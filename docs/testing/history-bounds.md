@@ -6,32 +6,127 @@ and a single UTC timestamp for the call. `known` contains two opening times as
 insufficient evidence. Both time fields are `None` for the latter two states.
 Source exceptions and argument errors remain exceptions.
 
+## Trust model
+
+The library proves bounds only from what a public API answered for the exact
+series being asked about. It never infers availability from route names,
+documented retention pages or internal knowledge of an endpoint.
+
+For generic CCXT sources an unambiguous request trusts the normalized
+`fetch_ohlcv` result of the concrete exchange. The probe hands CCXT the symbol,
+timeframe, left edge, page size and the caller's own untouched parameters; the
+exchange builds its wire window itself. The library no longer allowlists
+routes, rewrites request bodies, predicts native interval keys or watches
+transport sends. Each returned row is still judged by the candle rules below,
+and only openings inside the examined window witness an edge.
+
+This trust has one visible consequence: on a right-aligned route whose page
+anchor is derived from `since + limit`, a single-candle probe of a dense series
+can be answered by the neighbouring opening outside the window. Such a row is
+rejected, so a bounded point probe on a dense right-aligned endpoint stays
+`unknown` even though the candle exists. A window whose edges are separated by
+a gap, or a route whose page includes the examined opening, proves normally.
+Ordinary `OHLCV` loading is unaffected.
+
 ## Establishing bounds
 
 | Path | Sufficient observations |
 | --- | --- |
 | General | Both endpoint timestamps of a bounded interval occur in real responses; one response suffices for a single timestamp. Each witness must belong to the requested market, source timeframe and candle type. An optional adapter hook can supply its own evidence. |
 | Binance Spot | `startTime` selects the first suitable bar independently, and `endTime` selects the last. A response away from a requested boundary is checked with a request from the opposite direction. A global start requires the first bar found from the beginning of Unix timestamp space, a matching right-cutoff result at that bar and no predecessor at an independent right cutoff. An empty interval before listing requires a proven global boundary and a consistent empty right-cutoff result. A gap between candles can be empty when two opposing observations lie beyond its edges. |
-| Bybit Spot | Exact endpoint timestamps are checked first. When necessary, backward pages use a cursor just before the page's oldest timestamp. Proving the left boundary requires reaching the request's lower limit or an already proven start. Each call retains the minimum and maximum confirmed timestamps per source timeframe. A monthly-search observation does not confirm an hourly candle. If the right boundary is away from the cutoff, only the remaining interval is checked within the existing 16-request budget. An empty or unusable tail response leaves `unknown`; repeating a truncated response does not prove that no later candles exist. Exact endpoint candles from different pages establish `known` even if an intermediate page is empty. For a global start, the oldest monthly timestamp defines a verification window on the source timeframe. Earlier months are requested separately. A candidate without confirmed coverage back to the beginning of Unix timestamp space remains `unknown`. The Bybit Spot documentation does not guarantee absence of earlier history after an empty or shortened response. |
+| Bybit Spot | Exact endpoint timestamps are checked first. When necessary, backward pages use a cursor just before the page's oldest timestamp. Proving the left boundary requires reaching the request's lower limit or an already proven start. Each call retains the minimum and maximum confirmed timestamps per source timeframe. If the right boundary is away from the cutoff, only the remaining interval is checked. An empty or unusable tail response leaves `unknown`; repeating a truncated response does not prove that no later candles exist. Exact endpoint candles from different pages establish `known` even if an intermediate page is empty. |
 
-Generic CCXT probes request one candle at each examined opening. For a fixed
-step `tf` and opening `T`, Bitget recent uses an inclusive right bound
-`T <= end < T + tf`; Bitget history uses an exclusive bound
-`T < end <= T + tf`. These bounds keep the examined candle inside the page
-without allowing its neighbour to displace it.
+### The Bybit Spot global start
 
-Start-only routes, calendar probes and compatible fallbacks with opaque native
-parameters keep CCXT's own request construction, which may supply a right bound
-itself. The response is still checked for the exact opening and verified series;
-an unsuitable row or unconfirmed series identity leaves `unknown`. When valid
-custom bounds exclude the examined opening, no candle HTTP request is sent.
-CCXT's local parameter validation still runs, and its errors remain visible.
-Verified generic routes also check the API namespace and effective selectors.
-A change to the prepared method or URL during one candle request leaves that
-edge unconfirmed, including changes made by HTTP redirects.
-Generic Bybit witnesses require matching response symbol and category fields.
-Explicit Bitstamp pair and Binance Options interval fields must agree with
-the canonical market or source timeframe.
+A candle opening `T` on the requested source timeframe starts the API-visible
+history when one correct successful survey of the whole scale from the
+beginning of timestamps strictly up to `T` returns an empty list, and `T`
+itself is confirmed by a survey of its own slot. The search runs on the source
+timeframe: an existence probe over `[epoch, cutoff]` first, then halvings of
+`[left, middle]`, the candidate pin `[T, T]` and the single full-prefix proof
+`[epoch, T - 1]`. An empty single point inside a trading gap excludes nothing,
+because every survey answers for a full interval. The right edge is always
+confirmed by independent backward observations.
+
+A boundary belongs to the candles the API can reach at check time. A correctly
+empty full-scale survey cannot distinguish absent history from quotes the API
+does not serve yet or any more, so a truncated-retention endpoint legitimately
+starts the visible history at its oldest servable candle.
+
+An unusable survey answers nothing: the search converges no further, the result
+is `unknown` and no unconfirmed date is stored. A bounded window that reaches
+behind a cached start and finds an earlier candle removes the disproved entry
+without installing a new label; a finding inside a bounded window never caches
+a global floor.
+
+### Request budgets
+
+Budgets count actual `exchange.fetch` calls of one bounds operation: market
+loading, market lookups by symbol, every page and every CCXT retry that
+re-enters the fetch seam pay into one counter. Redirect hops and transport
+repeats below a single fetch are not counted. A refused call never starts.
+
+* The base budget is 16 fetches. A cold pool and a unified symbol pay one
+  lookup into it; the generic path clones the client, and its hidden market
+  discovery, paginated pages and retries draw from the same counter.
+* A global binary search raises the limit once to
+  `max(16, ceil(1.2 * ceil(log2(N))))`, where `N` is the number of one-second
+  positions of the full original range from the beginning of timestamps to the
+  UTC cutoff. A 50-year span needs 38; a range of 2^31 seconds allows 38 and
+  2^31 + 1 allows 39. Already-spent calls count against the raised limit; the
+  base budget is never added on top.
+* Exhaustion answers `unknown` with a logged reason and stores nothing.
+
+A bounded synthetic result examines at most four pairs of endpoint periods,
+with up to three strategies per step. Binance uses the configured
+`request_timeout`; ordinary public CCXT Spot methods use the CCXT client's
+timeout. Bybit requests up to 1000 candles per page, subject to the source
+limit.
+
+### Capabilities table
+
+`src/live_trading_indicators/datasources/ccxt_capabilities.py` declares, per
+`(exchange_id, market_type)`, whether one `limit=1` request surveys the whole
+requested period (`full_range`) and which edge a limited page answers before
+CCXT normalizes the row order (`SelectionOrder.FORWARD` or `BACKWARD`). The
+global search dispatches on this table: `FORWARD` uses the Binance-style
+direct lookup, `BACKWARD` the binary search above. Ordinary bounds calls never
+probe the network to discover these values, and the SQLite schema stores none
+of them. A missing entry keeps the global start unproven while bounded windows
+stay provable.
+
+The table is verified offline with `tools/testing/check_ccxt_capabilities.py`
+when CCXT is updated or a release is prepared:
+
+```bash
+python tools/testing/check_ccxt_capabilities.py --help
+python tools/testing/check_ccxt_capabilities.py --tape observations.json
+python tools/testing/check_ccxt_capabilities.py --network --pair kucoin:spot
+```
+
+`--tape` replays a controlled local transcript that answers the checker's own
+probe windows; unanswered queries stay undetermined and are never guessed.
+`--network` is the explicit live mode and is never implied. Both modes print a
+console table and can write a strict JSON report with `--json PATH`, including
+the measured `ccxt_version`. Fully proven `NEW` and `CHANGED` pairs also
+produce a deterministic Python fragment for a manual merge; the checker never
+edits or executes the table itself.
+
+### Conflicting exchange parameters
+
+Custom `exchange_params` may select a different series or grid, so they are
+compared with the asked symbol and timeframe before anything is requested. A
+selector for another pair (`symbol`, `pair`, `instId`, `currency_pair`),
+another duration (`interval`, `granularity`, `bar`, `timeframe`, `step`, read
+as seconds on Bitstamp) or another market family (`category`, `productType`
+against the resolved market) raises `LTIExceptionBadParameterValue` naming the
+parameter and both values. Equivalent spellings (`ETHUSDT` for `ETH/USDT`,
+`1h`, a page `limit`) are no error, an unrelated parameter passes through
+untouched, and a value that cannot be compared leaves the request ambiguous:
+the answer stays `unknown` without a single candle request. Ordinary `OHLCV`
+loading keeps handing the same parameters to CCXT unchanged.
+
+## Candle rules
 
 Timestamps are checked for interval membership, ordering, uniqueness and
 alignment. Zero volume is valid. Rows with NaN, missing fields, nonpositive
@@ -46,16 +141,7 @@ checked. Live mode includes periods with observed daily candles, subject to
 `with_incomplete_bar`. Global flex, like ordinary OHLCV in that mode, requires
 complete endpoint periods.
 
-Native detection uses up to 16 candle requests. With a cold pool and a unified
-symbol, CCXT Spot makes one additional market lookup by symbol. The general
-CCXT path limits market loading, CCXT retries and HTTP redirects to a combined
-budget of 16 HTTP sends. Its isolated standard Requests transport disables
-automatic retries below CCXT so that each attempt consumes the budget.
-A bounded synthetic result examines at most four pairs
-of endpoint periods, with up to three strategies per step. The total upper
-bound is therefore 204 requests. Binance uses the configured `request_timeout`;
-ordinary public CCXT Spot methods use the CCXT client's timeout. Bybit requests
-up to 1000 candles per page, subject to the source limit.
+## Caching
 
 The cache of a proven global left boundary lasts one UTC hour and is bound to
 the source instance, market, instrument, source timeframe and requested
@@ -88,7 +174,8 @@ python -m pytest -q tests/network/test_history_bounds.py::test_february_2024_hou
 
 These are three Spot cases. After they pass, run the five broader checks
 separately: two global Binance cases, two Binance cases before listing and
-one Bybit case with an unproven start.
+one Bybit global case, which is `known` only with a proven empty full-scale
+survey and otherwise `unknown` with a logged reason.
 
 ```sh
 python -m pytest -q tests/network/test_history_bounds.py -k 'not test_february_2024_hourly' -m network --run-network

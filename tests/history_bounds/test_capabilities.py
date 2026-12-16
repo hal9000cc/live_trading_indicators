@@ -1,0 +1,121 @@
+"""The HISTORY_CAPABILITIES table and the dispatch it drives (TASK-114).
+
+The table is a maintained declaration: ordinary ``history_bounds`` calls never
+probe the network to discover per-market behavior, the SQLite cache stores
+only proven left edges, and the global search follows exactly what the entry
+says. A missing entry keeps the global start unproven while bounded windows
+stay provable, and mutating the declared selection order changes the shape of
+the issued queries without any other code knowing the exchange.
+"""
+
+import copy
+
+import pytest
+
+import live_trading_indicators as lti
+from live_trading_indicators.datasources.ccxt_capabilities import (
+    HISTORY_CAPABILITIES, HistoryCapabilities, SelectionOrder,
+)
+
+from .assertions import assert_bounds
+from .wire import candle
+
+FIRST = '2024-02-05T06:00'
+MIDDLE = '2024-02-05T07:00'
+RIGHT = '2024-02-06T05:00'
+OBSERVED = '2024-02-06T06:30'
+
+
+@pytest.fixture
+def bybit_rows(ccxt_wire, utc_clock):
+    utc_clock.value = OBSERVED
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', [candle(FIRST), candle(MIDDLE), candle(RIGHT)])
+    return tape
+
+
+def test_table_shape_and_declared_orders():
+    assert HISTORY_CAPABILITIES.keys() == {('binance', 'spot'), ('bybit', 'spot')}
+    for key, capabilities in HISTORY_CAPABILITIES.items():
+        assert isinstance(key, tuple) and all(isinstance(word, str) for word in key)
+        assert isinstance(capabilities, HistoryCapabilities)
+        assert isinstance(capabilities.full_range, bool)
+        assert isinstance(capabilities.order, SelectionOrder)
+    assert HISTORY_CAPABILITIES[('binance', 'spot')].order is SelectionOrder.FORWARD
+    assert HISTORY_CAPABILITIES[('bybit', 'spot')].order is SelectionOrder.BACKWARD
+    assert all(entry.full_range for entry in HISTORY_CAPABILITIES.values())
+
+
+def test_declaration_is_frozen_and_survives_bounds_calls(bybit_rows):
+    before = copy.deepcopy(dict(HISTORY_CAPABILITIES))
+    with pytest.raises(AttributeError):
+        HISTORY_CAPABILITIES[('bybit', 'spot')].full_range = False
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+    assert HISTORY_CAPABILITIES == before
+
+
+def test_missing_bybit_entry_keeps_global_unknown_but_bounded_provable(bybit_rows,
+                                                                       monkeypatch):
+    monkeypatch.delitem(HISTORY_CAPABILITIES, ('bybit', 'spot'))
+    assert_bounds(lti.Indicators('ccxt.bybit').history_bounds('BTC/USDT', '1h'), 'unknown')
+    # The global search is refused before the first candle request.
+    assert bybit_rows.queries == [], bybit_rows.queries
+
+    bounded = lti.Indicators('ccxt.bybit', FIRST, RIGHT)
+    assert_bounds(bounded.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+
+
+def test_missing_binance_entry_keeps_global_unknown_but_bounded_provable(ccxt_wire,
+                                                                         utc_clock,
+                                                                         monkeypatch):
+    utc_clock.value = OBSERVED
+    tape = ccxt_wire['binance']
+    tape.put('spot', 'BTCUSDT', '1h', [candle(FIRST), candle(MIDDLE), candle(RIGHT)])
+    monkeypatch.delitem(HISTORY_CAPABILITIES, ('binance', 'spot'))
+    assert_bounds(lti.Indicators('ccxt.binance').history_bounds('BTC/USDT', '1h'),
+                  'unknown')
+    assert tape.queries == [], tape.queries
+
+    bounded = lti.Indicators('ccxt.binance', FIRST, RIGHT)
+    assert_bounds(bounded.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+
+
+def test_unknown_exchange_market_has_no_declaration_and_no_probing():
+    # Keys other than the maintained pairs answer None: the caller must treat
+    # the global start as unproven rather than assume a shape.
+    assert HISTORY_CAPABILITIES.get(('mexc', 'spot')) is None
+    assert HISTORY_CAPABILITIES.get(('binance', 'linear')) is None
+
+
+def test_declaration_drives_the_global_query_shape(bybit_rows, monkeypatch):
+    # Declaring the forward order for the backward Bybit endpoint switches
+    # the search to the forward algorithm: an epoch-anchored open-ended page
+    # takes part, and the backward full-prefix proof never runs. The answer
+    # stays honestly unknown because the forward assumptions do not hold.
+    monkeypatch.setitem(HISTORY_CAPABILITIES, ('bybit', 'spot'),
+                        HistoryCapabilities(full_range=True, order=SelectionOrder.FORWARD))
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+    # The forward algorithm asks the epoch-anchored open-ended page directly,
+    # a request shape the backward binary search never produces.
+    assert any(q.start == 0 and q.end is None for q in bybit_rows.queries), bybit_rows.queries
+
+
+def test_declared_order_is_the_only_shape_the_bounds_call_uses(bybit_rows):
+    # The default backward declaration never issues the forward open-ended
+    # epoch page, and everything runs on the requested source timeframe.
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+    assert not any(q.end is None and q.start == 0 for q in bybit_rows.queries), \
+        bybit_rows.queries
+    assert all(q.timeframe == '1h' and q.market == 'spot' for q in bybit_rows.queries)
+
+
+def test_bounds_calls_never_write_anything_to_disk(bybit_rows, tmp_path, monkeypatch):
+    # The declared capabilities are code, not persistent state: a global
+    # proof stores only the in-memory left edge and creates no database file.
+    monkeypatch.chdir(tmp_path)
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+    assert list(tmp_path.iterdir()) == []

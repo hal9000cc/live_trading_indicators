@@ -80,7 +80,7 @@ WINDOWS_NETWORK_FUNCTIONS = {
     "tests/network/test_history_bounds.py::test_february_2024_hourly",
     "tests/network/test_history_bounds.py::test_binance_global_hourly",
     "tests/network/test_history_bounds.py::test_binance_before_listing",
-    "tests/network/test_history_bounds.py::test_bybit_global_reports_unproved_prefix",
+    "tests/network/test_history_bounds.py::test_bybit_global_start_is_proven_or_unknown",
 }
 WINDOWS_SMALL_NODES = {
     "tests/scenarios/test_small_path.py::test_history_update_close_next_and_restart",

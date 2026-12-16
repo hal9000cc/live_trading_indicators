@@ -177,26 +177,42 @@ def test_binance_before_listing(run_probe, source_id, source, symbol):
     assert result.last_available_time is None
 
 
-def test_bybit_global_reports_unproved_prefix(run_probe, caplog, request):
+def test_bybit_global_start_is_proven_or_unknown(run_probe, caplog, request):
     probe, calls = run_probe
-    # For this control the Spot V5 interval API supplies no guaranteed
-    # exhaustive prefix before its first observed historical candle.
+    # TASK-114 searches the Bybit Spot global left on the requested source
+    # timeframe and proves it with one survey of the whole scale strictly below
+    # the candidate. A correct empty survey yields a known start; an exhausted
+    # budget or an inconsistent answer yields unknown with a logged reason. The
+    # search must never fall back to a coarse monthly bucket.
     with caplog.at_level(logging.DEBUG):
         result = probe(*PATHS[2], log_handler=caplog.handler)
-    assert result.status == 'unknown'
-    assert result.first_available_time is None
-    assert result.last_available_time is None
+    assert result.status in ('known', 'unknown'), result
 
     kline = [args for _, path, args in calls if path == '/v5/market/kline']
-    assert any(args.get('category') == ['spot'] and args.get('interval') == ['M']
-               for args in kline)
     assert any(args.get('category') == ['spot'] and args.get('interval') == ['60']
-               for args in kline)
-    reasons = [
-        record.getMessage() for record in caplog.records
-        if 'bybit' in record.getMessage().lower()
-        and any(word in record.getMessage().lower()
-                for word in ('budget', 'coverage', 'prefix', 'unverified', 'unproved'))
-    ]
-    assert reasons, 'Bybit unknown needs a recorded proof gap or budget boundary'
-    request.node.user_properties.append(('bounds_reason', ' | '.join(reasons)))
+               for args in kline), kline
+    # No monthly candidate is ever consulted: the search runs on hourly candles.
+    assert not any(args.get('interval') == ['M'] for args in kline), kline
+
+    if result.status == 'known':
+        first_ms = int(result.first_available_time.astype('datetime64[ms]').astype('int64'))
+        # A proven start requires the empty full-scale survey strictly below it
+        # and an independently directed right-edge observation.
+        assert any(args.get('category') == ['spot'] and args.get('interval') == ['60']
+                   and args.get('start') == ['0'] and 'end' in args
+                   and int(args['end'][0]) == first_ms - 1 for args in kline), kline
+        assert result.last_available_time is not None
+        assert any('start' not in args or int(args.get('start', ['0'])[0]) > first_ms
+                   for args in kline if args.get('category') == ['spot']), kline
+    else:
+        assert result.first_available_time is None
+        assert result.last_available_time is None
+        reasons = [
+            record.getMessage() for record in caplog.records
+            if any(word in record.getMessage().lower()
+                   for word in ('budget', 'coverage', 'prefix', 'unverified', 'unproved'))
+            and any(word in record.getMessage().lower()
+                    for word in ('bybit', 'history bounds'))
+        ]
+        assert reasons, 'Bybit unknown needs a recorded proof gap or budget boundary'
+        request.node.user_properties.append(('bounds_reason', ' | '.join(reasons)))

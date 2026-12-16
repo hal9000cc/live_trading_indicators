@@ -117,32 +117,11 @@ def test_bybit_incomplete_reverse_search_is_unknown(ccxt_wire, utc_clock, fault)
     assert tape.queries[-1].end is None or tape.queries[-1].end < stop
     if fault == 'budget':
         # Every page advances by one hour with hundreds of hours still
-        # unexamined, so only the documented candle budget stops the search.
-        assert len(tape.queries) == 16
+        # unexamined, so only the documented fetch budget stops the search:
+        # the market lookup and the candle pages share the same 16 units.
+        assert len(tape.metadata_queries) == 1, tape.metadata_queries
+        assert len(tape.queries) == 15
         assert tape.queries[-1].end > ms('2024-02-01T00:00')
-
-
-def test_bybit_global_never_uses_truncated_coarse_candidate_as_first(ccxt_wire, utc_clock):
-    tape = ccxt_wire['bybit']
-    earlier = candle('2022-01-01T07:00')
-    candidate = candle('2024-02-05T06:00')
-    right = candle('2024-02-06T05:00')
-    tape.put('spot', 'BTCUSDT', '1h', [earlier, candidate, right])
-    tape.put('spot', 'BTCUSDT', '1M', [candle('2022-01-01'), candle('2024-02-01')])
-
-    def retention_cap(query, rows):
-        # Even bounded backward requests reach the source's visibility
-        # discontinuity. A wide page returns only the newest monthly bucket.
-        lower = max(ms('2024-02-01'), query.start or 0)
-        return [row for row in rows if lower <= row[0]
-                and (query.end is None or row[0] <= query.end)][-1:]
-
-    tape.response_override = retention_cap
-    pool = lti.Indicators('ccxt.bybit')
-    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
-    first_run = len(tape.queries)
-    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
-    assert len(tape.queries) > first_run
 
 
 @pytest.mark.parametrize('source,symbol', [('binance', 'btcusdt'), ('ccxt.binance', 'BTC/USDT')])
