@@ -98,9 +98,30 @@ class FetchBudget:
             exchange.fetch = previous
 
 
+def valid_candle_time(row, timeframe, start, end):
+    if not isinstance(row, (list, tuple)) or len(row) < 6:
+        return None
+    stamp = row[0]
+    if not isinstance(stamp, (str, int, np.integer)) or isinstance(stamp, bool):
+        return None
+    try:
+        t = np.datetime64(int(stamp), TIME_TYPE_UNIT)
+        values = [np.nan if field is None else float(field) for field in row[1:6]]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (np.isnat(t) or timeframe.begin_of_tf(t) != t
+            or (start is not None and t < start) or (end is not None and t > end)
+            or not np.isfinite(values).all() or min(values[:4]) <= 0
+            or values[4] < 0 or values[1] < max(values[0], values[3])
+            or values[2] > min(values[0], values[3])):
+        return None
+    return t
+
+
 class Probe:
-    def __init__(self, request, limit=BUDGET, budget=None):
+    def __init__(self, request, limit=BUDGET, budget=None, prefix_request=None):
         self.request = request
+        self.prefix_request = prefix_request
         # A probe with a shared FetchBudget counts calls at the exchange.fetch
         # seam instead of a private page counter, so a global binary search is
         # never cut at the base budget.
@@ -110,14 +131,19 @@ class Probe:
         # must not contribute witnesses for a different native timeframe.
         self.extrema = {}
 
-    def page(self, timeframe, start, end, limit, *, descending=False):
+    def select_binary_budget(self, end):
+        if self.budget is not None:
+            self.budget.widen(binary_search_limit(as_milliseconds(end) // 1000))
+
+    def page(self, timeframe, start, end, limit, *, descending=False, full_prefix=False):
         if self.budget is None:
             if not self.remaining:
                 logger.debug('History bounds: candle request budget exhausted')
                 return None
             self.remaining -= 1
 
-        rows = self.request(timeframe, as_milliseconds(start), as_milliseconds(end), limit)
+        request = self.prefix_request if full_prefix and self.prefix_request is not None else self.request
+        rows = request(timeframe, as_milliseconds(start), as_milliseconds(end), limit)
         if not isinstance(rows, (list, tuple)) or len(rows) > limit:
             return None
         if start is not None:
@@ -127,22 +153,8 @@ class Probe:
 
         times = []
         for row in rows:
-            if not isinstance(row, (list, tuple)) or len(row) < 6:
-                return None
-            stamp = row[0]
-            if not isinstance(stamp, (str, int, np.integer)) or isinstance(stamp, bool):
-                return None
-            try:
-                t = np.datetime64(int(stamp), TIME_TYPE_UNIT)
-                values = [np.nan if field is None else float(field) for field in row[1:6]]
-            except (TypeError, ValueError, OverflowError):
-                return None
-            if (np.isnat(t) or timeframe.begin_of_tf(t) != t
-                    or (start is not None and t < start) or (end is not None and t > end)
-                    or (times and (t >= times[-1] if descending else t <= times[-1]))
-                    or not np.isfinite(values).all() or min(values[:4]) <= 0
-                    or values[4] < 0 or values[1] < max(values[0], values[3])
-                    or values[2] > min(values[0], values[3])):
+            t = valid_candle_time(row, timeframe, start, end)
+            if t is None or (times and (t >= times[-1] if descending else t <= times[-1])):
                 return None
             times.append(t)
         if times:
@@ -171,6 +183,16 @@ class GlobalLeftCache:
 
     def __init__(self):
         self._entries = {}
+
+    def __bool__(self):
+        return bool(self._entries)
+
+    def matching_floors(self, prefix, observed_at):
+        for key in tuple(self._entries):
+            if key[:len(prefix)] == prefix:
+                floor = self.get(key, observed_at)
+                if floor is not None:
+                    yield key, floor
 
     def get(self, key, observed_at):
         entry = self._entries.get(key)
@@ -224,9 +246,6 @@ def binary_global_left(probe, timeframe, end):
     still-earlier candle surfaces and spends no more than the shared fetch
     budget; exhaustion raises and nothing is stored.
     """
-    if probe.budget is not None:
-        probe.budget.widen(binary_search_limit(as_milliseconds(end) // 1000))
-
     first_slot = timeframe.begin_of_tf(EPOCH)
     if first_slot < EPOCH:
         first_slot = timeframe.next_bar_time(first_slot)
@@ -253,7 +272,7 @@ def binary_global_left(probe, timeframe, end):
         if right == EPOCH:
             return right
 
-        prefix = probe.page(timeframe, EPOCH, right - ONE_MILLISECOND, 1)
+        prefix = probe.page(timeframe, EPOCH, right - ONE_MILLISECOND, 1, full_prefix=True)
         if prefix is None:
             return None
         if not prefix:
@@ -283,16 +302,11 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
     def find_first():
         if capabilities is _ABSENT:
             return binance_global_left(probe, timeframe)
+        if capabilities is not None and capabilities.full_range and capabilities.order is SelectionOrder.BACKWARD:
+            probe.select_binary_budget(end)
         return global_left(probe, timeframe, end, capabilities)
 
     first_global = cache.get(key, observed_at)
-    if begin is not None and first_global is not None and begin < first_global:
-        earlier = refuted_floor(probe, timeframe, begin, first_global)
-        if earlier is None:
-            return UNKNOWN
-        if earlier:
-            cache.discard(key)
-            first_global = None
     if begin is None or first_global is not None:
         if first_global is None:
             first_global = find_first()
@@ -380,6 +394,8 @@ def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, lim
         if cold:
             if capabilities is None or not capabilities.full_range:
                 return UNKNOWN
+            if capabilities.order is SelectionOrder.BACKWARD:
+                probe.select_binary_budget(end)
             existence = probe.page(timeframe, EPOCH, end, 1)
             if existence is None:
                 logger.debug('Bybit global start unproved: unusable full-scale coverage response')

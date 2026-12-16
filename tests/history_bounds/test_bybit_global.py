@@ -211,7 +211,7 @@ def test_bybit_bounded_query_refutes_the_seeded_floor(ccxt_wire, utc_clock):
              [candle('2022-01-01T07:00'), candle('2024-02-05T06:00')])
     pool = lti.Indicators('ccxt.bybit', '2022-01-01', '2024-02-29')
     source = pool.source_data.online_source
-    key = ('bybit', 'spot', 'BTCUSDT', Timeframe.t1h, Timeframe.t1h)
+    key = ('bybit', 'spot', 'BTCUSDT', Timeframe.t1h, '60', Timeframe.t1h)
     source._history_left.put(key, np.datetime64('2024-03-01T00:00', 'ms'),
                              np.datetime64(FIRST, 'ms'))
 
@@ -267,3 +267,136 @@ def test_bybit_prefix_and_existing_right_witness_cannot_skip_native_right(ccxt_w
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
     assert pool.source_data.online_source._history_left._entries == {}
     assert any(q.start is None for q in tape.queries)
+
+
+@pytest.mark.parametrize('redirect', ['keep', 'clip', 'duplicate', 'unobserved'])
+def test_bybit_prefix_is_bound_to_the_effective_request(ccxt_wire, utc_clock, redirect):
+    from urllib.parse import urlencode
+
+    from .test_budget import make_tape
+
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock)
+    exchange = pool.source_data.online_source.exchange
+    events = []
+    original = exchange.session.get_adapter('https://api.bybit.com')
+    original_hooks = exchange.session.hooks['response']
+    raw = exchange.publicGetV5MarketKline
+
+    def missing_observation(params):
+        if params.get('start') == 0 and params.get('end') == ms(FIRST) - 1:
+            return {'retCode': 0, 'result': {'category': 'spot', 'symbol': 'BTCUSDT', 'list': []}}
+        return raw(params)
+
+    def respond(path, query):
+        if (path == '/v5/market/kline' and query.get('end') == str(ms(FIRST) - 1)
+                and query.get('start') == '0' and not any(event['status'] == 302 for event in events)):
+            if redirect == 'duplicate':
+                target = path + '?' + urlencode(query) + '&start=1'
+            else:
+                changed = {**query, 'start': ms('2024-01-01')} if redirect == 'clip' else query
+                target = path + '?' + urlencode(list(reversed(list(changed.items()))))
+            return 302, target, {}
+        return 200, None, original.respond(path, query)
+
+    if redirect == 'unobserved':
+        exchange.publicGetV5MarketKline = missing_observation
+    else:
+        exchange.session.mount('https://', make_tape(respond, events.append))
+    result = pool.history_bounds('BTC/USDT', '1h')
+    cache = pool.source_data.online_source._history_left._entries
+    if redirect == 'keep':
+        assert_bounds(result, 'known', FIRST, RIGHT)
+        assert cache
+        prefix, effective, right = events[-3:]
+        assert [event['status'] for event in (prefix, effective, right)] == [302, 200, 200]
+        assert effective['query'] == prefix['query']
+        assert 'start' not in right['query'] and right['query']['end'] == str(ms(RIGHT) + 3_599_999)
+    else:
+        assert_bounds(result, 'unknown')
+        assert not cache
+        assert not any(q.start is None for q in tape.queries)
+    assert exchange.session.hooks['response'] is original_hooks
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_plain_ohlcv_refutes_only_its_bybit_source_floor(ccxt_wire, utc_clock, tmp_path, failure):
+    from adapters.test_pagination_http import FIELDS, assert_rows
+
+    early = '2022-01-01T07:00'
+    early_row = candle(early, 0)
+    symbol = 'BTC/USDT'
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', rows_with_earlier())
+    pool = lti.Indicators('ccxt.bybit', quotation_database=str(tmp_path / 'with-floor.sqlite'))
+    assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, RIGHT)
+    source = pool.source_data.online_source
+    cache = source._history_left._entries
+
+    if not failure:
+        tape.put('spot', 'ETHUSDT', '1h', [early_row])
+        assert_rows(tuple(getattr(pool.OHLCV('ETH/USDT', '1h', early, early), name) for name in FIELDS),
+                    [early_row])
+        assert cache
+        early_2h = '2022-01-01T06:00'
+        tape.put('spot', 'BTCUSDT', '2h', [candle(early_2h)])
+        out = pool.OHLCV(symbol, '2h', early_2h, early_2h)
+        assert out.time.tolist() == [np.datetime64(early_2h, 'ms').item()]
+        assert cache
+
+    tape.put('spot', 'BTCUSDT', '1h', rows_with_earlier() + [early_row])
+    if failure:
+        def fail_after_row(query, rows):
+            if query.start is not None and ms(early) < query.start < ms('2022-01-02T00:00'):
+                raise ccxt.RequestTimeout('later OHLCV page')
+            return None
+
+        tape.response_override = fail_after_row
+        with pytest.raises(ccxt.RequestTimeout, match='later OHLCV page'):
+            pool.OHLCV(symbol, '1h', early, early)
+        tape.response_override = None
+    else:
+        baseline = lti.Indicators('ccxt.bybit', quotation_database=str(tmp_path / 'baseline.sqlite'))
+        n = len(tape.queries)
+        expected = baseline.OHLCV(symbol, '1h', early, early)
+        wire = tape.queries[n:]
+        n = len(tape.queries)
+        actual = pool.OHLCV(symbol, '1h', early, early)
+        assert_rows(tuple(getattr(actual, name) for name in FIELDS), [early_row])
+        assert actual == expected
+        assert tape.queries[n:] == wire
+
+    assert not cache
+    n = len(tape.queries)
+    assert_bounds(pool.history_bounds(symbol, '1h'), 'known', early, RIGHT)
+    assert any(q.start == 0 and q.end == ms(early) - 1 for q in tape.queries[n:])
+    assert tape.queries[-1].start is None and tape.queries[-1].end == ms(RIGHT) + 3_599_999
+
+@pytest.mark.parametrize('bad_row', [False, True])
+def test_synthetic_ohlcv_opening_is_not_a_bybit_source_witness(ccxt_wire, utc_clock, tmp_path, bad_row):
+    tape = ccxt_wire['bybit']
+    tape.put('spot', 'BTCUSDT', '1h', rows_with_earlier())
+    pool = lti.Indicators('ccxt.bybit', quotation_database=str(tmp_path / 'filled.sqlite'))
+    symbol = 'BTC/USDT'
+    assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, RIGHT)
+
+    previous = '2024-02-05T05:00'
+    if bad_row:
+        tape.put('spot', 'BTCUSDT', '1h', [candle(previous, -1), *rows_with_earlier()])
+    out = pool.OHLCV(symbol, '1h', previous, FIRST)
+    assert out.time[0] == np.datetime64(previous, 'ms')
+    assert np.isnan(out.close[0]) and out.volume[0] == 0 and out.close[1] == 102
+    tape.queries.clear()
+    assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, RIGHT)
+    assert len(tape.queries) == 1 and tape.queries[0].start is None
+
+
+def test_bybit_spot_native_id_keeps_the_direct_prefix_after_catalog_lookup(ccxt_wire, utc_clock):
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock)
+    exchange = pool.source_data.online_source.exchange
+    exchange.options['defaultType'] = 'spot'
+    assert exchange.markets is None
+    assert_bounds(pool.history_bounds('BTCUSDT', '1h'), 'known', FIRST, RIGHT)
+    assert tape.metadata_queries == ['bybit']
+    assert any(q.start == 0 and q.end == ms(FIRST) - 1 for q in tape.queries)
+    assert tape.queries[-1].start is None and tape.queries[-1].end == ms(RIGHT) + 3_599_999
+    assert exchange.markets is None

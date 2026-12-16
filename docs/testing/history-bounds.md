@@ -15,9 +15,8 @@ documented retention pages or internal knowledge of an endpoint.
 For generic CCXT sources an unambiguous request trusts the normalized
 `fetch_ohlcv` result of the concrete exchange. The probe hands CCXT the symbol,
 timeframe, left edge, page size and the caller's own untouched parameters; the
-exchange builds its wire window itself. The library no longer allowlists
-routes, rewrites request bodies, predicts native interval keys or watches
-transport sends. Each returned row is still judged by the candle rules below,
+exchange builds its wire window itself. Generic probes work across exchanges
+with `fetch_ohlcv` and judge the normalized candles. Each returned row must pass the candle rules below,
 and only openings inside the examined window witness an edge.
 
 This trust has one visible consequence: on a right-aligned route whose page
@@ -49,32 +48,32 @@ because every survey answers for a full interval. The right edge is always
 confirmed by independent backward observations.
 
 The boundary describes the candles the API makes available at check time.
-Normal retention may hide older quotes. An empty list can establish the prefix
-only when the market's declared capability covers the full window, the API
-reports success, and the raw list belongs to the requested instrument and
-market. A known window cap, unusable response or missing candidate leaves the
-result `unknown`. Bybit stores a newly proven start after independently
-confirming the right edge. A bounded window that reaches
-behind a cached start and finds an earlier candle removes the disproved entry
-without installing a new label; a finding inside a bounded window never caches
-a global floor.
+Normal retention may hide older quotes. For the direct Bybit Spot strategy, a
+successful empty list proves the prefix only when the final response belongs
+to the same GET operation and to the exact `[0, T - 1 ms]` request, including
+market, instrument, interval and limit. A redirect that preserves these
+parameters can still provide proof. Observable clipping, an unusable
+response or a missing candidate yields `unknown`. Bybit stores a newly proven
+start after independently confirming the right edge.
 
 ### Request budgets
 
-Budgets count actual `exchange.fetch` calls of one bounds operation: market
+Each CCXT strategy counts calls to `exchange.fetch`. Market
 loading, market lookups by symbol, every page and every CCXT retry that
 re-enters the fetch seam pay into one counter. Redirect hops and transport
 repeats below a single fetch are not counted. A refused call never starts.
 
-* The base budget is 16 fetches. A cold pool and a unified symbol pay one
-  lookup into it; the generic path clones the client, and its hidden market
-  discovery, paginated pages and retries draw from the same counter.
+* The base budget is 16 fetches. The direct Spot strategies can resolve a
+  cold unified symbol with one lookup. The generic strategy uses a cloned
+  client and counts market discovery, pagination and retries against the
+  same budget as its candle probes.
+* Native Binance counts up to 16 candle pages through its own `Probe`.
 * A global binary search raises the limit once to
   `max(16, ceil(1.2 * ceil(log2(N))))`, where `N` is the number of one-second
   positions of the full original range from the beginning of timestamps to the
   UTC cutoff. A 50-year span needs 38; a range of 2^31 seconds allows 38 and
   2^31 + 1 allows 39. Already-spent calls count against the raised limit; the
-  base budget is never added on top.
+  binary limit applies from the first existence page. The 16-call base is included.
 * A strategy that runs out of budget returns `unknown` and logs the cutoff.
   It leaves any unproven start out of the cache.
 
@@ -108,8 +107,8 @@ python tools/testing/check_ccxt_capabilities.py --network --pair kucoin:spot
 ```
 
 `--tape` accepts a JSON object with a `pairs` array. Each pair supplies
-`exchange`, `market` and `responses`. Each response supplies the exact
-`start` and `end` in UTC milliseconds, `limit` (defaults to 1), and
+`exchange`, `market` and `responses`. Each response supplies integer
+`start` and `end` in UTC milliseconds, a positive integer `limit` (default 1), and
 `rows` or an `error` status. The checker uses short windows at both ends
 with two distinct candle openings each to measure which edge wins with
 `limit=1`. Shifting each end of the wide query removes competing candles.
@@ -118,28 +117,31 @@ demonstrates reach across the tested span. Stable interior selection that
 excludes independently observed candles on both sides can show clipping.
 Empty, malformed and ambiguous observations can leave coverage unverified even
 when the short controls establish order. The result applies to the tested
-market, timeframe and windows.
+instrument, timeframe, windows and CCXT version. The wide controls use an
+approximately two-year span around January 2022 and January 2024. Review
+evidence for longer windows or an epoch-wide claim separately before updating
+the maintained declarations.
 
 `--network` enables live observations explicitly. Both modes print a table
 and accept `--json PATH` for a strict report with `ccxt_version` and
 `results`. In the report, `null` means unmeasured. Use the diagnostics to
-review partial or failed comparisons. Review the deterministic Python fragment
+review partial or failed comparisons. Conflicting tape records or windows
+and selected pairs absent from the tape each produce an `UNVERIFIED` row.
+The report path must be separate from the imported table and its file aliases.
+Review the deterministic Python fragment
 and copy only the confirmed `NEW` and `CHANGED` entries into
 `HISTORY_CAPABILITIES` by hand. The checker leaves the table unchanged.
 
 ### Conflicting exchange parameters
 
-Custom `exchange_params` may select a different series or grid, so they are
-compared with the asked symbol and timeframe before anything is requested. A
-selector for another pair (`symbol`, `pair`, `instId`, `currency_pair`),
-another duration (`interval`, `granularity`, `bar`, `timeframe`, `step`, read
-as seconds on Bitstamp) or another market family (`category`, `productType`
-against the resolved market) raises `LTIExceptionBadParameterValue` naming the
-parameter and both values. Equivalent spellings (`ETHUSDT` for `ETH/USDT`,
-`1h`, a page `limit`) are no error, an unrelated parameter passes through
-untouched, and a value that cannot be compared leaves the request ambiguous:
-the answer stays `unknown` without a single candle request. Ordinary `OHLCV`
-loading keeps handing the same parameters to CCXT unchanged.
+Custom `exchange_params` may select a different series or grid. The probe
+resolves the market within its budget, prioritizing an exact unified symbol
+over an ambiguous native ID. It raises `LTIExceptionBadParameterValue` before
+requesting candles when an active selector conflicts with the resolved
+instrument, timeframe, market family or requested price series. The error
+names the parameter and both values. Native market IDs and CCXT timeframe
+codes can identify the same series. An ambiguous market or selector yields
+`unknown`. Ordinary `OHLCV` continues to pass its parameters to CCXT unchanged.
 
 ## Candle rules
 
@@ -158,16 +160,19 @@ complete endpoint periods.
 
 ## Caching
 
-The cache of a proven global left boundary lasts one UTC hour and is bound to
-the source instance, market, instrument, source timeframe and requested
-timeframe. The right boundary requires a fresh response on every call that
-uses a proven left boundary.
+The in-memory cache of a proven global left boundary lasts one UTC hour
+and is bound to the source instance, market, instrument, source timeframe
+and requested timeframe. The right boundary requires a fresh response.
+On direct Bybit Spot, a valid earlier trade candle from the same source
+series revokes the cached boundary, including through ordinary OHLCV loading.
+Revocation uses a row already accepted from the source before repair,
+aggregation or SQLite. The next bounds call must prove the start again.
 
 Bybit's backward traversal stops searching left once the exact lower timestamp
 has been confirmed in the current call. The remaining budget checks the tail.
 A regression with 49 hourly candles and a page limit of 2 confirms both ends
-in four requests, even when the first broad page is truncated to candles 47
-and 46. If the tail response does not confirm candle 48, the result stays
+in four candle pages (five CCXT fetches with a cold market lookup) when the
+first broad page returns candles 47 and 46. If the tail response does not confirm candle 48, the result stays
 `unknown`.
 
 Official protocols: [Binance Spot](https://developers.binance.com/en/docs/products/spot/rest-api),

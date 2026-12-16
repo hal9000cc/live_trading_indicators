@@ -450,3 +450,134 @@ def test_stock_price_rejection_survives_the_excluded_edge(monkeypatch):
     rows = exchange.fetch_ohlcv('ETH/USDT', '1h', start, 1)
     assert [row[0] for row in rows] == [start]
     assert len(log) == 1 and log[0][0] == id(transport)
+
+
+@pytest.mark.parametrize('credentials', [False, True])
+def test_valid_excluding_until_preserves_client_state(monkeypatch, credentials):
+    monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
+    day = recent_day()
+    start = midnight_ms(day)
+    params = {'until': start - 1}
+
+    def respond(path, query):
+        if path == '/api/v3/account/settings':
+            assert credentials
+            return {'code': '00000', 'msg': 'success', 'data': {}}
+        assert path in (BITGET_CANDLES, BITGET_HISTORY, '/api/v3/market/candles',
+                        '/api/v3/market/history-candles')
+        assert int(query['endTime']) == start - 1
+        return {'code': '00000', 'msg': 'success', 'data': []}
+
+    transport, log = recording_transport(respond, budget=8)
+    pool = bitget_pool(day, 0, 2, params=params)
+    install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', transport)
+    source = pool.source_data.online_source
+    exchange = source.exchange
+    exchange.market('ETH/USDT')['stock'] = True
+    if credentials:
+        exchange.apiKey, exchange.secret, exchange.password = 'local-key', 'local-secret', 'local-pass'
+    saved_credentials = (exchange.apiKey, exchange.secret, exchange.password)
+    options = copy.deepcopy(exchange.options)
+    session = exchange.session
+
+    for _ in range(2):
+        assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'unknown')
+        assert exchange.options == options and exchange.session is session
+        assert session.get_adapter('https://api.bitget.com') is transport
+        assert source.exchange_params == params
+        assert (exchange.apiKey, exchange.secret, exchange.password) == saved_credentials
+    assert len([query for _, _, path, query in log if 'candles' in path]) == 4
+
+
+@pytest.mark.parametrize('params,default_paginate', [
+    ({}, None), ({'exclude_current_candle': 'true'}, None), ({}, 'auto'),
+])
+def test_bitstamp_keeps_its_paginator_and_series_params_neutral(monkeypatch, params, default_paginate):
+    monkeypatch.setattr(ccxt.bitstamp, 'enableRateLimit', False)
+    day = recent_day()
+    rows = candle_rows(day, range(4))
+
+    def respond(path, query):
+        assert path == '/api/v2/ohlc/ethusd/'
+        selected = [row for row in rows if int(query['start']) <= row[0] // 1000 <= int(query['end'])]
+        return {'data': {'pair': 'ETH/USD', 'ohlc': [
+            dict(zip(('timestamp', 'open', 'high', 'low', 'close', 'volume'),
+                     map(str, (row[0] // 1000, *row[1:])), strict=True))
+            for row in selected[:int(query['limit'])]]}}
+
+    transport, log = recording_transport(respond, budget=2)
+    pool = lti.Indicators('ccxt.bitstamp', f'{day}T00:00', f'{day}T02:00', exchange_params=params or None)
+    install_market(pool, 'ETH/USD', 'ethusd', 'spot', transport)
+    source = pool.source_data.online_source
+    if default_paginate is not None:
+        source.exchange.options.setdefault('fetchOHLCV', {})['defaultPaginate'] = default_paginate
+    options = copy.deepcopy(source.exchange.options)
+
+    assert_bounds(pool.history_bounds('ETH/USD', '1h'), 'known', f'{day}T00:00', f'{day}T02:00')
+    assert len(log) == 2
+    for (_, _, _, query), row in zip(log, (rows[0], rows[2]), strict=True):
+        assert set(query) == {'step', 'start', 'end', 'limit'} | params.keys()
+        assert query['step'] == '3600' and query['limit'] == '1'
+        assert int(query['start']) == row[0] // 1000
+        assert all(query[key] == value for key, value in params.items())
+    assert source.exchange_params == params and source.exchange.options == options
+
+
+@pytest.mark.parametrize('price,columns', [(None, 0), ('mark', 5), ('mark', 6), ('index', 5), ('index', 6)])
+def test_generic_bybit_error_and_price_candle_volume(monkeypatch, price, columns):
+    monkeypatch.setattr(ccxt.bybit, 'enableRateLimit', False)
+    first, last = '2024-02-05T06:00', '2024-02-06T05:00'
+    symbol = 'BTC/USDT:USDT'
+
+    def respond(path, query):
+        assert query['symbol'] == 'BTCUSDT' and query['category'] == 'linear'
+        if price is None:
+            assert path == '/v5/market/kline'
+            return {'retCode': 10001, 'retMsg': 'Parameter error', 'result': {}}
+        assert path == f'/v5/market/{price}-price-kline'
+        row = candle(np.datetime64(int(query['start']), 'ms'), volume=0)
+        return {'retCode': 0, 'retMsg': 'OK',
+                'result': {'category': 'linear', 'symbol': 'BTCUSDT', 'list': [list(map(str, row[:columns]))]}}
+
+    params = {'price': price} if price else {}
+    transport, log = recording_transport(respond, budget=2)
+    pool = lti.Indicators('ccxt.bybit', first, last, exchange_params=params)
+    install_market(pool, symbol, 'BTCUSDT', 'linear', transport)
+    source = pool.source_data.online_source
+    session = source.exchange.session
+    if price is None:
+        with pytest.raises(ccxt.BadRequest, match='10001') as error:
+            pool.history_bounds(symbol, '1h')
+        assert type(error.value) is ccxt.BadRequest
+        assert len(log) == 1
+    else:
+        status = 'known' if columns == 6 else 'unknown'
+        assert_bounds(pool.history_bounds(symbol, '1h'), status, *((first, last) if status == 'known' else ()))
+        assert [int(query['start']) for _, _, _, query in log] == [ms(first), ms(last)]
+    assert source.exchange.session is session and source.exchange_params == params
+    assert all(sender != id(transport) for sender, _, _, _ in log)
+
+
+@pytest.mark.parametrize('params,status', [
+    ({}, 'known'), ({'type': '1hour'}, 'known'), ({'type': '30min'}, 'conflict'),
+])
+def test_real_kucoin_bounded_edges_and_timeframe_selector(monkeypatch, params, status):
+    monkeypatch.setattr(ccxt.kucoin, 'enableRateLimit', False)
+    first, last = '2024-02-05T06:00', '2024-02-06T05:00'
+
+    def respond(path, query):
+        assert path == '/api/v1/market/candles'
+        opening = int(query['startAt'])
+        return {'code': '200000', 'data': [[str(opening), '100', '102', '104', '98', '0', '0']]}
+
+    transport, log = recording_transport(respond, budget=2)
+    pool = lti.Indicators('ccxt.kucoin', first, last, exchange_params=params)
+    install_market(pool, 'BTC/USDT', 'BTC-USDT', 'spot', transport)
+    if status == 'conflict':
+        from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
+        with pytest.raises(LTIExceptionBadParameterValue, match='type=30min.*1h'):
+            pool.history_bounds('BTC/USDT', '1h')
+        assert not log
+    else:
+        assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', first, last)
+        assert [query['type'] for _, _, _, query in log] == ['1hour', '1hour']

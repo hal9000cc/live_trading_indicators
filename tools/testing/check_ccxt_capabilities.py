@@ -37,14 +37,16 @@ import argparse
 import json
 import math
 import sys
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 import ccxt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 
-from live_trading_indicators.datasources.ccxt_capabilities import (  # noqa: E402
-    HISTORY_CAPABILITIES)
+from live_trading_indicators.datasources import ccxt_capabilities  # noqa: E402
+
+HISTORY_CAPABILITIES = ccxt_capabilities.HISTORY_CAPABILITIES
 
 WINDOW_START = 1_640_995_200_000  # 2022-01-01T00:00 UTC
 WINDOW_END = 1_704_067_200_000  # 2024-01-01T00:00 UTC
@@ -69,9 +71,21 @@ class TapeClient:
 
     def __init__(self, pair):
         self.answers = {}
-        for entry in pair.get('responses', []):
-            key = (int(entry['start']), int(entry['end']), int(entry.get('limit', 1)))
-            self.answers[key] = entry
+        responses = pair.get('responses', [])
+        if not isinstance(responses, list) or any(not isinstance(entry, dict) for entry in responses):
+            raise ProbeFailure(UNKNOWN, 'tape responses must be a list of window records')
+        for entry in responses:
+            key = (entry.get('start'), entry.get('end'), entry.get('limit', 1))
+            if any(type(value) is not int for value in key) or key[2] <= 0 or key[0] > key[1]:
+                raise ProbeFailure(UNKNOWN, 'tape window requires integer start, end and positive limit')
+        conflicts = set()
+        for entry in responses:
+            key = entry['start'], entry['end'], entry.get('limit', 1)
+            previous = self.answers.setdefault(key, entry)
+            if _answer_signature(previous) != _answer_signature(entry):
+                conflicts.add(key)
+        if conflicts:
+            raise ProbeFailure(UNKNOWN, f'conflicting tape answers for window {min(conflicts)}')
 
     def fetch_ohlcv(self, timeframe_ms, start, end, limit):
         entry = self.answers.get((start, end, limit))
@@ -166,7 +180,9 @@ def _candles(client, timeframe_ms, start, end):
 
 def measure_pair(pair):
     """Measure edge selection on short controls and reach on shifted wide windows."""
-    step = int(pair.get('timeframe_ms', DEFAULT_TIMEFRAME_MS))
+    step = pair.get('timeframe_ms', DEFAULT_TIMEFRAME_MS)
+    if type(step) is not int:
+        return None, None, UNKNOWN, 'control timeframe_ms must be an integer'
     start, end = WINDOW_START, WINDOW_END
     left = (start, start + step)
     right = (end - step, end)
@@ -232,7 +248,7 @@ def compare(exchange_id, market_type, full_range, order, status):
     previous = None
     if entry is not None:
         previous = {'full_range': entry.full_range, 'order': entry.order.value}
-    if status != OK:
+    if status != OK or type(full_range) is not bool or order not in ('forward', 'backward'):
         return previous, 'UNVERIFIED'
     if previous is None:
         return None, 'NEW'
@@ -245,7 +261,8 @@ def build_fragment(results):
     """A deterministic manual-merge fragment from fully proven NEW/CHANGED rows."""
     lines = []
     for row in results:
-        if row['comparison'] not in ('NEW', 'CHANGED'):
+        if (row['comparison'] not in ('NEW', 'CHANGED') or row['status'] != OK
+                or type(row['full_range']) is not bool or row['order'] not in ('forward', 'backward')):
             continue
         key = repr((row['exchange'], row['market']))
         order = {'forward': 'SelectionOrder.FORWARD', 'backward': 'SelectionOrder.BACKWARD'}[row['order']]
@@ -258,20 +275,55 @@ def build_fragment(results):
     return '\n'.join([header, *sorted(lines)]) + '\n'
 
 
-def load_tape(path):
+def _tape_signature(value):
+    return json.dumps(value, sort_keys=True)
+
+
+def _answer_signature(answer):
+    return _tape_signature({'limit': 1, **answer}) if isinstance(answer, dict) else _tape_signature(answer)
+
+
+def _pair_signature(entry):
+    responses = entry.get('responses', [])
+    if isinstance(responses, list):
+        responses = frozenset(_answer_signature(answer) for answer in responses)
+    else:
+        responses = _tape_signature(responses)
+    settings = {'timeframe_ms': DEFAULT_TIMEFRAME_MS,
+                **{key: value for key, value in entry.items() if key != 'responses'}}
+    return _tape_signature(settings), responses
+
+
+def load_tape(path, selected=()):
     document = json.loads(Path(path).read_text(encoding='utf-8'))
-    pairs = []
+    groups = {}
     for entry in document.get('pairs', []):
-        pairs.append({'exchange': entry['exchange'], 'market': entry['market'],
-                      'timeframe_ms': entry.get('timeframe_ms', DEFAULT_TIMEFRAME_MS),
-                      'client': TapeClient(entry)})
+        key = entry['exchange'], entry['market']
+        groups.setdefault(key, []).append(entry)
+
+    pairs = []
+    for exchange, market in sorted(set(selected) or groups.keys()):
+        pair = {'exchange': exchange, 'market': market, 'client': None}
+        entries = groups.get((exchange, market), [])
+        if not entries:
+            pair['error'] = 'selected pair is missing from the tape'
+        else:
+            signatures = {_pair_signature(entry) for entry in entries}
+            if len(signatures) != 1:
+                pair['error'] = 'conflicting tape records for this pair'
+            else:
+                entry = entries[0]
+                try:
+                    pair['client'] = TapeClient(entry)
+                    pair['timeframe_ms'] = entry.get('timeframe_ms', DEFAULT_TIMEFRAME_MS)
+                except ProbeFailure as failure:
+                    pair['error'] = str(failure)
+        pairs.append(pair)
     return pairs
 
 
 def select_default_pairs(selected):
-    if selected:
-        return selected
-    return sorted((exchange, market) for exchange, market in HISTORY_CAPABILITIES)
+    return sorted(set(selected) or HISTORY_CAPABILITIES.keys())
 
 
 def run(pairs):
@@ -281,6 +333,8 @@ def run(pairs):
                'full_range': None, 'order': None, 'status': UNKNOWN, 'error': None,
                'previous': None, 'comparison': 'UNVERIFIED'}
         try:
+            if 'error' in pair:
+                raise ProbeFailure(UNKNOWN, pair['error'])
             full_range, order, status, error = measure_pair(pair)
             row.update({'full_range': full_range, 'order': order, 'status': status,
                         'error': error})
@@ -306,14 +360,41 @@ def render_console(results, fragment):
     for row in results:
         for name in columns:
             width[name] = max(width[name], len(str(row[name])))
+    scope = (f'CCXT {ccxt.__version__}. Observations apply to the tested instrument, timeframe and control '
+             'windows, including wide windows of about two years. Review reach beyond those windows before '
+             'updating the table.')
     print('  '.join(name.upper().ljust(width[name]) for name in columns))
     for row in results:
         print('  '.join(str(row[name]).ljust(width[name]) for name in columns))
+    print(scope)
     if fragment is None:
         print('HISTORY_CAPABILITIES: no changes proposed.')
     else:
         print('Proposed manual merge into HISTORY_CAPABILITIES:')
         print(fragment, end='')
+
+
+def _check_json_target(path, parser):
+    source = Path(ccxt_capabilities.__file__).resolve()
+    if path.resolve() == source or (path.exists() and path.samefile(source)):
+        parser.error('--json cannot write to the imported HISTORY_CAPABILITIES module or a file alias')
+
+
+def _write_report(path, report, parser):
+    payload = json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + '\n'
+    # Replace the destination entry atomically, so a changed hardlink cannot
+    # redirect a write into the imported module's inode.
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode='w', encoding='utf-8', newline='\n',
+                                dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(payload)
+        _check_json_target(path, parser)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def main(argv=None):
@@ -332,9 +413,10 @@ def main(argv=None):
     selected = [tuple(item.split(':', 1)) for item in args.pair]
     if any(len(pair) != 2 or not all(pair) for pair in selected):
         parser.error('--pair requires EXCHANGE:MARKET')
+    if args.json is not None:
+        _check_json_target(args.json, parser)
     if args.tape:
-        pairs = [pair for pair in load_tape(args.tape)
-                 if not selected or (pair['exchange'], pair['market']) in selected]
+        pairs = load_tape(args.tape, selected)
     else:
         pairs = [{'exchange': exchange, 'market': market, 'timeframe_ms': DEFAULT_TIMEFRAME_MS,
                   'client': LiveClient(exchange, market)}
@@ -346,7 +428,7 @@ def main(argv=None):
 
     report = {'ccxt_version': ccxt.__version__, 'results': results}
     if args.json is not None:
-        args.json.write_text(json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+        _write_report(args.json, report, parser)
     return 0
 
 

@@ -292,3 +292,21 @@ def test_bybit_declared_window_cap_cannot_prove_the_global_prefix(ccxt_wire, utc
     monkeypatch.setitem(HISTORY_CAPABILITIES, ('bybit', 'spot'), HistoryCapabilities(True, SelectionOrder.BACKWARD))
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', first, last)
     assert any(q.start == 0 and q.end == ms(first) - 1 for q in tape.queries)
+
+
+@pytest.mark.parametrize('source,symbol', [('binance', 'btcusdt'), ('ccxt.binance', 'BTC/USDT')])
+@pytest.mark.parametrize('case,end,status', [
+    ('prelisting', '2024-02-02T23:00', 'empty'),
+    ('overlap', '2024-02-06T05:00', 'known'),
+])
+def test_warm_binance_spot_rechecks_the_right_edge_only(binance_wire, ccxt_wire, utc_clock, source,
+                                                        symbol, case, end, status):
+    first = '2024-02-04T09:00'
+    tape = binance_wire if source == 'binance' else ccxt_wire['binance']
+    tape.put('spot', 'BTCUSDT', '1h', [candle(first), candle('2024-02-06T05:00')])
+    pool = lti.Indicators(source, '2024-02-01T00:00', end)
+    expected = (first, end) if case == 'overlap' else ()
+    assert_bounds(pool.history_bounds(symbol, '1h'), status, *expected)
+    tape.queries.clear()
+    assert_bounds(pool.history_bounds(symbol, '1h'), status, *expected)
+    assert [(query.start, query.end) for query in tape.queries] == [(None, ms(end))]

@@ -195,17 +195,23 @@ def test_bybit_global_start_is_proven_or_unknown(run_probe, caplog, request):
     assert not any(args.get('interval') == ['M'] for args in kline), kline
 
     if result.status == 'known':
+        import numpy as np
+        from live_trading_indicators.timeframe import Timeframe
+
         first_ms = int(result.first_available_time.astype('datetime64[ms]').astype('int64'))
-        # A proven start requires the empty full-scale survey strictly below it
-        # and an independently directed right-edge observation.
-        assert any(args.get('category') == ['spot'] and args.get('interval') == ['60']
-                   and args.get('start') == ['0'] and 'end' in args
-                   and int(args['end'][0]) == first_ms - 1 for args in kline), kline
+        last = np.datetime64(GLOBAL_LAST, 'ms')
+        assert result.last_available_time == last
+        cutoff = int(Timeframe.t1h.next_bar_time(last).astype('int64')) - 1
+        prefix = next((i for i, args in enumerate(kline)
+                       if args.get('category') == ['spot'] and args.get('interval') == ['60']
+                       and args.get('start') == ['0'] and args.get('end') == [str(first_ms - 1)]
+                       and args.get('limit') == ['1']), None)
+        assert prefix is not None, kline
         assert any('verified empty full prefix strictly before' in record.getMessage()
                    for record in caplog.records)
-        assert result.last_available_time is not None
-        assert any('start' not in args or int(args.get('start', ['0'])[0]) > first_ms
-                   for args in kline if args.get('category') == ['spot']), kline
+        right = next((args for args in kline[prefix + 1:] if 'start' not in args), None)
+        assert right == {'category': ['spot'], 'interval': ['60'], 'symbol': ['BTCUSDT'],
+                         'limit': ['1'], 'end': [str(cutoff)]}, kline
     else:
         assert result.first_available_time is None
         assert result.last_available_time is None

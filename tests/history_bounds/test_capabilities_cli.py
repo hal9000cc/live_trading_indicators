@@ -11,7 +11,6 @@ report is strict and the manual-merge fragment comes only from fully proven
 import ast
 import importlib.util
 import json
-import tempfile
 from pathlib import Path
 
 import ccxt
@@ -92,6 +91,7 @@ def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys):
 
     assert code == 0
     assert report['ccxt_version'] == ccxt.__version__
+    assert f'CCXT {ccxt.__version__}. Observations apply' in console
     got = results_by_key(report)
     assert got[('bybit', 'spot')]['comparison'] == 'UNCHANGED'
     assert got[('bybit', 'spot')]['status'] == 'ok'
@@ -247,20 +247,18 @@ def test_help_runs_without_any_mode_target(capsys):
     assert '--tape' in usage and '--network' in usage and '--json' in usage
 
 
-def test_pattern_guards_only_the_expected_spellings():
-    # The tape loader must reject structurally broken transcripts loudly and
-    # never invent a client or answers for them.
-    for broken in [{'market': 'spot'}, {'exchange': 'x'},
-                   {'exchange': 'x', 'market': 'spot', 'responses': [{'start': 0}]}]:
-        document = {'pairs': [broken]}
-        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
-        try:
-            handle.write(json.dumps(document))
-            handle.close()
-            with pytest.raises((KeyError, TypeError, ValueError)):
-                checker.load_tape(Path(handle.name))
-        finally:
-            Path(handle.name).unlink(missing_ok=True)
+def test_tape_requires_pair_identity_and_reports_incomplete_windows(tmp_path):
+    for broken in [{'market': 'spot'}, {'exchange': 'x'}]:
+        with pytest.raises(KeyError):
+            checker.load_tape(write_tape(tmp_path, [broken]))
+
+    incomplete = {'exchange': 'x', 'market': 'spot', 'responses': [{'start': 0}]}
+    code, report = run_checker(tmp_path, [incomplete, sparse_pair('other', 'forward')])
+    assert code == 0
+    rows = results_by_key(report)
+    assert rows['x', 'spot']['comparison'] == 'UNVERIFIED'
+    assert 'integer' in rows['x', 'spot']['error']
+    assert rows['other', 'spot']['comparison'] == 'NEW'
 
 
 def sparse_pair(exchange, order, *, clip=None):
@@ -350,3 +348,79 @@ def test_bad_wide_page_preserves_only_independent_order(tmp_path, capsys, bad_wi
     assert (entry['full_range'], entry['order'], entry['status']) == (None, 'forward', 'partial')
     assert entry['comparison'] == 'UNVERIFIED'
     assert checker.build_fragment(report['results']) is None
+
+
+@pytest.mark.parametrize('fault,message', [
+    ('pair', 'conflicting tape records'), ('window', 'conflicting tape answers'),
+    ('fractional', 'integer'), ('boolean', 'integer'), ('missing', 'missing'),
+])
+def test_bad_tape_key_is_unverified_and_does_not_block_other_pairs(tmp_path, capsys, fault, message):
+    entry = sparse_pair('binance', 'backward')
+    pairs = [entry, sparse_pair('other', 'forward')]
+    if fault == 'pair':
+        pairs.append(sparse_pair('binance', 'forward'))
+    elif fault == 'window':
+        entry['responses'].append(answers(START, END, rows=[row(START)]))
+    elif fault == 'fractional':
+        entry['responses'][0]['start'] += 0.5
+    elif fault == 'boolean':
+        entry['responses'][0]['limit'] = True
+    else:
+        pairs.remove(entry)
+
+    report = tmp_path / 'report.json'
+
+    def replay(items):
+        assert checker.main(['--tape', str(write_tape(tmp_path, items)), '--json', str(report),
+                             '--pair', 'binance:spot', '--pair', 'other:spot', '--pair', 'binance:spot']) == 0
+        return report.read_bytes(), capsys.readouterr().out
+
+    before = replay(pairs)
+    entry['responses'].reverse()
+    assert replay(pairs[::-1]) == before
+    rows = json.loads(before[0])['results']
+    assert [row['exchange'] for row in rows] == ['binance', 'other']
+    unverified, _ = rows
+    assert (unverified['status'], unverified['comparison']) == ('unknown', 'UNVERIFIED')
+    assert unverified['full_range'] is None and unverified['order'] is None
+    assert unverified['previous'] == {'full_range': True, 'order': 'forward'}
+    assert message in unverified['error']
+    fragment = checker.build_fragment(rows)
+    keys = ast.parse('table = {\n' + fragment + '}').body[0].value.keys
+    assert [ast.literal_eval(node) for node in keys] == [('other', 'spot')]
+
+
+@pytest.mark.parametrize('alias', ['resolved', 'symlink', 'hardlink'])
+def test_json_output_cannot_overwrite_the_imported_table(tmp_path, monkeypatch, capsys, alias):
+    import os
+    import sys
+
+    from live_trading_indicators import datasources
+
+    authority = datasources.ccxt_capabilities
+    original = Path(authority.__file__).read_bytes()
+    source = tmp_path / 'ccxt_capabilities.py'
+    source.write_bytes(original)
+    spec = importlib.util.spec_from_file_location(authority.__name__, source)
+    private = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, private)
+    monkeypatch.setattr(datasources, 'ccxt_capabilities', private)
+    spec.loader.exec_module(private)
+    local_checker = load_checker()
+    target = tmp_path / 'report.json'
+    if alias == 'symlink':
+        try:
+            target.symlink_to(source)
+        except OSError as error:
+            pytest.skip(f'symlink unavailable: {error}')
+    elif alias == 'hardlink':
+        os.link(source, target)
+    else:
+        target = tmp_path / '..' / tmp_path.name / source.name
+    tape = write_tape(tmp_path, [sparse_pair('other', 'forward')])
+    with pytest.raises(SystemExit) as failed:
+        local_checker.main(['--tape', str(tape), '--json', str(target)])
+    assert failed.value.code == 2
+    assert 'imported HISTORY_CAPABILITIES module' in capsys.readouterr().err
+    assert source.read_bytes() == target.read_bytes() == original
+    assert Path(authority.__file__).read_bytes() == original

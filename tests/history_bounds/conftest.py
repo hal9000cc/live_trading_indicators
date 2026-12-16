@@ -77,6 +77,8 @@ def ccxt_wire(monkeypatch):
     """Keep real CCXT market resolution, endpoint routing and data decoding."""
     import ccxt
 
+    from adapters.test_pagination_http import CandleHTTP
+
     tapes = {name: MarketTape() for name in ('binance', 'bybit', 'bitget')}
     bybit_intervals = {'60': '1h', '120': '2h', 'D': '1d', 'M': '1M'}
     bitget_intervals = {'1H': '1h', '2H': '2h', '1D': '1d'}
@@ -95,11 +97,9 @@ def ccxt_wire(monkeypatch):
             for base, suffix in (('BTC', ''), ('ETH', ''), ('BTC', ':USDT'))
         ]
 
-    def fetch(exchange, url, method='GET', headers=None, body=None):
-        parsed = urlparse(url)
-        args = {key: values[0] for key, values in parse_qs(parsed.query).items()}
-        if parsed.path in ('/api/v3/exchangeInfo', '/v5/market/instruments-info'):
-            tapes[exchange.id].metadata_queries.append(parsed.path)
+    def respond(exchange, path, args):
+        if path in ('/api/v3/exchangeInfo', '/v5/market/instruments-info'):
+            tapes[exchange.id].metadata_queries.append(path)
             names = {f'{base}USDT': base for base in ('BTC', 'ETH')}
             if 'symbol' in args:
                 names = {key: value for key, value in names.items() if key == args['symbol']}
@@ -112,31 +112,31 @@ def ccxt_wire(monkeypatch):
                 'list': [{'symbol': key, 'baseCoin': base, 'quoteCoin': 'USDT'}
                          for key, base in names.items()],
             }}
-        if parsed.path == '/api/v2/spot/public/coins':
-            tapes[exchange.id].metadata_queries.append(parsed.path)
+        if path == '/api/v2/spot/public/coins':
+            tapes[exchange.id].metadata_queries.append(path)
             return {'code': '00000', 'msg': 'success', 'data': []}
 
         market = 'spot'
         series = 'trade'
         if exchange.id == 'bybit':
-            assert parsed.path in ('/v5/market/kline', '/v5/market/mark-price-kline'), url
+            assert path in ('/v5/market/kline', '/v5/market/mark-price-kline'), path
             market = args['category']
             timeframe = bybit_intervals[args['interval']]
             lo, hi = 'start', 'end'
-            if '/mark-price-' in parsed.path:
+            if '/mark-price-' in path:
                 series = 'mark'
         elif exchange.id == 'bitget':
-            assert parsed.path in ('/api/v2/spot/market/candles',
-                                   '/api/v2/spot/market/history-candles'), url
+            assert path in ('/api/v2/spot/market/candles',
+                                   '/api/v2/spot/market/history-candles'), path
             timeframe = bitget_intervals.get(args['granularity'], args['granularity'])
             lo, hi = 'startTime', 'endTime'
         else:
-            assert parsed.path in ('/api/v3/klines', '/fapi/v1/klines',
-                                   '/fapi/v1/markPriceKlines'), url
-            market = 'linear' if parsed.path.startswith('/fapi/') else 'spot'
+            assert path in ('/api/v3/klines', '/fapi/v1/klines',
+                                   '/fapi/v1/markPriceKlines'), path
+            market = 'linear' if path.startswith('/fapi/') else 'spot'
             timeframe = args['interval']
             lo, hi = 'startTime', 'endTime'
-            if '/markPrice' in parsed.path:
+            if '/markPrice' in path:
                 series = 'mark'
         query = Query(market, args['symbol'], timeframe,
                       int(args[lo]) if lo in args else None,
@@ -153,9 +153,25 @@ def ccxt_wire(monkeypatch):
                     'data': [list(map(str, row)) + ['0', '0'] for row in rows]}
         return [[row[0], *map(str, row[1:])] for row in rows]
 
+    def fetch(exchange, url, method='GET', headers=None, body=None):
+        parsed = urlparse(url)
+        args = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        return respond(exchange, parsed.path, args)
+
+    # The direct Bybit prefix proof observes the actual response request.
+    # Run its existing candle transcript through the stock Requests path.
+    initialize_bybit = ccxt.bybit.__init__
+
+    def initialize(exchange, *args, **kwargs):
+        initialize_bybit(exchange, *args, **kwargs)
+        http = CandleHTTP(lambda path, query: respond(exchange, path, query), budget=256)
+        exchange.session.mount('https://', http)
+
+    monkeypatch.setattr(ccxt.bybit, '__init__', initialize)
     for name in tapes:
         client = getattr(ccxt, name)
         monkeypatch.setattr(client, 'enableRateLimit', False)
         monkeypatch.setattr(client, 'fetch_markets', markets)
-        monkeypatch.setattr(client, 'fetch', fetch)
+        if name != 'bybit':
+            monkeypatch.setattr(client, 'fetch', fetch)
     return tapes

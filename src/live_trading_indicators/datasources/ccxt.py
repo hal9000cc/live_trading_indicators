@@ -1,18 +1,23 @@
-import numpy as np
+import datetime as dt
 import logging
 import re
 import time
 from copy import copy, deepcopy
-from requests import Session
-from packaging import version
+from urllib.parse import parse_qs, urlsplit
+
 import ccxt
+import numpy as np
+from packaging import version
+from requests import Session
+
 from ..exceptions import *
 from ..constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE
 from ..timeframe import Timeframe
 from .online_source import OnlineSource
 from .ccxt_capabilities import HISTORY_CAPABILITIES, SelectionOrder
 from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN, GlobalLeftCache,
-                             Probe, binary_global_left, binance_spot_bounds, bybit_spot_bounds, exact_bounds, known)
+                             Probe, binary_global_left, binance_spot_bounds, bybit_spot_bounds, exact_bounds, known,
+                             valid_candle_time)
 
 CCXT_VERSION_REQUIRED = '2.2.92'
 
@@ -79,10 +84,10 @@ def _duration_candidates(value):
                       'd': 86_400_000, 'w': 604_800_000}[unit.lower()]}
 
 
-_HISTORY_MARKET_SPOT_WORDS = frozenset(('spot',))
-_HISTORY_MARKET_CONTRACT_WORDS = frozenset(('linear', 'inverse', 'future', 'futures', 'swap',
-                                            'option', 'usdt-futures', 'coin-futures',
-                                            'usdc-futures'))
+_BYBIT_CATEGORIES = ('spot', 'linear', 'inverse', 'option')
+_BITGET_PRODUCTS = ('spot', 'margin', 'usdt-futures', 'usdc-futures', 'coin-futures',
+                    'susdt-futures', 'susdc-futures', 'scoin-futures')
+_UTC = dt.timezone.utc
 _HISTORY_PAIR_PATTERN = re.compile(r'[A-Z][A-Z0-9]{2,}')
 
 if version.parse(ccxt.__version__) < version.parse(CCXT_VERSION_REQUIRED):
@@ -148,139 +153,192 @@ class CCXTSource(OnlineSource):
         if self.timeframes and timeframe not in self.timeframes:
             raise LTIExceptionBadParameterValue(f'Timeframe {timeframe!s} not support by source {self.datasource_name()}')
 
-        # Custom CCXT params can select a different series or change the time grid.
-        if self.exchange_params:
-            return self._generic_history_bounds(symbol, timeframe, time_begin, time_end)
+        # Custom parameters can change the series or time grid.
+        if self.exchange_params or (self.exchange_name, 'spot') not in _HISTORY_SPOT_STRATEGIES:
+            return self._generic_history_bounds(symbol, timeframe, time_begin, time_end, observed_at, series)
 
-        # One budget counts every exchange.fetch of this call: the market
-        # lookup, the strategy pages and the CCXT retries that re-enter the
-        # seam. Redirect hops below a single fetch are not counted.
+        # Keep lookup, pages and retries on the same budget when a native ID
+        # needs the full catalogue or a resolved contract uses generic CCXT.
         budget = FetchBudget(BUDGET)
         saved_fetch = budget.install(self.exchange)
         try:
-            market = self._history_bounds_spot_market(symbol)
-            if market is None:
-                # The market lookup above already paid into this budget, and
-                # the generic clone inherits the counting seam.
-                return self._generic_history_bounds(symbol, timeframe, time_begin, time_end, spent=budget)
-            strategy = _HISTORY_SPOT_STRATEGIES[self.exchange_name, 'spot']
-            capabilities = HISTORY_CAPABILITIES.get((self.exchange_name, 'spot'))
-
-            probe = Probe(lambda tf, start, end, limit: self._history_bounds_page(market['id'], tf, start, end, limit),
-                          budget=budget)
-            key = (self.exchange_name, 'spot', market['id'], timeframe, series)
-            if strategy is bybit_spot_bounds:
-                return strategy(probe, timeframe, time_begin, time_end, self._history_left, key, observed_at,
-                                max(1, min(self.limit_max, 1000)), capabilities)
-            return strategy(probe, timeframe, time_begin, time_end, self._history_left, key, observed_at,
-                            capabilities)
+            if self.exchange.markets:
+                market = self._history_market(self.exchange, symbol)
+                if market is None:
+                    return UNKNOWN
+            else:
+                market = self._lookup_unified_spot(symbol)
+            if market is not None and market['type'] == 'spot':
+                return self._direct_spot_bounds(self.exchange, market['id'], timeframe, time_begin, time_end,
+                                                observed_at, series, budget)
+            return self._generic_history_bounds(symbol, timeframe, time_begin, time_end,
+                                                observed_at, series, spent=budget, market=market)
         except HistoryRequestBudgetExhausted:
             return UNKNOWN
         finally:
             budget.restore(self.exchange, saved_fetch)
 
-    def _classify_selector_params(self, symbol, timeframe):
-        # Compares the caller's own selector parameters with the series this
-        # call asks about. An established contradiction raises; a selector
-        # whose value cannot be compared leaves the request ambiguous, which
-        # stays unknown without probing. An unknown parameter alone is never
-        # a contradiction. Ordinary OHLCV loading is not affected.
+    def _direct_spot_bounds(self, exchange, market_id, timeframe, begin, end, observed_at, series, budget):
+        strategy = _HISTORY_SPOT_STRATEGIES[self.exchange_name, 'spot']
+        capabilities = HISTORY_CAPABILITIES.get((self.exchange_name, 'spot'))
+
+        def page(tf, start, stop, limit):
+            return self._history_bounds_page(exchange, market_id, tf, start, stop, limit)
+
+        if strategy is bybit_spot_bounds:
+            def prefix(tf, start, stop, limit):
+                return self._history_bounds_page(exchange, market_id, tf, start, stop, limit, prefix_budget=budget)
+
+            probe = Probe(page, budget=budget, prefix_request=prefix)
+            key = (*self._bybit_series(exchange, market_id, timeframe), series)
+            return strategy(probe, timeframe, begin, end, self._history_left, key, observed_at,
+                            max(1, min(self.limit_max, 1000)), capabilities)
+
+        probe = Probe(page, budget=budget)
+        key = (self.exchange_name, 'spot', market_id, timeframe, series)
+        return strategy(probe, timeframe, begin, end, self._history_left, key, observed_at, capabilities)
+
+    @staticmethod
+    def _history_market(exchange, symbol):
+        if symbol in exchange.markets:
+            return exchange.markets[symbol]
+        candidates = (exchange.markets_by_id or {}).get(symbol, ())
+        if not candidates:
+            return exchange.market(symbol)
+        default_type = exchange.safe_string_2(exchange.options, 'defaultType', 'defaultSubType', 'spot')
+        preferred = [market for market in candidates if market.get(default_type)]
+        eligible = preferred or candidates
+        return eligible[0] if len(eligible) == 1 else None
+
+    @staticmethod
+    def _selector_conflict(key, value, expected, description):
+        raise LTIExceptionBadParameterValue(
+            f'exchange_params {key}={value!s} contradicts the requested {description} {expected!s}')
+
+    def _classify_selector_params(self, symbol, timeframe, exchange=None, market=None):
+        params = self.exchange_params
         ambiguous = False
-        symbol_key = _normalized_symbol(symbol)
         for key in ('symbol', 'pair', 'instId', 'currency_pair'):
-            if key not in self.exchange_params:
+            if key not in params:
                 continue
-            value = self.exchange_params[key]
+            value = params[key]
             if isinstance(value, bool) or not isinstance(value, (str, int)):
                 ambiguous = True
                 continue
-            normalized = _normalized_symbol(value)
-            if normalized == symbol_key:
+            token = str(value)
+            if token == symbol or (market and token in (market['id'], market['symbol'])):
                 continue
-            if _HISTORY_PAIR_PATTERN.fullmatch(normalized):
-                raise LTIExceptionBadParameterValue(
-                    f'exchange_params {key}={value!s} contradicts the requested symbol {symbol!s}')
+            if exchange is not None and (token in exchange.markets or token in (exchange.markets_by_id or {})):
+                self._selector_conflict(key, value, f'{symbol} ({market["id"]})', 'symbol')
+            if self.exchange_name == 'bitget' and key == 'symbol' and market and market.get('spot'):
+                # Preserve Bitget's readable spot-pair spelling without
+                # stripping settlement suffixes from derivatives.
+                normalized = _normalized_symbol(token)
+                if ':' not in token and normalized == market['id'].upper():
+                    continue
+                if _HISTORY_PAIR_PATTERN.fullmatch(normalized):
+                    self._selector_conflict(key, value, f'{symbol} ({market["id"]})', 'symbol')
             ambiguous = True
 
-        for key in ('interval', 'granularity', 'bar', 'timeframe', 'step'):
-            if key not in self.exchange_params:
+        tf = self.get_timeframe_ccxt(timeframe)
+        codes = (exchange.timeframes or {}) if exchange is not None else (self.exchange.timeframes or {})
+        duration_keys = ('interval', 'granularity', 'bar', 'timeframe', 'step')
+        active_code_key = {'bybit': 'interval', 'kraken': 'interval', 'okx': 'bar',
+                           'binance': 'interval', 'binanceusdm': 'interval', 'binancecoinm': 'interval',
+                           'bitstamp': 'step'}.get(self.exchange_name)
+        if self.exchange_name == 'kucoin' and market and market.get('spot'):
+            uta, _ = exchange.handle_option_bool_and_params(params, 'fetchOHLCV', 'uta', False)
+            if uta or exchange.safe_string(params, 'price') is not None:
+                active_code_key = 'interval'
+            else:
+                active_code_key = 'type'
+            duration_keys = (active_code_key,)
+        if self.exchange_name == 'bitget' and exchange is not None:
+            uta = self._bitget_uta_history(params, exchange)
+            stock = market and market.get('spot') and market.get('stock')
+            if uta is not None or stock:
+                family = 'uta' if uta or stock else ('spot' if market.get('spot') else 'swap')
+                active_code_key = 'interval' if family == 'uta' else 'granularity'
+                codes = (exchange.handle_option('fetchOHLCV', 'timeframes') or {}).get(family, {})
+                duration_keys = (active_code_key,)
+            elif any(key in params for key in ('interval', 'granularity', 'type', 'kLineType')):
+                ambiguous = True
+
+        for key in duration_keys:
+            if key not in params:
                 continue
-            value = self.exchange_params[key]
-            parsed = _duration_candidates(value) if key != 'step' else self._step_candidates(value)
+            value = params[key]
+            if key == active_code_key and tf in codes:
+                if str(value) == str(codes[tf]):
+                    continue
+                if str(value) in {str(code) for code in codes.values()}:
+                    self._selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
+            parsed = self._step_candidates(value) if key == 'step' else _duration_candidates(value)
             if parsed is None:
                 ambiguous = True
+            elif timeframe.is_calendar and str(value) in (tf, tf + 'utc'):
                 continue
-            if timeframe.is_calendar:
-                if str(value).lower() in (str(timeframe).lower(), str(timeframe).lower() + 'utc'):
-                    continue
-                if parsed != 'calendar':
-                    raise LTIExceptionBadParameterValue(
-                        f'exchange_params {key}={value!s} contradicts the requested timeframe {timeframe!s}')
+            elif timeframe.is_calendar and parsed == 'calendar':
                 ambiguous = True
-                continue
-            if parsed == 'calendar':
-                raise LTIExceptionBadParameterValue(
-                    f'exchange_params {key}={value!s} contradicts the requested timeframe {timeframe!s}')
-            if timeframe.value in parsed:
-                # A value that fits the request only because several unit
-                # grammars remain open is an equivalence without proof.
-                if len(parsed) == 1:
-                    continue
-                ambiguous = True
-                continue
-            raise LTIExceptionBadParameterValue(
-                f'exchange_params {key}={value!s} contradicts the requested timeframe {timeframe!s}')
-        return 'ambiguous' if ambiguous else None
+            elif not timeframe.is_calendar and parsed != 'calendar' and timeframe.value in parsed:
+                ambiguous |= len(parsed) != 1
+            else:
+                self._selector_conflict(key, value, tf, 'timeframe')
+        return ambiguous
 
     @staticmethod
     def _step_candidates(value):
-        # Bitstamp reads `step` as plain seconds, so a bare number there has
-        # exactly one grammar.
         if str(value).isdigit():
             return {int(value) * 1000}
         return None
 
-    def _classify_market_type_params(self, market):
-        # Family selectors decide the served market type before CCXT builds
-        # the request, so a value that cannot belong to the resolved market
-        # contradicts the call, and one that cannot be classified leaves it
-        # ambiguous.
-        market_type = market.get('type')
-        for key in ('category', 'productType'):
-            if key not in self.exchange_params:
-                continue
-            value = self.exchange_params[key]
-            if not isinstance(value, str):
-                return 'ambiguous'
-            word = value.strip().lower()
-            asserts_spot = word in _HISTORY_MARKET_SPOT_WORDS
-            asserts_contract = word in _HISTORY_MARKET_CONTRACT_WORDS
-            if not (asserts_spot or asserts_contract):
-                return 'ambiguous'
-            if asserts_spot != (market_type == 'spot'):
-                raise LTIExceptionBadParameterValue(
-                    f'exchange_params {key}={value!s} contradicts the market type '
-                    f'{market_type!s} of the requested symbol {market["symbol"]!s}')
-        if self.exchange_name == 'bitget' and market.get('swap') and 'kLineType' in self.exchange_params:
-            value = self.exchange_params['kLineType']
-            price = self.exchange_params.get('price') or 'trade'
-            if not isinstance(value, str) or value not in ('trade', 'mark', 'index'):
-                return 'ambiguous'
-            if value != price:
-                raise LTIExceptionBadParameterValue(
-                    f'exchange_params kLineType={value!s} contradicts the requested candle type {price!s}')
-        return None
+    def _classify_route_params(self, exchange, market):
+        params = self.exchange_params
+        ambiguous = False
 
-    def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, spent=None):
+        def check(key, expected, values, description):
+            if key not in params:
+                return
+            nonlocal ambiguous
+            value = str(params[key]).lower()
+            if value not in values or expected is None:
+                ambiguous = True
+            elif value != expected.lower():
+                self._selector_conflict(key, params[key], expected, description)
+
+        if self.exchange_name == 'bybit':
+            category = next((name for name in _BYBIT_CATEGORIES if market.get(name)), None)
+            check('category', category, _BYBIT_CATEGORIES, 'market category')
+            if category in ('linear', 'inverse') and 'price' in params:
+                ambiguous |= params['price'] not in ('trade', 'mark', 'index', 'premiumIndex')
+        elif self.exchange_name == 'bitget':
+            if 'category' in params or 'productType' in params:
+                defaults = {k: v for k, v in params.items() if k not in ('category', 'productType')}
+                product, _ = exchange.handle_product_type_and_params(market, defaults)
+                for key in ('category', 'productType'):
+                    check(key, product, _BITGET_PRODUCTS, 'market product')
+
+            price = params.get('price', 'trade')
+            if market.get('swap'):
+                ambiguous |= price not in ('trade', 'mark', 'index')
+            uta = self._bitget_uta_history(params, exchange)
+            if uta or (market.get('spot') and market.get('stock')):
+                expected = 'market' if price == 'trade' else price
+                check('type', expected if isinstance(expected, str) else None,
+                      ('market', 'mark', 'index'), 'candle type')
+            elif market.get('swap'):
+                check('kLineType', price if isinstance(price, str) else None,
+                      ('trade', 'mark', 'index'), 'candle type')
+        return ambiguous
+
+    def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, observed_at, series,
+                                *, spent=None, market=None):
         # An unambiguous request trusts the normalized fetch_ohlcv result of
         # any CCXT exchange that supports the method: LTI does not re-check
         # routes, URLs or raw bodies here, and the candle rules in Probe
         # carry the proof. Generic market discovery may also fan out; every
         # exchange.fetch of the throw-away clone pays into one budget, while
         # CCXT's normal OHLCV settings and markets stay separate.
-        if self.exchange_params and self._classify_selector_params(symbol, timeframe) == 'ambiguous':
-            return UNKNOWN
-
         exchange = copy(self.exchange)
         # CCXT's destructor closes its session. A copied exchange must own a
         # separate transport, including when discovery or a probe raises.
@@ -303,10 +361,19 @@ class CCXTSource(OnlineSource):
         budget = spent if spent is not None else FetchBudget(BUDGET)
         saved_fetch = budget.install(exchange)
         try:
-            exchange.load_markets()
-            market = exchange.market(symbol)
-            if self.exchange_params and self._classify_market_type_params(market) == 'ambiguous':
-                return UNKNOWN
+            if market is None:
+                exchange.load_markets()
+                market = self._history_market(exchange, symbol)
+                if market is None:
+                    return UNKNOWN
+            if not self.exchange_params and (self.exchange_name, market.get('type')) in _HISTORY_SPOT_STRATEGIES:
+                return self._direct_spot_bounds(exchange, market['id'], timeframe, time_begin, time_end,
+                                                observed_at, series, budget)
+            if self.exchange_params:
+                ambiguous = self._classify_selector_params(symbol, timeframe, exchange, market)
+                if self._classify_route_params(exchange, market) or ambiguous:
+                    return UNKNOWN
+            symbol = market['symbol']
 
             def request(tf, start, end, limit):
                 # CCXT builds the wire window itself from since, limit and the
@@ -333,6 +400,7 @@ class CCXTSource(OnlineSource):
                 page = probe.page(timeframe, 0, time_end, 1)
                 first = page[0] if page else None
             else:
+                probe.select_binary_budget(time_end)
                 first = binary_global_left(probe, timeframe, time_end)
             if first is not None and probe.exact(timeframe, time_end):
                 return known(first, time_end)
@@ -344,13 +412,7 @@ class CCXTSource(OnlineSource):
             exchange.close()
             exchange.session = None
 
-    def _history_bounds_spot_market(self, symbol):
-        if (self.exchange_name, 'spot') not in _HISTORY_SPOT_STRATEGIES:
-            return None
-        if self.exchange.markets:
-            market = self.exchange.market(symbol)
-            return market if market['type'] == 'spot' else None
-
+    def _lookup_unified_spot(self, symbol):
         # Resolve a unified spot symbol without loading unrelated derivative
         # markets (some CCXT loaders also paginate those markets).
         parts = symbol.split('/')
@@ -375,29 +437,89 @@ class CCXTSource(OnlineSource):
 
         return None
 
-    def _history_bounds_page(self, symbol, timeframe, start_ms, end_ms, limit):
-        interval = self.exchange.timeframes[self.get_timeframe_ccxt(timeframe)]
+    def _history_bounds_page(self, exchange, symbol, timeframe, start_ms, end_ms, limit, *, prefix_budget=None):
+        interval = exchange.timeframes[self.get_timeframe_ccxt(timeframe)]
         params = {'symbol': symbol, 'interval': interval, 'limit': limit}
         if self.exchange_name == 'binance':
             if start_ms is not None:
                 params['startTime'] = start_ms
             if end_ms is not None:
                 params['endTime'] = end_ms
-            return self.exchange.publicGetKlines(params)
+            return exchange.publicGetKlines(params)
 
         params['category'] = 'spot'
         if start_ms is not None:
             params['start'] = start_ms
         if end_ms is not None:
             params['end'] = end_ms
-        response = self.exchange.publicGetV5MarketKline(params)
+        if prefix_budget is None:
+            response = exchange.publicGetV5MarketKline(params)
+        else:
+            response = self._bybit_full_prefix(exchange, params, prefix_budget)
         if not isinstance(response, dict):
             return None
         result = response.get('result')
-        if (response.get('retCode') != 0 or not isinstance(result, dict) or result.get('category') != 'spot'
+        if (type(response.get('retCode')) is not int or response['retCode'] != 0
+                or not isinstance(result, dict) or result.get('category') != 'spot'
                 or result.get('symbol') != symbol):
             return None
         return result.get('list')
+
+    @staticmethod
+    def _bybit_full_prefix(exchange, params, budget):
+        session = exchange.session
+        if session is None:
+            exchange.publicGetV5MarketKline(params)
+            return None
+
+        expected = {key: [str(value)] for key, value in params.items()}
+        # A previous CCXT attempt can reach HTTP without supplying the
+        # response of the fetch that ultimately returned the decoded list.
+        witnessed_fetch = None
+
+        def observe(response, **kwargs):
+            nonlocal witnessed_fetch
+            request = response.request
+            if response.is_redirect:
+                return
+            witnessed_fetch = None
+            if request is not None and response.status_code == 200 and request.method == 'GET':
+                url = urlsplit(request.url)
+                if url.path == '/v5/market/kline' and parse_qs(url.query, keep_blank_values=True) == expected:
+                    witnessed_fetch = budget.used
+
+        hooks = session.hooks['response']
+        session.hooks['response'] = [*hooks, observe]
+        try:
+            response = exchange.publicGetV5MarketKline(params)
+            return response if witnessed_fetch == budget.used else None
+        finally:
+            session.hooks['response'] = hooks
+
+    def _bybit_series(self, exchange, market_id, timeframe):
+        interval = exchange.timeframes.get(self.get_timeframe_ccxt(timeframe))
+        return ('bybit', 'spot', market_id, timeframe, interval)
+
+    def _observe_bybit_rows(self, symbol, timeframe, rows, begin, end):
+        markets = self.exchange.markets or {}
+        market = markets.get(symbol)
+        if market is None and symbol in (self.exchange.markets_by_id or {}):
+            market = self._history_market(self.exchange, symbol)
+        if market is None or not market.get('spot'):
+            return
+
+        observed_at = np.datetime64(dt.datetime.now(_UTC).replace(tzinfo=None), 'ms')
+        identity = self._bybit_series(self.exchange, market['id'], timeframe)
+        floors = [(key, floor) for key, floor in self._history_left.matching_floors(identity, observed_at)
+                  if begin < floor]
+        if floors:
+            for row in rows:
+                opening = valid_candle_time(row, timeframe, begin, end)
+                if opening is not None:
+                    for key, floor in floors:
+                        if opening < floor:
+                            self._history_left.discard(key)
+                    break
 
     @staticmethod
     def _time_ms(time):
@@ -806,6 +928,7 @@ class CCXTSource(OnlineSource):
                         window_limit = prefix_limit
                         continue
 
+                first_accepted = len(ohlcv)
                 last_open = None
                 for row in page_rows:
                     open_time = np.datetime64(int(row[0]), 'ms').astype(TIME_TYPE)
@@ -814,6 +937,9 @@ class CCXTSource(OnlineSource):
                         last_open = open_time
                     # else: CCXT can pass a repeated current opening through.
                     # It extends neither the result nor the page cursor.
+
+                if self.exchange_name == 'bybit' and not self.exchange_params and self._history_left:
+                    self._observe_bybit_rows(symbol, timeframe, ohlcv[first_accepted:], since_time, time_end)
 
                 # A short answer says nothing about the slots still ahead: a
                 # client-side limit or the endpoint's own window capacity can

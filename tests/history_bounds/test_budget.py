@@ -316,3 +316,41 @@ def test_warm_kraken_pagination_shares_budget(monkeypatch, pages, status):
                   opening if status == 'known' else None, opening if status == 'known' else None)
     assert len(events) == 16
     assert all(event['sender'] != id(transport) for event in events)
+
+
+@pytest.mark.parametrize('retry_page,retries,count,status', [
+    ('existence', 15, 37, 'known'),
+    ('right', 16, 38, 'known'),
+    ('right', 17, 38, 'unknown'),
+])
+def test_bybit_global_shares_binary_budget_from_first_page(ccxt_wire, utc_clock, monkeypatch,
+                                                         retry_page, retries, count, status):
+    first, right = '2024-02-05T06:00', '2024-02-06T05:00'
+    ccxt_wire['bybit'].put('spot', 'BTCUSDT', '1h', [candle(first), candle(right)])
+    fetch = ccxt.bybit.fetch
+    seen = []
+
+    def with_retries(exchange, url, *args, **kwargs):
+        parsed = urlsplit(url)
+        query = dict(parse_qsl(parsed.query))
+        if parsed.path.endswith('/instruments-info'):
+            kind = 'lookup'
+        elif 'start' not in query:
+            kind = 'right'
+        elif query['start'] == '0' and query['end'] == str(ms(right)):
+            kind = 'existence'
+        else:
+            kind = 'candle'
+        seen.append(kind)
+        if kind == retry_page and seen.count(kind) <= retries:
+            raise ccxt.RequestTimeout('local timeout before the page')
+        return fetch(exchange, url, *args, **kwargs)
+
+    monkeypatch.setattr(ccxt.bybit, 'fetch', with_retries)
+    pool = lti.Indicators('ccxt.bybit')
+    source = pool.source_data.online_source
+    source.exchange.options.update(maxRetriesOnFailure=20, maxRetriesOnFailureDelay=0)
+    edges = (first, right) if status == 'known' else ()
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), status, *edges)
+    assert seen[0] == 'lookup' and len(seen) == count
+    assert bool(source._history_left._entries) == (status == 'known')

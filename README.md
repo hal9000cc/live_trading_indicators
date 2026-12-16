@@ -55,13 +55,13 @@ present on disk are left untouched and may be removed by the user.
 - **[Moving average initialization](#types-of-move-average).** Choose `ma_type='emaw'` or
   `'mmaw'` to compute the initial average one observation at a time.
 - **CCI default.** You can now omit `period` to use 20 bars. In 2.0.0, `period` was required.
-- **Simplified CCXT history bounds.** [`history_bounds()`](#finding-the-available-history) now trusts
-  the normalized `fetch_ohlcv` result of any CCXT exchange instead of re-checking routes and raw bodies.
-  The base limit is 16 `exchange.fetch` calls per strategy, including market discovery and CCXT retries.
-  Global binary search uses a limit sized for the full range on a one-second grid. HTTP redirects inside
-  one fetch can increase the number of HTTP sends. Bybit Spot checks the entire period before the first
-  candle and verifies the right edge separately. A point probe on a dense right-aligned endpoint can
-  return `unknown` when CCXT returns a neighbouring candle.
+- **Simplified CCXT history bounds.** Generic [`history_bounds()`](#finding-the-available-history)
+  uses normalized CCXT candles. Each CCXT strategy counts market discovery, pages and retries
+  that enter `exchange.fetch`. The base limit is 16 calls, with a larger limit for full-range
+  binary searches. Redirects inside one fetch can increase the number of HTTP sends. Direct
+  Bybit Spot ties the empty full-prefix proof to the effective request and verifies the right
+  edge separately. Ordinary loading can revoke a disproved in-memory start when it receives
+  an earlier valid candle from the same series.
 - **Package metadata.** The package declares `MIT` using SPDX and includes the license file.
   PyPI links to notebooks and guides now point directly to GitHub.
 - **Breaking changes since 2.0.0**
@@ -186,8 +186,11 @@ history. Set `with_incomplete_bar=True` to include the current candle when
 observed. The method leaves the OHLCV window and quote cache untouched.
 Generic CCXT bounds use normalized `fetch_ohlcv` results and count
 `exchange.fetch` calls against the strategy budget. Source errors remain
-visible. Explicit exchange parameters that conflict with the requested symbol
-or timeframe raise `LTIExceptionBadParameterValue`.
+visible. An explicit selector that conflicts with the requested instrument,
+timeframe, market family or price series raises `LTIExceptionBadParameterValue`.
+The capabilities checker reports measurements for its tested control windows,
+instrument, timeframe and CCXT version. Review evidence for wider ranges before
+updating the table.
 See the [proof rules and smoke checks](https://github.com/hal9000cc/live_trading_indicators/blob/main/docs/testing/history-bounds.md).
 
 ### Export in pandas dataframe
