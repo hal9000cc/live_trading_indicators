@@ -143,12 +143,18 @@ over an ambiguous native ID. It raises `LTIExceptionBadParameterValue` before
 requesting candles when an active selector conflicts with the resolved
 instrument, timeframe, market family or requested price series. The error
 names the parameter and both values. Native market IDs and CCXT timeframe
-codes can identify the same series. KuCoin Spot uses `type` as a period in
-classic mode and as a market selector in UTA mode. Coinbase checks
-`product_id` against the resolved market ID and `granularity` against the
-client's timeframe map. CCXT Binance Spot rejects `mark`, `index`, and
+codes can identify the same series. For Bitget Classic Mix, CCXT selects
+`productType` before `category` and LTI checks the resulting product. KuCoin
+Spot uses `type` as a period in Classic mode. In UTA mode, KuCoin's active
+market selector is checked for Spot, perpetual swaps and delivery futures.
+For UTA `price='mark'`, `'index'` or `'premiumIndex'`, supplying the
+ordinary market ID as `symbol` conflicts with the requested price series.
+Coinbase checks `product_id` against the resolved market ID and `granularity`
+against the client's timeframe map. CCXT Binance Spot rejects `mark`, `index`, and
 `premiumIndex` as `price` values for the Spot series. An ambiguous market
-or selector yields `unknown`. These checks apply to `history_bounds()`.
+or selector yields `unknown` when no conflict can be established. These
+checks apply to `history_bounds()` and cover known active selectors. The
+probe relies on CCXT for other low-level parameter combinations.
 
 ## Candle rules
 

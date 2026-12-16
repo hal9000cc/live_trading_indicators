@@ -118,16 +118,21 @@ def _bitget_period(exchange, market, params):
 
 def _bitget_route(exchange, market, params):
     ambiguous = False
+    family = _bitget_family(exchange, market, params)
     if 'category' in params or 'productType' in params:
         defaults = {k: v for k, v in params.items() if k not in ('category', 'productType')}
         product, _ = exchange.handle_product_type_and_params(market, defaults)
-        for key in ('category', 'productType'):
-            ambiguous |= _check_choice(params, key, product, _BITGET_PRODUCTS, 'market product')
+        if family == 'swap':
+            effective, _ = exchange.handle_product_type_and_params(market, params)
+            key = 'productType' if exchange.safe_string(params, 'productType') is not None else 'category'
+            ambiguous |= _check_choice({key: effective}, key, product, _BITGET_PRODUCTS, 'market product')
+        else:
+            for key in ('category', 'productType'):
+                ambiguous |= _check_choice(params, key, product, _BITGET_PRODUCTS, 'market product')
 
     price = params.get('price', 'trade')
     if market.get('swap'):
         ambiguous |= price not in ('trade', 'mark', 'index')
-    family = _bitget_family(exchange, market, params)
     if family == 'uta':
         expected = 'market' if price == 'trade' else price
         ambiguous |= _check_choice(params, 'type', expected if isinstance(expected, str) else None,
@@ -162,18 +167,21 @@ def _kucoin_route(exchange, market, params):
     if 'tradeType' in params:
         key = 'tradeType'
         family = params[key]
-        if family not in ('SPOT', 'FUTURES'):
-            return True
     else:
         market_type, _ = exchange.handle_market_type_and_params('fetchOHLCV', market, params)
-        if market_type not in _MARKET_TYPES:
-            return True
-        family = 'SPOT' if market_type in ('spot', 'margin') else 'FUTURES'
+        family = None
+        if market_type in _MARKET_TYPES:
+            family = 'SPOT' if market_type in ('spot', 'margin') else 'FUTURES'
         key = 'defaultType' if exchange.safe_string(params, 'defaultType') is not None else 'type'
 
-    if family != expected:
+    ambiguous = family not in ('SPOT', 'FUTURES')
+    if not ambiguous and family != expected:
         selector_conflict(key, params[key], requested, 'market type')
-    return False
+
+    price, _ = exchange.handle_option_string_and_params(params, 'fetchOHLCV', 'price')
+    if price in ('mark', 'index', 'premiumIndex') and params.get('symbol') == market['id']:
+        selector_conflict('symbol', params['symbol'], price, 'price series')
+    return ambiguous
 
 
 def _binance_spot_route(exchange, market, params):
@@ -200,6 +208,7 @@ _MARKETS = {
     ('bitget', 'spot'): MarketProperties(replace(_BITGET, readable_spot_symbol=True)),
     ('kucoin', 'spot'): MarketProperties(_KUCOIN),
     ('kucoin', 'swap'): MarketProperties(_KUCOIN),
+    ('kucoin', 'future'): MarketProperties(_KUCOIN),
     **{('coinbase', kind): MarketProperties(_COINBASE) for kind in _MARKET_TYPES},
     **{(exchange, kind): MarketProperties(_INTERVAL)
        for exchange in ('kraken', 'binance', 'binanceusdm', 'binancecoinm')

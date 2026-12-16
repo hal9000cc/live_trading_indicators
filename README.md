@@ -62,8 +62,10 @@ present on disk are left untouched and may be removed by the user.
   Bybit Spot ties the empty full-prefix proof to the effective request and verifies the right
   edge separately. Ordinary loading revokes a disproved in-memory start as soon as it accepts
   an earlier valid candle from the same series, before filling any missing prefix.
-  Active selectors that conflict with the requested market, instrument or timeframe raise
-  `LTIExceptionBadParameterValue` before the candle request.
+  Active selectors that conflict with the requested market, instrument, timeframe or price series raise
+  `LTIExceptionBadParameterValue` before the candle request. Bitget Classic Mix follows CCXT's
+  product selection. KuCoin UTA checks delivery futures and detects when the ordinary market ID
+  overrides a requested mark, index or premium-index series.
 - **Package metadata.** The package declares `MIT` using SPDX and includes the license file.
   PyPI links to notebooks and guides now point directly to GitHub.
 - **Breaking changes since 2.0.0**
@@ -190,6 +192,7 @@ Generic CCXT bounds use normalized `fetch_ohlcv` results and count
 `exchange.fetch` calls against the strategy budget. Source errors remain
 visible. An explicit selector that conflicts with the requested instrument,
 timeframe, market family or price series raises `LTIExceptionBadParameterValue`.
+The probe checks known active selectors. CCXT handles other low-level parameter combinations.
 The capabilities checker reports measurements for its tested control windows,
 instrument, timeframe and CCXT version. Review evidence for wider ranges before
 updating the table.

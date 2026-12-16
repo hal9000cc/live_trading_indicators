@@ -150,6 +150,104 @@ def test_kucoin_uta_effective_family(tmp_path, kind, params, wire_family, confli
             assert calls and all(query['tradeType'] == wire_family for _, _, _, query in calls)
 
 
+@pytest.mark.parametrize('params, conflict', [
+    ({'uta': True, 'tradeType': 'SPOT'}, 'tradeType'),
+    ({'uta': True, 'tradeType': 'SPOT', 'interval': 'new-period'}, 'tradeType'),
+    ({'uta': True, 'tradeType': 'SPOT', 'symbol': False}, 'tradeType'),
+    ({'uta': True, 'type': 'spot'}, 'type'),
+    ({'uta': True, 'defaultType': 'margin', 'type': 'swap'}, 'defaultType'),
+    ({'uta': True, 'tradeType': 'FUTURES', 'type': 'spot'}, None),
+    ({'uta': False, 'type': 'spot'}, None),
+])
+def test_kucoin_delivery_active_family(tmp_path, params, conflict):
+    last = '2024-02-05T09:00'
+    native = 'XBTUSDTM240329'
+    pool = lti.Indicators('ccxt.kucoin', FIRST, last, exchange_params=params,
+                          quotation_database=str(tmp_path / 'kucoin.sqlite'))
+    exchange = pool.source_data.online_source.exchange
+    exchange.enableRateLimit = False
+
+    def respond(path, query):
+        if path == '/api/v1/contracts/active':
+            return {'code': '200000', 'data': [
+                dict(symbol=native, baseCurrency='XBT', quoteCurrency='USDT', settleCurrency='USDT',
+                     expireDate=ms('2024-03-29T08:00'), status='Open', isInverse=False, tickSize=0.1,
+                     lotSize=1, multiplier=0.001, maxPrice=1000000),
+            ]}
+        assert query['symbol'] == native
+        if params['uta']:
+            assert path == '/api/ua/v1/market/kline' and query['interval'] == '1hour'
+            family = query['tradeType']
+            marker = {'FUTURES': '802', 'SPOT': '302'}[family]
+            rows = [[str(ms(t) // 1000), *[marker] * 4, '0', '0'] for t in (FIRST, last)
+                    if int(query['startAt']) <= ms(t) // 1000 < int(query['endAt'])]
+            return {'code': '200000', 'data': {'symbol': native, 'tradeType': family, 'list': rows}}
+        assert path == '/api/v1/kline/query' and query['granularity'] == '60'
+        return {'code': '200000', 'data': [[ms(t), 802, 802, 802, 802, 0] for t in (FIRST, last)
+                                          if int(query['from']) <= ms(t) < int(query['to'])]}
+
+    transport, calls = recording_transport(respond, budget=3)
+    exchange.session.mount('https://', transport)
+    with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
+        markets = exchange.fetch_contract_markets()
+        exchange.set_markets(markets)
+        market, = markets
+        assert market['type'] == 'future' and ('kucoin', 'future') not in HISTORY_CAPABILITIES
+        assert len(calls) == 1
+        calls.clear()
+        if conflict:
+            assert_conflict(pool, market['symbol'], conflict, 'market type future', params[conflict], calls)
+        else:
+            assert_bounds(pool.history_bounds(market['symbol'], '1h'), 'known', FIRST, last)
+            assert len(calls) == 2
+            if params['uta']:
+                assert all(query['tradeType'] == 'FUTURES' for _, _, _, query in calls)
+
+
+@pytest.mark.parametrize('price, wire_id', [
+    ('mark', 'XBTUSDTM-mark-price'),
+    ('index', 'XBTUSDTM-index-price'),
+    ('premiumIndex', 'XBTUSDTM-premium-index'),
+    ('unsupported', None),
+    (None, 'XBTUSDTM'),
+])
+@pytest.mark.parametrize('override', [False, True])
+def test_kucoin_uta_price_series(tmp_path, price, wire_id, override):
+    symbol, native = 'BTC/USDT:USDT', 'XBTUSDTM'
+    last = '2024-02-05T09:00'
+    params = {'price': price} if price is not None else {'uta': True}
+    if override:
+        params['symbol'] = native
+
+    def respond(path, query):
+        assert path == '/api/ua/v1/market/kline'
+        assert query['tradeType'] == 'FUTURES' and query['interval'] == '1hour'
+        assert query['symbol'] == (native if override else wire_id)
+        marker = '802' if query['symbol'] == native else '602'
+        rows = [[str(ms(t) // 1000), *[marker] * 4, '0', '0'] for t in (FIRST, last)
+                if int(query['startAt']) <= ms(t) // 1000 < int(query['endAt'])]
+        return {'code': '200000', 'data': {'symbol': query['symbol'], 'tradeType': 'FUTURES', 'list': rows}}
+
+    transport, calls = recording_transport(respond, budget=6)
+    pool = lti.Indicators('ccxt.kucoin', FIRST, last, exchange_params=params,
+                          quotation_database=str(tmp_path / 'kucoin.sqlite'))
+    install_market(pool, symbol, native, 'linear', transport)
+    exchange = pool.source_data.online_source.exchange
+    exchange.enableRateLimit = False
+    with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
+        if wire_id is None:
+            with pytest.raises(ccxt.NotSupported, match='price parameter'):
+                pool.history_bounds(symbol, '1h')
+            assert not calls
+        elif price and override:
+            assert_conflict(pool, symbol, 'symbol', f'price series {price}', native, calls)
+            assert pool.OHLCV(symbol, '1h', FIRST, FIRST).close.tolist() == [802.]
+            assert calls and all(query['symbol'] == native for _, _, _, query in calls)
+        else:
+            assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, last)
+            assert [int(query['startAt']) for _, _, _, query in calls] == [ms(FIRST) // 1000, ms(last) // 1000]
+
+
 @pytest.mark.parametrize('kind, params, conflict', [
     ('delivery', {'price': 'mark', 'kLineType': 'index'}, 'kLineType'),
     ('delivery', {'price': 'mark', 'kLineType': 'mark'}, None),
@@ -157,6 +255,13 @@ def test_kucoin_uta_effective_family(tmp_path, kind, params, wire_family, confli
     ('perpetual', {'price': 'mark', 'kLineType': 'mark'}, None),
     ('delivery', {'uta': True, 'price': 'mark', 'type': 'INDEX'}, 'type'),
     ('delivery', {'uta': True, 'price': 'mark', 'type': 'MARK'}, None),
+    pytest.param('delivery', {'price': 'mark', 'productType': 'USDT-FUTURES', 'category': 'USDC-FUTURES'},
+                 None, id='classic-active-product'),
+    pytest.param('delivery', {'price': 'mark', 'productType': 'USDC-FUTURES', 'category': 'USDT-FUTURES'},
+                 'productType', id='classic-conflicting-product'),
+    pytest.param('delivery', {'price': 'mark', 'category': 'USDT-FUTURES'}, None, id='classic-category'),
+    pytest.param('delivery', {'price': 'mark', 'category': 'USDC-FUTURES'}, 'category',
+                 id='classic-conflicting-category'),
     ('stock', {'interval': '30m'}, 'interval'),
     ('stock', {'interval': '1H'}, None),
 ])
@@ -179,6 +284,9 @@ def test_bitget_candle_type_follows_active_method(tmp_path, monkeypatch, kind, p
         uta = kind == 'stock' or params.get('uta')
         assert path == ('/api/v3/market/candles' if uta else '/api/v2/mix/market/candles')
         assert query['symbol'] == market['id']
+        if not uta:
+            assert query['productType'] == params.get('productType', params.get('category', 'USDT-FUTURES'))
+            assert 'category' not in query
         candle_type = query.get('type', 'market') if uta else query['kLineType']
         marker = {'market': '100', 'mark': '200', 'index': '300'}[candle_type.lower()]
         return {'code': '00000', 'data': [[query['startTime'], *[marker] * 4, '0', '0', '0']]}
@@ -188,6 +296,8 @@ def test_bitget_candle_type_follows_active_method(tmp_path, monkeypatch, kind, p
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
         if conflict:
             expected = 'timeframe 1h' if conflict == 'interval' else 'candle type mark'
+            if conflict in ('productType', 'category'):
+                expected = 'market product USDT-FUTURES'
             assert_conflict(pool, market['symbol'], conflict, expected, params[conflict], calls)
         else:
             assert_bounds(pool.history_bounds(market['symbol'], '1h'), 'known', FIRST, last)
