@@ -1,6 +1,7 @@
 """Regressions for active CCXT selectors and the Bybit prefix read."""
 
 from contextlib import closing
+from copy import deepcopy
 
 import ccxt
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 import requests
 
 import live_trading_indicators as lti
+from live_trading_indicators.datasources.ccxt_capabilities import HISTORY_CAPABILITIES
 from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
 
 from adapters.test_pagination_http import install_market
@@ -22,14 +24,22 @@ from .wire import candle, ms
 def assert_conflict(pool, symbol, key, requested, supplied, calls):
     source = pool.source_data.online_source
     db = pool.source_data.sql_bars_cache.sl3base
-    before = db.total_changes
+    before = db.total_changes, list(db.iterdump())
     floors = dict(source._history_left._entries)
+    exchange = source.exchange
+    params = deepcopy(source.exchange_params)
+    client = deepcopy((exchange.options, exchange.markets, exchange.timeout))
+    session = exchange.session
+    adapters = dict(session.adapters)
     with pytest.raises(LTIExceptionBadParameterValue) as failure:
         pool.history_bounds(symbol, '1h')
     message = str(failure.value)
     assert f'{key}={supplied}' in message and f'requested {requested}' in message
     assert not calls
-    assert db.total_changes == before and source._history_left._entries == floors
+    assert (db.total_changes, list(db.iterdump())) == before and source._history_left._entries == floors
+    assert source.exchange_params == params
+    assert source.exchange is exchange and exchange.session is session and session.adapters == adapters
+    assert (exchange.options, exchange.markets, exchange.timeout) == client
 
 
 @pytest.mark.parametrize('uta, value, conflict', [
@@ -75,6 +85,168 @@ def test_kucoin_type_follows_active_mode(tmp_path, uta, value, conflict):
                     symbol, lti.Timeframe.t1h, None, np.datetime64(FIRST, 'ms'),
                     observed_at=np.datetime64(RIGHT, 'ms'), series=lti.Timeframe.t1h), 'unknown')
                 assert not calls
+
+
+@pytest.mark.parametrize('kind, params, wire_family, conflict, options, ordinary', [
+    pytest.param('spot', {'uta': True, 'type': 'spot', 'tradeType': 'FUTURES'}, 'FUTURES',
+                 'tradeType', {}, True, id='spot-native-futures'),
+    pytest.param('spot', {'uta': True, 'tradeType': 'FUTURES', 'interval': 'new-period'}, None,
+                 'tradeType', {}, False, id='spot-conflict-unknown-period'),
+    pytest.param('spot', {'uta': True, 'tradeType': 'FUTURES', 'symbol': False}, None,
+                 'tradeType', {}, False, id='spot-conflict-unknown-symbol'),
+    pytest.param('linear', {'uta': True, 'type': 'spot'}, 'SPOT',
+                 'type', {}, False, id='swap-unified-spot'),
+    pytest.param('linear', {'uta': True, 'type': 'swap', 'tradeType': 'SPOT'}, 'SPOT',
+                 'tradeType', {}, False, id='swap-native-spot'),
+    pytest.param('linear', {'uta': True, 'defaultType': 'margin', 'type': 'swap'}, 'SPOT',
+                 'defaultType', {}, False, id='swap-default-priority'),
+    pytest.param('spot', {'type': 'swap', 'tradeType': 'SPOT'}, 'SPOT',
+                 None, {'uta': True}, False, id='spot-native-overrides-unified'),
+    pytest.param('linear', {'uta': True, 'type': 'spot', 'tradeType': 'FUTURES'}, 'FUTURES',
+                 None, {}, False, id='swap-native-overrides-unified'),
+    pytest.param('spot', {'uta': True, 'defaultType': 'margin', 'type': 'swap'}, 'SPOT',
+                 None, {}, False, id='spot-margin'),
+    pytest.param('linear', {'price': 'mark', 'type': 'swap'}, 'FUTURES',
+                 None, {}, False, id='swap-price-enables-uta'),
+    pytest.param('spot', {'uta': True, 'tradeType': 'NEW'}, None,
+                 None, {}, False, id='unknown-native-family'),
+    pytest.param('spot', {'uta': True, 'type': 'NEW'}, None,
+                 None, {}, False, id='unknown-unified-family'),
+])
+def test_kucoin_uta_effective_family(tmp_path, kind, params, wire_family, conflict, options, ordinary):
+    spot = kind == 'spot'
+    symbol, native = ('BTC/USDT', 'BTC-USDT') if spot else ('BTC/USDT:USDT', 'XBTUSDTM')
+    last = '2024-02-05T08:00'
+    marker = '100' if wire_family == 'SPOT' else '200'
+
+    def respond(path, query):
+        assert path == '/api/ua/v1/market/kline'
+        assert query['tradeType'] == (wire_family or 'NEW') and query['interval'] == '1hour'
+        assert query['symbol'] == (native + '-mark-price' if 'price' in params else native)
+        opening = int(query['startAt'])
+        rows = [[str(t), marker, marker, marker, marker, '0', '0']
+                for t in (ms(FIRST) // 1000, ms(last) // 1000) if opening <= t < int(query['endAt'])]
+        return {'code': '200000', 'data': {'tradeType': query['tradeType'], 'symbol': native, 'list': rows}}
+
+    transport, calls = recording_transport(respond, budget=3)
+    pool = lti.Indicators('ccxt.kucoin', FIRST, last, exchange_params=params,
+                          quotation_database=str(tmp_path / 'kucoin.sqlite'))
+    install_market(pool, symbol, native, kind, transport)
+    exchange = pool.source_data.online_source.exchange
+    exchange.options.update(options)
+    exchange.enableRateLimit = False
+    with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
+        if conflict:
+            requested = 'spot' if spot else 'swap'
+            assert_conflict(pool, symbol, conflict, f'market type {requested}', params[conflict], calls)
+        elif wire_family is None:
+            assert_bounds(pool.history_bounds(symbol, '1h'), 'unknown')
+            assert not calls
+        else:
+            assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, last)
+            assert [int(query['startAt']) for _, _, _, query in calls] == [ms(FIRST) // 1000, ms(last) // 1000]
+        if ordinary:
+            assert pool.OHLCV(symbol, '1h', FIRST, FIRST).close.tolist() == [float(marker)]
+            assert calls and all(query['tradeType'] == wire_family for _, _, _, query in calls)
+
+
+@pytest.mark.parametrize('kind, params, conflict', [
+    ('delivery', {'price': 'mark', 'kLineType': 'index'}, 'kLineType'),
+    ('delivery', {'price': 'mark', 'kLineType': 'mark'}, None),
+    ('perpetual', {'price': 'mark', 'kLineType': 'index'}, 'kLineType'),
+    ('perpetual', {'price': 'mark', 'kLineType': 'mark'}, None),
+    ('delivery', {'uta': True, 'price': 'mark', 'type': 'INDEX'}, 'type'),
+    ('delivery', {'uta': True, 'price': 'mark', 'type': 'MARK'}, None),
+    ('stock', {'interval': '30m'}, 'interval'),
+    ('stock', {'interval': '1H'}, None),
+])
+def test_bitget_candle_type_follows_active_method(tmp_path, monkeypatch, kind, params, conflict):
+    monkeypatch.setattr(ccxt.Exchange, 'milliseconds', staticmethod(lambda: ms('2024-02-06T06:30')))
+    last = '2024-02-05T08:00'
+    pool = lti.Indicators('ccxt.bitget', FIRST, last, exchange_params=params,
+                          quotation_database=str(tmp_path / 'bitget.sqlite'))
+    exchange = pool.source_data.online_source.exchange
+    exchange.enableRateLimit = False
+    raw = dict(baseCoin='ETH', quoteCoin='USDT', symbol='ETHUSDT', symbolType=kind,
+               pricePrecision='2', quantityPrecision='3', priceEndStep='1', pricePlace='2',
+               volumePlace='3', sizeMultiplier='0.001', supportMarginCoins=['USDT'])
+    if kind == 'delivery':
+        raw.update(symbol='ETHUSDT_240329', deliveryTime=str(ms('2024-03-29T08:00')))
+    market = exchange.parse_market(raw)
+    exchange.set_markets([market])
+
+    def respond(path, query):
+        uta = kind == 'stock' or params.get('uta')
+        assert path == ('/api/v3/market/candles' if uta else '/api/v2/mix/market/candles')
+        assert query['symbol'] == market['id']
+        candle_type = query.get('type', 'market') if uta else query['kLineType']
+        marker = {'market': '100', 'mark': '200', 'index': '300'}[candle_type.lower()]
+        return {'code': '00000', 'data': [[query['startTime'], *[marker] * 4, '0', '0', '0']]}
+
+    transport, calls = recording_transport(respond, budget=2)
+    exchange.session.mount('https://', transport)
+    with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
+        if conflict:
+            expected = 'timeframe 1h' if conflict == 'interval' else 'candle type mark'
+            assert_conflict(pool, market['symbol'], conflict, expected, params[conflict], calls)
+        else:
+            assert_bounds(pool.history_bounds(market['symbol'], '1h'), 'known', FIRST, last)
+            assert [int(query['startTime']) for _, _, _, query in calls] == [ms(FIRST), ms(last)]
+            if kind == 'stock':
+                assert all(query['interval'] == '1H' and 'kLineType' not in query for _, _, _, query in calls)
+
+
+@pytest.mark.parametrize('contract_type, category', [
+    (contract_type, category)
+    for contract_type in ('LinearPerpetual', 'LinearFutures', None)
+    for category in ('linear', 'inverse')
+] + [('LinearPerpetual', 'ambiguous-id')])
+def test_bybit_category_from_catalog(tmp_path, contract_type, category):
+    last = '2024-02-05T08:00'
+    pool = lti.Indicators('ccxt.bybit', FIRST, last, exchange_params={
+        'category': 'linear' if category == 'ambiguous-id' else category,
+    }, quotation_database=str(tmp_path / 'bybit.sqlite'))
+    exchange = pool.source_data.online_source.exchange
+    exchange.enableRateLimit = False
+
+    def respond(path, query):
+        native_category = query['category']
+        if path == '/v5/market/instruments-info':
+            entry = dict(symbol='BTCUSDT', baseCoin='BTC', quoteCoin='USDT', status='Trading',
+                         settleCoin='USDT' if native_category == 'linear' else 'BTC', deliveryTime='0')
+            if native_category == 'inverse':
+                entry['contractType'] = 'InversePerpetual'
+            elif contract_type:
+                entry['contractType'] = contract_type
+            data = dict(category=native_category, list=[] if query.get('status') else [entry])
+        else:
+            assert path == '/v5/market/kline' and query['symbol'] == 'BTCUSDT' and query['interval'] == '60'
+            marker = '100' if native_category == 'linear' else '200'
+            data = dict(category=native_category, symbol=query['symbol'],
+                        list=[[query['start'], *[marker] * 4, '0', '0']])
+        return 200, None, dict(retCode=0, retMsg='OK', result=data)
+
+    calls = []
+    exchange.session.mount('https://', make_tape(respond, calls.append))
+    with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
+        markets = exchange.fetch_future_markets({'category': 'linear'})
+        if category == 'ambiguous-id':
+            markets += exchange.fetch_future_markets({'category': 'inverse'})
+        exchange.set_markets(markets)
+        linear = markets[0]
+        assert linear['linear'] is True and linear['inverse'] is False
+        if contract_type is None:
+            assert linear['type'] is None and ('bybit', None) not in HISTORY_CAPABILITIES
+        calls.clear()
+        if category == 'inverse':
+            assert_conflict(pool, linear['symbol'], 'category', 'market category linear', category, calls)
+        elif category == 'ambiguous-id':
+            assert_bounds(pool.history_bounds(linear['id'], '1h'), 'unknown')
+            assert not calls
+        else:
+            assert_bounds(pool.history_bounds(linear['symbol'], '1h'), 'known', FIRST, last)
+            assert [int(call['query']['start']) for call in calls] == [ms(FIRST), ms(last)]
+            assert all(call['query']['category'] == 'linear' for call in calls)
 
 
 @pytest.mark.parametrize('params, conflict, ambiguous', [
@@ -160,7 +332,37 @@ def test_binance_price_selector_respects_spot(tmp_path, market, price):
             assert len(calls) == 2
 
 
-@pytest.mark.parametrize('witness', ['same-series', 'invalid', 'other-symbol', 'other-timeframe'])
+@pytest.mark.parametrize('exchange_id, key, value', [
+    pytest.param('binance', 'step', '²', id='binance-digit'),
+    pytest.param('binance', 'interval', '9' * 4301 + 'h', id='binance-long-duration'),
+    pytest.param('bitstamp', 'step', '²', id='bitstamp-digit'),
+    pytest.param('bitstamp', 'step', '9' * 4301, id='bitstamp-long-step'),
+])
+def test_unparseable_numeric_selector(tmp_path, exchange_id, key, value):
+    binance = exchange_id == 'binance'
+    symbol, native = ('BTC/USDT', 'BTCUSDT') if binance else ('ETH/USD', 'ethusd')
+    params = {key: value}
+    if binance:
+        params['price'] = 'mark'
+    pool = lti.Indicators(f'ccxt.{exchange_id}', FIRST, FIRST, exchange_params=params,
+                          quotation_database=str(tmp_path / 'step.sqlite'))
+
+    def respond(path, query):
+        pytest.fail(f'unexpected candle request: {path}')
+
+    transport, calls = recording_transport(respond, budget=0)
+    install_market(pool, symbol, native, 'spot', transport)
+    with closing(pool.source_data.sql_bars_cache.sl3base), closing(pool.source_data.online_source.exchange):
+        if binance:
+            assert_conflict(pool, symbol, 'price', 'market type spot', 'mark', calls)
+        else:
+            assert_bounds(pool.history_bounds(symbol, '1h'), 'unknown')
+            assert not calls
+
+
+@pytest.mark.parametrize('witness', [
+    'same-series', 'invalid', 'other-symbol', 'other-timeframe', 'invalid-first', 'valid-first',
+])
 def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock, tmp_path, witness):
     tape = ccxt_wire['bybit']
     old_rows = [candle(FIRST), candle(RIGHT)]
@@ -172,6 +374,8 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
     early = '2022-01-01T06:00' if timeframe == '2h' else '2022-01-01T07:00'
     step = 7_200_000 if timeframe == '2h' else 3_600_000
     row = candle(early, -1 if witness == 'invalid' else 0)
+    volumes = {'invalid-first': [-1, 0], 'valid-first': [0, -1]}.get(witness)
+    refutes = witness == 'same-series' or volumes is not None
 
     traces = []
     for seeded in (False, True):
@@ -187,8 +391,9 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
                 assert_bounds(pool.history_bounds(base_symbol, '1h'), 'known', FIRST, RIGHT)
                 assert entries
             original = exchange.session.get_adapter('https://api.bybit.com')
-            tape.put('spot', native_id, timeframe, [row, *old_rows] if symbol == base_symbol and timeframe == '1h'
-                     else [row])
+            # The tape serves equal openings in reverse insertion order on Bybit.
+            rows = [candle(early, volume) for volume in reversed(volumes)] if volumes else [row]
+            tape.put('spot', native_id, timeframe, rows)
             before = list(db.iterdump()), db.total_changes
             queries = []
             at_prefix = []
@@ -201,6 +406,8 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
                     raise requests.ConnectTimeout('ordinary prefix unavailable')
                 result = original.respond(path, query)
                 assert int(result['result']['list'][0][0]) == ms(early)
+                if volumes:
+                    assert [int(item[5]) for item in result['result']['list']] == volumes
                 return 200, None, result
 
             exchange.session.mount('https://', make_tape(respond, lambda event: None))
@@ -209,6 +416,7 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
                     pool.OHLCV(symbol, timeframe, early, early)
             finally:
                 exchange.session.mount('https://', original)
+            assert isinstance(failure.value.__cause__, requests.ConnectTimeout)
             assert str(failure.value.__cause__) == 'ordinary prefix unavailable'
             if witness != 'invalid':
                 assert failure.value.details.observed_first == failure.value.details.observed_last \
@@ -218,10 +426,11 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
             assert (list(db.iterdump()), db.total_changes) == before
             assert len(queries) == 2
             traces.append(queries)
-            expect_floor = seeded and witness != 'same-series'
+            expect_floor = seeded and not refutes
             # Check both immediately before the timeout and after propagation.
             assert at_prefix == [expect_floor] and bool(entries) is expect_floor
-            if witness == 'same-series':
+            if refutes:
+                tape.put('spot', native_id, timeframe, [row, *old_rows])
                 n = len(tape.queries)
                 assert_bounds(pool.history_bounds(base_symbol, '1h'), 'known', early, RIGHT)
                 recheck = tape.queries[n:]

@@ -127,11 +127,12 @@ def _bitget_route(exchange, market, params):
     price = params.get('price', 'trade')
     if market.get('swap'):
         ambiguous |= price not in ('trade', 'mark', 'index')
-    if _bitget_family(exchange, market, params) == 'uta':
+    family = _bitget_family(exchange, market, params)
+    if family == 'uta':
         expected = 'market' if price == 'trade' else price
         ambiguous |= _check_choice(params, 'type', expected if isinstance(expected, str) else None,
                                    ('market', 'mark', 'index'), 'candle type')
-    elif market.get('swap'):
+    elif family == 'swap':
         ambiguous |= _check_choice(params, 'kLineType', price if isinstance(price, str) else None,
                                    ('trade', 'mark', 'index'), 'candle type')
     return ambiguous
@@ -142,21 +143,37 @@ def _kucoin_uses_uta(exchange, params):
     return uta or exchange.safe_string(params, 'price') is not None
 
 
-def _kucoin_spot_period(exchange, market, params):
-    key = 'interval' if _kucoin_uses_uta(exchange, params) else 'type'
-    return PeriodSelector(key, exchange.timeframes or {})
+def _kucoin_period(exchange, market, params):
+    codes = exchange.timeframes or {}
+    if _kucoin_uses_uta(exchange, params):
+        return PeriodSelector('interval', codes)
+    if market['type'] == 'spot':
+        return PeriodSelector('type', codes)
+    return PeriodSelector(None, codes, exclusive=False)
 
 
-def _kucoin_spot_route(exchange, market, params):
+def _kucoin_route(exchange, market, params):
     if not _kucoin_uses_uta(exchange, params):
         return False
-    market_type, _ = exchange.handle_market_type_and_params('fetchOHLCV', market, params)
-    if market_type in ('spot', 'margin'):
-        return False
-    if market_type in ('swap', 'future', 'option'):
+
+    requested = market['type']
+    expected = 'SPOT' if requested == 'spot' else 'FUTURES'
+    # KuCoin extends the request with native params after deriving tradeType.
+    if 'tradeType' in params:
+        key = 'tradeType'
+        family = params[key]
+        if family not in ('SPOT', 'FUTURES'):
+            return True
+    else:
+        market_type, _ = exchange.handle_market_type_and_params('fetchOHLCV', market, params)
+        if market_type not in _MARKET_TYPES:
+            return True
+        family = 'SPOT' if market_type in ('spot', 'margin') else 'FUTURES'
         key = 'defaultType' if exchange.safe_string(params, 'defaultType') is not None else 'type'
-        selector_conflict(key, params[key], market['type'], 'market type')
-    return True
+
+    if family != expected:
+        selector_conflict(key, params[key], requested, 'market type')
+    return False
 
 
 def _binance_spot_route(exchange, market, params):
@@ -167,6 +184,7 @@ def _binance_spot_route(exchange, market, params):
 
 _BYBIT = SelectorRules(period_key='interval', check_route=_bybit_route)
 _BITGET = SelectorRules(period_for_request=_bitget_period, check_route=_bitget_route)
+_KUCOIN = SelectorRules(period_for_request=_kucoin_period, check_route=_kucoin_route)
 _INTERVAL = SelectorRules(period_key='interval')
 _COINBASE = SelectorRules(period_key='granularity', native_period_only=True, symbol_id_key='product_id')
 _BAR = SelectorRules(period_key='bar')
@@ -177,10 +195,11 @@ _DEFAULT = MarketProperties()
 _MARKETS = {
     **{('bybit', kind): MarketProperties(_BYBIT) for kind in _MARKET_TYPES if kind != 'spot'},
     ('bybit', 'spot'): MarketProperties(_BYBIT, HistoryCapabilities(full_range=True, order=SelectionOrder.BACKWARD)),
+    ('bybit', None): MarketProperties(_BYBIT),
     **{('bitget', kind): MarketProperties(_BITGET) for kind in _MARKET_TYPES if kind != 'spot'},
     ('bitget', 'spot'): MarketProperties(replace(_BITGET, readable_spot_symbol=True)),
-    ('kucoin', 'spot'): MarketProperties(SelectorRules(period_for_request=_kucoin_spot_period,
-                                                      check_route=_kucoin_spot_route)),
+    ('kucoin', 'spot'): MarketProperties(_KUCOIN),
+    ('kucoin', 'swap'): MarketProperties(_KUCOIN),
     **{('coinbase', kind): MarketProperties(_COINBASE) for kind in _MARKET_TYPES},
     **{(exchange, kind): MarketProperties(_INTERVAL)
        for exchange in ('kraken', 'binance', 'binanceusdm', 'binancecoinm')

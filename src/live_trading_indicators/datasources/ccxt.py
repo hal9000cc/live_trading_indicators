@@ -64,17 +64,19 @@ def _normalized_symbol(value):
     return re.sub(r'[/\-_:]', '', str(value)).upper()
 
 
-def _duration_candidates(value):
+def _duration_candidates(text):
     # Plausible millisecond durations of one selector value. A bare number has
     # no forced grammar here, so both second and minute readings stay open;
     # a calendar month never equals a fixed step. None means unparseable.
-    text = str(value)
     if text.endswith('utc'):
         text = text[:-3]
     match = re.fullmatch(r'(\d+)(min|s|m|h|H|d|D|w|W|M)?', text)
     if match is None:
         return None
-    amount = int(match.group(1))
+    try:
+        amount = int(match.group(1))
+    except (ValueError, OverflowError):
+        return None
     unit = match.group(2)
     if unit is None:
         return {amount * 1000, amount * 60_000}
@@ -254,25 +256,29 @@ class CCXTSource(OnlineSource):
             if key not in params:
                 continue
             value = params[key]
-            if key == period.key:
-                if rules.native_period_only:
-                    if not isinstance(value, str):
-                        ambiguous = True
-                        continue
-                    matches = {name for name, code in codes.items() if value == code}
-                    if tf in codes and matches and tf not in matches:
-                        selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
-                    ambiguous |= matches != {tf}
+            if key == period.key and rules.native_period_only:
+                if not isinstance(value, str):
+                    ambiguous = True
                     continue
-                if tf in codes:
-                    if str(value) == str(codes[tf]):
-                        continue
-                    if str(value) in {str(code) for code in codes.values()}:
-                        selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
-            parsed = self._step_candidates(value) if key == 'step' else _duration_candidates(value)
+                matches = {name for name, code in codes.items() if value == code}
+                if tf in codes and matches and tf not in matches:
+                    selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
+                ambiguous |= matches != {tf}
+                continue
+            try:
+                text = str(value)
+            except (ValueError, OverflowError):
+                ambiguous = True
+                continue
+            if key == period.key and tf in codes:
+                if text == str(codes[tf]):
+                    continue
+                if text in {str(code) for code in codes.values()}:
+                    selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
+            parsed = self._step_candidates(text) if key == 'step' else _duration_candidates(text)
             if parsed is None:
                 ambiguous = True
-            elif timeframe.is_calendar and str(value) in (tf, tf + 'utc'):
+            elif timeframe.is_calendar and text in (tf, tf + 'utc'):
                 continue
             elif timeframe.is_calendar and parsed == 'calendar':
                 ambiguous = True
@@ -283,10 +289,13 @@ class CCXTSource(OnlineSource):
         return ambiguous
 
     @staticmethod
-    def _step_candidates(value):
-        if str(value).isdigit():
-            return {int(value) * 1000}
-        return None
+    def _step_candidates(text):
+        if not text.isdigit():
+            return None
+        try:
+            return {int(text) * 1000}
+        except (ValueError, OverflowError):
+            return None
 
     def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, observed_at, series,
                                 *, spent=None, market=None):
@@ -473,19 +482,14 @@ class CCXTSource(OnlineSource):
         identity = self._bybit_series(self.exchange, market['id'], timeframe)
         floors = [(key, floor) for key, floor in self._history_left.matching_floors(identity, observed_at)
                   if begin < floor]
-        if floors:
-            last_open = None
-            for row in rows:
-                stamp = int(row[0])
-                if last_open is not None and stamp <= last_open:
-                    continue
-                last_open = stamp
-                opening = valid_candle_time(row, timeframe, begin, end)
-                if opening is not None:
-                    for key, floor in floors:
-                        if opening < floor:
-                            self._history_left.discard(key)
-                    break
+        if not floors:
+            return
+        openings = (valid_candle_time(row, timeframe, begin, end) for row in rows)
+        earliest = min((opening for opening in openings if opening is not None), default=None)
+        if earliest is not None:
+            for key, floor in floors:
+                if earliest < floor:
+                    self._history_left.discard(key)
 
     @staticmethod
     def _time_ms(time):
