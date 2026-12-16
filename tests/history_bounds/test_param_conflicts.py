@@ -177,9 +177,38 @@ def test_conflict_never_touches_ordinary_loading(monkeypatch):
     http = CandleHTTP(bitget_spot(raw), budget=16)
     pool = lti.Indicators('ccxt.bitget', exchange_params={'symbol': 'SOLUSDT'})
     install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', http)
+    # OHLCV hands the same exchange_params to CCXT on both sides of the probe.
+    args = ('ETH/USDT', '1h', f'{day}T00:00', f'{day}T01:00')
+    before = pool.OHLCV(*args)
+    assert len(before) > 0
+    calls = len(http.calls)
+    connection = pool.source_data.sql_bars_cache.sl3base
+    database = list(connection.iterdump())
+    writes = connection.total_changes
     with pytest.raises(LTIExceptionBadParameterValue):
         pool.history_bounds('ETH/USDT', '1h')
-    # OHLCV hands the same exchange_params to CCXT and keeps its own behavior;
-    # here the explicit symbol parameter selects the candle series on the wire.
-    out = pool.OHLCV('ETH/USDT', '1h', f'{day}T00:00', f'{day}T01:00')
-    assert out is not None and len(out) > 0
+    assert len(http.calls) == calls
+    assert connection.total_changes == writes
+    assert list(connection.iterdump()) == database
+    assert pool.OHLCV(*args) == before
+
+def test_ambiguous_selector_does_not_hide_an_explicit_conflict(monkeypatch):
+    pool, log = bitget_gap_pool({'symbol': False, 'granularity': '30min'}, monkeypatch)
+    with pytest.raises(LTIExceptionBadParameterValue, match='granularity=30min.*1h'):
+        pool.history_bounds('ETH/USDT', '1h')
+    assert log == []
+
+
+def test_bitget_native_candle_type_cannot_override_the_trade_series():
+    pool = lti.Indicators('ccxt.bitget', '2024-01-01T00:00', '2024-01-01T02:00',
+                          exchange_params={'kLineType': 'mark'})
+    log = []
+
+    def unexpected(path, query):
+        log.append((path, query))
+        pytest.fail('a conflicting candle type must not reach the transport')
+
+    install_market(pool, 'ETH/USDT:USDT', 'ETHUSDT', 'linear', CandleHTTP(unexpected, budget=3))
+    with pytest.raises(LTIExceptionBadParameterValue, match='kLineType=mark.*trade'):
+        pool.history_bounds('ETH/USDT:USDT', '1h')
+    assert log == []

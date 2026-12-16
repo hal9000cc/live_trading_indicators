@@ -227,34 +227,40 @@ def binary_global_left(probe, timeframe, end):
     if probe.budget is not None:
         probe.budget.widen(binary_search_limit(as_milliseconds(end) // 1000))
 
-    span = timeframe.value
-    right = as_milliseconds(end)
+    first_slot = timeframe.begin_of_tf(EPOCH)
+    if first_slot < EPOCH:
+        first_slot = timeframe.next_bar_time(first_slot)
+    if end < first_slot:
+        return None
+
+    right = end
     while True:
-        left = 0
+        left = first_slot
         while left < right:
-            middle = left + ((right - left) // span // 2) * span
+            midpoint = as_milliseconds(left) + (as_milliseconds(right) - as_milliseconds(left)) // 2
+            middle = max(left, timeframe.begin_of_tf(midpoint))
             half = probe.page(timeframe, left, middle, 1)
             if half is None:
                 return None
             if half:
-                right = middle
+                right = half[0]
             else:
-                left = middle + span
+                left = timeframe.next_bar_time(middle)
 
-        # Pin the candidate at its own slot before settling: an inconsistent
-        # answer during the halving must not leave a boundary on an empty slot.
-        candidate = probe.page(timeframe, right, right, 1)
-        if candidate is None or not candidate:
+        # Pin the candidate independently of the range that located it.
+        if probe.page(timeframe, right, right, 1) != [right]:
             return None
+        if right == EPOCH:
+            return right
 
-        prefix = probe.page(timeframe, EPOCH, right - 1, 1)
+        prefix = probe.page(timeframe, EPOCH, right - ONE_MILLISECOND, 1)
         if prefix is None:
             return None
         if not prefix:
-            return np.datetime64(right, TIME_TYPE_UNIT)
-        # An earlier candle exists: the prefix answer itself locates it and
-        # the candidate is refined below it within the same budget.
-        right = as_milliseconds(prefix[0])
+            logger.debug('History bounds: verified empty full prefix strictly before %s', right)
+            return right
+        # The prefix itself located an earlier candle. Refine within budget.
+        right = prefix[0]
 
 
 def global_left(probe, timeframe, end, capabilities):
@@ -271,7 +277,14 @@ def global_left(probe, timeframe, end, capabilities):
     return binance_global_left(probe, timeframe)
 
 
-def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, capabilities=None):
+def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, capabilities=_ABSENT):
+    # The direct BinanceSource has a native strategy with its own proofs.
+    # An explicit None comes from CCXT and means the market has no declaration.
+    def find_first():
+        if capabilities is _ABSENT:
+            return binance_global_left(probe, timeframe)
+        return global_left(probe, timeframe, end, capabilities)
+
     first_global = cache.get(key, observed_at)
     if begin is not None and first_global is not None and begin < first_global:
         earlier = refuted_floor(probe, timeframe, begin, first_global)
@@ -282,7 +295,7 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
             first_global = None
     if begin is None or first_global is not None:
         if first_global is None:
-            first_global = global_left(probe, timeframe, end, capabilities)
+            first_global = find_first()
             if first_global is None:
                 return UNKNOWN
             cache.put(key, observed_at, first_global)
@@ -308,7 +321,7 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
     if first_page is None or last_page is None:
         return UNKNOWN
     if not last_page:
-        first_global = global_left(probe, timeframe, end, capabilities)
+        first_global = find_first()
         if first_global is not None and end < first_global and first_page == [first_global]:
             cache.put(key, observed_at, first_global)
             return EMPTY
@@ -329,7 +342,7 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
         if before is None or (before and before[0] >= begin):
             return UNKNOWN
         if not before and first_global != first:
-            if global_left(probe, timeframe, end, capabilities) != first:
+            if find_first() != first:
                 return UNKNOWN
             cache.put(key, observed_at, first)
     if last < end:
@@ -363,30 +376,36 @@ def bybit_reverse(probe, timeframe, begin, end, limit):
 def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, limit, capabilities=None):
     floor = cache.get(key, observed_at)
     if begin is None:
-        if floor is None:
+        cold = floor is None
+        if cold:
             if capabilities is None or not capabilities.full_range:
                 return UNKNOWN
             existence = probe.page(timeframe, EPOCH, end, 1)
             if existence is None:
+                logger.debug('Bybit global start unproved: unusable full-scale coverage response')
                 return UNKNOWN
             if not existence:
-                # A correct empty list over the whole scale up to the UTC
-                # cutoff proves absence for the queried window.
-                return EMPTY
+                logger.debug('Bybit global start unproved: no candidate in the full-scale survey')
+                return UNKNOWN
             floor = global_left(probe, timeframe, end, capabilities)
             if floor is None:
                 logger.debug('Bybit global start unproved: the prefix survey on %s '
                              'did not settle coverage of the full scale', timeframe)
                 return UNKNOWN
-            cache.put(key, observed_at, floor)
         if end < floor:
             return EMPTY
         right = probe.page(timeframe, None, timeframe.next_bar_time(end) - ONE_MILLISECOND, 1, descending=True)
-        first = floor
-        if not right and timeframe not in probe.extrema:
-            cache.discard(key)
+        if not right or right[0] < floor:
+            if right or right == []:
+                cache.discard(key)
+            logger.debug('Bybit global bounds unverified: independent right edge unavailable')
             return UNKNOWN
-        return bybit_confirm_tail(probe, timeframe, first, end, limit)
+        result = bybit_confirm_tail(probe, timeframe, floor, end, limit, last=right[0])
+        if result.status == 'known' and cold:
+            cache.put(key, observed_at, floor)
+        if result.status == 'unknown':
+            logger.debug('Bybit global bounds unverified: unproved right edge after tail survey')
+        return result
     if floor is not None and end < floor:
         return EMPTY
     if floor is not None and begin < floor:
@@ -414,7 +433,7 @@ def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, lim
     return bybit_confirm_tail(probe, timeframe, begin, end, limit)
 
 
-def bybit_confirm_tail(probe, timeframe, first, end, limit):
+def bybit_confirm_tail(probe, timeframe, first, end, limit, *, last=None):
     """Keep all native witnesses and examine only the unverified suffix.
 
     Repeating a clipped latest response is not proof that its right edge is
@@ -423,11 +442,12 @@ def bybit_confirm_tail(probe, timeframe, first, end, limit):
     witnessed = probe.extrema.get(timeframe)
     if witnessed is None or witnessed[0] < first or witnessed[1] < first:
         return UNKNOWN
-    last = witnessed[1]
+    if last is None:
+        last = witnessed[1]
     cutoff = timeframe.next_bar_time(end) - ONE_MILLISECOND
     while last < end:
         page = probe.page(timeframe, timeframe.next_bar_time(last), cutoff, limit, descending=True)
         if not page:
             return UNKNOWN
-        last = probe.extrema[timeframe][1]
+        last = page[0]
     return known(first, last) if last == end else UNKNOWN

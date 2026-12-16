@@ -11,6 +11,9 @@ specialized Binance/Bybit spot strategies must keep their own routes.
 """
 
 import copy
+from contextlib import closing
+from pathlib import Path
+import sqlite3
 
 import ccxt
 import numpy as np
@@ -68,13 +71,15 @@ def assert_ccxt_windows(probes, openings):
         assert opening < int(query['endTime']) <= opening + HOUR, query
 
 
-def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch):
+def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch, utc_clock):
     # Bitget spot, one small market, two hourly candles opened 00:00 and
-    # 02:00 two days ago. The request window [00:00, 02:00] asks for the
+    # 02:00 eight days before the fixed clock. The request window [00:00, 02:00] asks for the
     # openings exactly at both interval edges. Each probe carries CCXT's own
     # derived window, so no LTI route model or fabricated bound takes part.
     monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
-    day = recent_day()
+    utc_clock.value = '2026-12-16T15:00:00'
+    monkeypatch.setattr(ccxt.Exchange, 'milliseconds', staticmethod(lambda: ms(utc_clock.value)))
+    day = np.datetime64('2026-12-08', 'D')
     raw = candle_rows(day, (0, 2))
     transport, log = recording_transport(bitget_spot(raw), budget=10)
     pool = bitget_pool(day, 0, 2)
@@ -83,7 +88,11 @@ def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch):
     session = source.exchange.session
     options_before = copy.deepcopy(source.exchange.options)
 
+    cache = pool.source_data.sql_bars_cache
+    assert cache.sl3base.execute('SELECT count(*) FROM quotes').fetchone() == (0,)
+    writes = cache.sl3base.total_changes
     bounds = pool.history_bounds('ETH/USDT', '1h')
+    assert cache.sl3base.total_changes == writes
     probes = candle_probes(log)
     assert_bounds(bounds, 'known', f'{day}T00:00', f'{day}T02:00')
     assert_ccxt_windows(probes, [midnight_ms(day), midnight_ms(day) + 2 * HOUR])
@@ -114,6 +123,20 @@ def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch):
         stamps[window][-1]
     ordinary = candle_probes(log[len(probes):])
     assert ordinary and {sender for _p, _q, sender in ordinary} == {original_id}, log
+
+    database = Path(cache.database_file).resolve()
+    with closing(sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True)) as reader:
+        assert reader.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+        assert reader.execute('SELECT source, symbol, day FROM quotes').fetchall() == [
+            ('ccxt.bitget', 'eth/usdt', int(day.astype('int64'))),
+        ]
+    readback = cache.load_day('ccxt.bitget', 'eth/usdt', lti.Timeframe.t1h, day)
+    slots = np.searchsorted(readback.time, bounds.first_available_time), np.searchsorted(
+        readback.time, bounds.last_available_time)
+    assert list(readback.close[list(slots)]) == [float(raw[0][4]), float(raw[-1][4])]
+    assert len(log) == len(probes) + len(ordinary)
+    print(f'Bitget known {bounds.first_available_time} through {bounds.last_available_time}; '
+          f'fetch bounds={len(probes)}, OHLCV={len(ordinary)}, SQLite readback=2')
 
 
 def test_bitget_right_aligned_neighbour_never_fakes_known(monkeypatch):
@@ -390,3 +413,40 @@ def test_bybit_spot_bounds_keep_the_reverse_witness_walk(ccxt_wire, utc_clock):
                   '2024-02-01T00:00', '2024-02-01T02:00')
     assert all(q.market == 'spot' for q in tape.queries)
     assert len(tape.queries) <= 16
+
+
+def test_stock_price_rejection_survives_the_excluded_edge(monkeypatch):
+    monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
+    day = recent_day()
+    start = midnight_ms(day)
+    raw = candle_rows(day, range(3))
+
+    def stock_candles(path, query):
+        assert path == '/api/v3/market/candles'
+        return {'code': '00000', 'msg': 'success', 'data': [
+            [*map(str, raw[0]), '0', '0'],
+        ]}
+
+    transport, log = recording_transport(stock_candles, budget=4)
+    params = {'price': 'mark', 'until': start - 1}
+    pool = bitget_pool(day, 0, 2, params=params)
+    install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', transport)
+    source = pool.source_data.online_source
+    exchange = source.exchange
+    exchange.market('ETH/USDT')['stock'] = True
+    options_before = copy.deepcopy(exchange.options)
+    session_before = exchange.session
+
+    with pytest.raises(ccxt.BadRequest) as direct:
+        exchange.fetch_ohlcv('ETH/USDT', '1h', start, 1, params)
+    for _ in range(2):
+        with pytest.raises(ccxt.BadRequest) as bounded:
+            pool.history_bounds('ETH/USDT', '1h')
+        assert str(bounded.value) == str(direct.value)
+        assert log == []
+    assert exchange.session is session_before
+    assert exchange.options == options_before
+    assert source.exchange_params == params
+    rows = exchange.fetch_ohlcv('ETH/USDT', '1h', start, 1)
+    assert [row[0] for row in rows] == [start]
+    assert len(log) == 1 and log[0][0] == id(transport)

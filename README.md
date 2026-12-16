@@ -57,10 +57,11 @@ present on disk are left untouched and may be removed by the user.
 - **CCI default.** You can now omit `period` to use 20 bars. In 2.0.0, `period` was required.
 - **Simplified CCXT history bounds.** [`history_bounds()`](#finding-the-available-history) now trusts
   the normalized `fetch_ohlcv` result of any CCXT exchange instead of re-checking routes and raw bodies.
-  The limit counts `exchange.fetch` calls per bounds operation, market discovery and CCXT retries included,
-  while redirect hops inside one fetch are not counted. A Bybit Spot global start is proven with a single
-  empty survey of the whole scale below the candidate. On a dense right-aligned endpoint, a point probe
-  can now honestly return `unknown` where an older release confirmed the edge.
+  The base limit is 16 `exchange.fetch` calls per strategy, including market discovery and CCXT retries.
+  Global binary search uses a limit sized for the full range on a one-second grid. HTTP redirects inside
+  one fetch can increase the number of HTTP sends. Bybit Spot checks the entire period before the first
+  candle and verifies the right edge separately. A point probe on a dense right-aligned endpoint can
+  return `unknown` when CCXT returns a neighbouring candle.
 - **Package metadata.** The package declares `MIT` using SPDX and includes the license file.
   PyPI links to notebooks and guides now point directly to GitHub.
 - **Breaking changes since 2.0.0**
@@ -183,9 +184,10 @@ absence) and `unknown` (insufficient evidence). The method uses the original
 pool dates, with an inclusive end. With no dates it probes all available
 history. Set `with_incomplete_bar=True` to include the current candle when
 observed. The method leaves the OHLCV window and quote cache untouched.
-For CCXT sources it trusts the normalized `fetch_ohlcv` result and limits each
-call by a budget of `exchange.fetch` requests; a request whose exchange
-parameters contradict the asked symbol or timeframe raises instead of probing.
+Generic CCXT bounds use normalized `fetch_ohlcv` results and count
+`exchange.fetch` calls against the strategy budget. Source errors remain
+visible. Explicit exchange parameters that conflict with the requested symbol
+or timeframe raise `LTIExceptionBadParameterValue`.
 See the [proof rules and smoke checks](https://github.com/hal9000cc/live_trading_indicators/blob/main/docs/testing/history-bounds.md).
 
 ### Export in pandas dataframe

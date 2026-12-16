@@ -288,3 +288,31 @@ def test_bybit_binary_search_refuses_one_past_the_formula_limit(utc_clock, monke
     # The last allowed fetch completed and one past the limit never started.
     assert len(klines) == limit, klines
     assert pool.source_data.online_source._history_left._entries == {}
+
+
+@pytest.mark.parametrize('pages,status', [(16, 'known'), (17, 'unknown')])
+def test_warm_kraken_pagination_shares_budget(monkeypatch, pages, status):
+    from adapters.test_pagination_http import install_market
+
+    opening = '2024-01-01T00:00'
+    instant = ms(opening)
+    hour = 3_600_000
+    monkeypatch.setattr(ccxt.kraken, 'enableRateLimit', False)
+    monkeypatch.setattr(ccxt.kraken, 'milliseconds', staticmethod(lambda: instant + 100 * hour))
+
+    def respond(path, query):
+        assert path == '/0/public/OHLC'
+        return {'error': [], 'result': {'XETHZUSD': [
+            [instant // 1000, '100', '104', '98', '102', '102', '7', 1],
+        ]}}
+
+    events = []
+    transport = make_tape(lambda path, query: (200, None, respond(path, query)), events.append)
+    pool = lti.Indicators('ccxt.kraken', opening, opening,
+                          exchange_params={'paginate': True, 'paginationCalls': pages,
+                                           'until': instant + pages * hour, 'maxEntriesPerRequest': 1})
+    install_market(pool, 'ETH/USD', 'XETHZUSD', 'spot', transport)
+    assert_bounds(pool.history_bounds('ETH/USD', '1h'), status,
+                  opening if status == 'known' else None, opening if status == 'known' else None)
+    assert len(events) == 16
+    assert all(event['sender'] != id(transport) for event in events)

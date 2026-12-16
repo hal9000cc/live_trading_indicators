@@ -272,3 +272,23 @@ def test_bybit_global_epoch_witness_is_verified_and_cached(ccxt_wire, utc_clock)
     repeat = tape.queries[len(first_probe):]
     assert 0 < len(repeat) < len(first_probe)
     assert all(q.timeframe == '1h' for q in repeat)
+
+
+def test_bybit_declared_window_cap_cannot_prove_the_global_prefix(ccxt_wire, utc_clock, monkeypatch):
+    from live_trading_indicators.datasources.ccxt_capabilities import (
+        HISTORY_CAPABILITIES, HistoryCapabilities, SelectionOrder,
+    )
+
+    utc_clock.value = '2024-02-06T06:30'
+    tape = ccxt_wire['bybit']
+    first, last = '2024-02-05T06:00', '2024-02-06T05:00'
+    tape.put('spot', 'BTCUSDT', '1h', [candle(first), candle(last)])
+    monkeypatch.setitem(HISTORY_CAPABILITIES, ('bybit', 'spot'), HistoryCapabilities(False, SelectionOrder.BACKWARD))
+    pool = lti.Indicators('ccxt.bybit')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+    assert tape.queries == []
+    assert pool.source_data.online_source._history_left._entries == {}
+
+    monkeypatch.setitem(HISTORY_CAPABILITIES, ('bybit', 'spot'), HistoryCapabilities(True, SelectionOrder.BACKWARD))
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', first, last)
+    assert any(q.start == 0 and q.end == ms(first) - 1 for q in tape.queries)

@@ -1,7 +1,7 @@
 """Declared per-market CCXT candle capabilities used by the global bounds search.
 
 Each entry describes how one exchange market behaves at the public CCXT
-boundary. The table is a maintained declaration, verified offline with
+boundary. The table is a maintained declaration, checked with
 ``tools/testing/check_ccxt_capabilities.py`` when CCXT is updated or a release
 is prepared; ordinary ``history_bounds`` calls never probe the network to
 discover these values, and the SQLite schema does not store them.

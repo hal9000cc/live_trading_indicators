@@ -88,11 +88,11 @@ def test_bybit_global_truncated_retention_proves_the_visible_start(ccxt_wire, ut
     assert any(q.start == 0 and q.end == ms(FIRST) - 1 for q in tape.queries), tape.queries
 
 
-def test_bybit_global_empty_full_scale_is_empty(ccxt_wire, utc_clock):    # A correct empty list for the whole scale up to the UTC cutoff proves
-    # absence for the queried window, with no candidate stored.
+def test_bybit_global_empty_full_scale_has_no_candidate(ccxt_wire, utc_clock):
+    # The Bybit start rule needs a candle as well as an empty preceding interval.
     pool, tape = bybit_global_pool(ccxt_wire, utc_clock,
                                    [candle('2024-03-01T00:00'), candle('2024-03-01T01:00')])
-    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'empty')
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
     assert pool.source_data.online_source._history_left._entries == {}
 
 
@@ -219,3 +219,51 @@ def test_bybit_bounded_query_refutes_the_seeded_floor(ccxt_wire, utc_clock):
     assert source._history_left._entries == {}
     assert any(q.start == ms('2022-01-01') and q.end == ms(FIRST) - 1
                for q in tape.queries), tape.queries
+
+    result = source.history_bounds('BTC/USDT', Timeframe.t1h, None,
+                                   np.datetime64(FIRST, 'ms'),
+                                   observed_at=np.datetime64('2024-03-01T00:00', 'ms'),
+                                   series=Timeframe.t1h)
+    assert_bounds(result, 'known', '2022-01-01T07:00', FIRST)
+    assert any(q.start == 0 and q.end == ms('2022-01-01T07:00') - 1 for q in tape.queries)
+
+
+@pytest.mark.parametrize('raw_fault', ['wrong-symbol', 'missing-list', 'filtered-row', 'wrong-category'])
+def test_bybit_invalid_prefix_response_cannot_prove_empty(ccxt_wire, utc_clock, monkeypatch, raw_fault):
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock)
+    exchange = pool.source_data.online_source.exchange
+    request = exchange.publicGetV5MarketKline
+
+    def prefix(args):
+        response = request(args)
+        if args.get('start') != 0 or args.get('end') != ms(FIRST) - 1:
+            return response
+        result = response['result']
+        assert result['list'] == []
+        if raw_fault == 'wrong-symbol':
+            result['symbol'] = 'ETHUSDT'
+        elif raw_fault == 'wrong-category':
+            result['category'] = 'linear'
+        elif raw_fault == 'missing-list':
+            del result['list']
+        else:
+            result['list'] = [candle(FIRST)]
+        return response
+
+    monkeypatch.setattr(exchange, 'publicGetV5MarketKline', prefix)
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+    assert any(q.start == 0 and q.end == ms(FIRST) - 1 for q in tape.queries)
+    assert pool.source_data.online_source._history_left._entries == {}
+
+
+def test_bybit_prefix_and_existing_right_witness_cannot_skip_native_right(ccxt_wire, utc_clock):
+    pool, tape = bybit_global_pool(ccxt_wire, utc_clock)
+
+    def inconsistent(query, rows):
+        if query.start is None:  # Initial wide page sees RIGHT; the native right page does not.
+            return []
+
+    tape.response_override = inconsistent
+    assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+    assert pool.source_data.online_source._history_left._entries == {}
+    assert any(q.start is None for q in tape.queries)

@@ -47,25 +47,6 @@ def answers(start, end, **overrides):
     return entry
 
 
-def forward_pair(exchange, market):
-    # The limit=1 page anchors at the left edge and the opposite extreme is
-    # also reachable: full range, forward order.
-    return {'exchange': exchange, 'market': market, 'responses': [
-        answers(START, END, rows=[row(START)]),
-        answers(START, START + TF - 1, rows=[row(START)]),
-        answers(END, END + TF - 1, rows=[row(END)]),
-    ]}
-
-
-def backward_pair(exchange, market, *, left_rows):
-    # The page anchors at the right edge; the left extreme decides coverage.
-    return {'exchange': exchange, 'market': market, 'responses': [
-        answers(START, END, rows=[row(END)]),
-        answers(START, START + TF - 1, rows=left_rows),
-        answers(END, END + TF - 1, rows=[row(END)]),
-    ]}
-
-
 def write_tape(tmp_path, pairs):
     tape = tmp_path / 'observations.json'
     tape.write_text(json.dumps({'pairs': pairs}), encoding='utf-8')
@@ -83,21 +64,28 @@ def results_by_key(report):
 
 
 def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys):
+    partial = sparse_pair('okx', 'forward', clip='near')
+    timeout = sparse_pair('gate', 'backward')
+    last_probe = next(entry for entry in timeout['responses']
+                      if entry['start'] == END and entry['end'] == 2 * END - START + TF)
+    last_probe.update(error='timeout', message='controlled offline')
     pairs = [
-        backward_pair('bybit', 'spot', left_rows=[row(START)]),   # matches the table
-        forward_pair('kucoin', 'spot'),                           # proven, not declared
-        backward_pair('binance', 'spot', left_rows=[row(START)]),  # contradicts the table
-        {'exchange': 'okx', 'market': 'spot', 'responses': [       # order seen, coverage open
-            answers(START, END, rows=[row(START)]),
-            answers(START, START + TF - 1, rows=[row(START)]),
-        ]},
-        {'exchange': 'gate', 'market': 'spot', 'responses': [
-            answers(START, END, error='timeout', message='controlled offline')]},
+        sparse_pair('bybit', 'backward'),
+        sparse_pair('kucoin', 'forward'),
+        sparse_pair('binance', 'backward'),
+        partial,
+        timeout,
+        sparse_pair('huobi', 'backward', clip='interior'),
         {'exchange': 'bitget', 'market': 'spot', 'responses': [
-            answers(START, END, rows=[]),
-            answers(START, START + TF - 1, rows=[]),
-            answers(END, END + TF - 1, rows=[])]},
-        backward_pair('huobi', 'spot', left_rows=[]),              # proven full_range False
+            answers(label, label + TF - 1, rows=[])
+            for label in (START, START + TF, END - TF, END)]},
+        {'exchange': 'unsupported', 'market': 'spot', 'responses': [
+            answers(START, START + TF - 1, error='unsupported')]},
+        {'exchange': 'disconnected', 'market': 'spot', 'responses': [
+            answers(START, START + TF - 1, error='connection_error')]},
+        {'exchange': 'exchange-fail', 'market': 'spot', 'responses': [
+            answers(START, START + TF - 1, error='exchange_error')]},
+        {'exchange': 'missing', 'market': 'spot', 'responses': []},
     ]
     code, report = run_checker(tmp_path, pairs)
     console = capsys.readouterr().out
@@ -120,6 +108,8 @@ def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys):
     assert got[('gate', 'spot')]['comparison'] == 'UNVERIFIED'
     assert got[('gate', 'spot')]['status'] == 'timeout'
     assert 'controlled offline' in got[('gate', 'spot')]['error']
+    assert got[('gate', 'spot')]['order'] == 'backward'
+    assert got[('gate', 'spot')]['full_range'] is None
     assert got[('bitget', 'spot')]['status'] == 'insufficient_data'
     assert got[('bitget', 'spot')]['comparison'] == 'UNVERIFIED'
     # false stays distinct from null: the proven uncovered backward route.
@@ -130,13 +120,24 @@ def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys):
     assert len(report['results']) == len(pairs)
     for key, entry in got.items():
         assert entry['exchange'] == key[0] and entry['market'] == key[1]
-    assert 'UNCHANGED' in console and 'NEW' in console and 'UNVERIFIED' in console
+    assert {entry['status'] for entry in got.values()} == {
+        'ok', 'partial', 'unknown', 'insufficient_data', 'unsupported',
+        'timeout', 'connection_error', 'exchange_error',
+    }
+    for line, entry in zip(console.splitlines()[1:1 + len(pairs)], report['results'], strict=True):
+        columns = ('exchange', 'market', 'full_range', 'order', 'status', 'comparison', 'error')
+        assert line.strip().split(maxsplit=6) == [str(entry[name]) for name in columns]
+        if entry['status'] != 'ok':
+            assert entry['error'] and entry['comparison'] == 'UNVERIFIED'
+    fragment = checker.build_fragment(report['results'])
+    assert console.endswith(fragment)
+    assert 'gate' not in fragment and 'okx' not in fragment
 
 
 def test_unanswered_probes_never_propose_table_code(tmp_path, capsys):
     pairs = [
         {'exchange': 'netcoins', 'market': 'spot', 'responses': []},
-        backward_pair('provenplace', 'spot', left_rows=[row(START)]),
+        sparse_pair('provenplace', 'backward'),
     ]
     _code, report = run_checker(tmp_path, pairs)
     capsys.readouterr()
@@ -153,15 +154,24 @@ def test_unanswered_probes_never_propose_table_code(tmp_path, capsys):
 
 
 def test_fragment_is_valid_python_and_deterministic(tmp_path, capsys):
-    pairs = [forward_pair('kucoin', 'spot'),
-             backward_pair('binance', 'spot', left_rows=[row(START)]),
-             backward_pair('huobi', 'spot', left_rows=[]),
-             backward_pair('bybit', 'spot', left_rows=[row(START)])]
+    pairs = [sparse_pair("ku'coin", 'forward'),
+             sparse_pair('binance', 'backward'),
+             sparse_pair('huobi', 'backward', clip='interior'),
+             sparse_pair('bybit', 'backward')]
     run_checker(tmp_path, pairs)
     report = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
     first = checker.build_fragment(report['results'])
-    run_checker(tmp_path, pairs)
-    report = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
+    before = (tmp_path / 'report.json').read_bytes()
+    first_console = capsys.readouterr().out
+    run_checker(tmp_path, list(reversed(pairs)))
+    after = (tmp_path / 'report.json').read_bytes()
+    assert before == after
+    assert capsys.readouterr().out == first_console
+
+    def reject_constant(value):
+        pytest.fail(f'non-JSON constant: {value}')
+
+    report = json.loads(after, parse_constant=reject_constant)
     second = checker.build_fragment(report['results'])
     capsys.readouterr()
 
@@ -170,22 +180,24 @@ def test_fragment_is_valid_python_and_deterministic(tmp_path, capsys):
     tree = ast.parse('HISTORY_CAPABILITIES = {\n' + '\n'.join(entries) + '\n}')
     assigned = tree.body[0]
     assert isinstance(assigned, ast.Assign) and len(assigned.value.keys) == 3
-    for key, value in zip(assigned.value.keys, assigned.value.values):
-        exchange, market = ast.literal_eval(key)
+    keys = set()
+    for key, value in zip(assigned.value.keys, assigned.value.values, strict=True):
+        keys.add(ast.literal_eval(key))
+        assert value.func.id == 'HistoryCapabilities'
         fields = {keyword.arg: keyword.value for keyword in value.keywords}
         assert isinstance(fields['full_range'], ast.Constant)
         assert (isinstance(fields['order'].value, ast.Name)
                 and fields['order'].attr in ('FORWARD', 'BACKWARD'))
         assert fields['order'].value.id == 'SelectionOrder'
         # Only proven NEW/CHANGED rows may appear; the UNCHANGED bybit not.
-        assert (exchange, market) in {('kucoin', 'spot'), ('binance', 'spot'),
-                                      ('huobi', 'spot')}
+    assert keys == {("ku'coin", 'spot'), ('binance', 'spot'), ('huobi', 'spot')}
 
 
 def test_the_checker_never_touches_the_table(tmp_path, capsys):
     before = dict(HISTORY_CAPABILITIES)
-    run_checker(tmp_path, [forward_pair('binance', 'spot')])
-    capsys.readouterr()
+    _, report = run_checker(tmp_path, [sparse_pair('binance', 'forward')])
+    assert 'no changes proposed' in capsys.readouterr().out
+    assert checker.build_fragment(report['results']) is None
     assert HISTORY_CAPABILITIES == before
 
 
@@ -193,8 +205,8 @@ def test_module_source_bytes_are_stable_across_a_run(tmp_path, capsys):
     module_path = (REPO_ROOT / 'src' / 'live_trading_indicators' / 'datasources' /
                    'ccxt_capabilities.py')
     before = module_path.read_bytes()
-    run_checker(tmp_path, [forward_pair('kucoin', 'spot'),
-                           backward_pair('bybit', 'spot', left_rows=[row(START)])])
+    run_checker(tmp_path, [sparse_pair('kucoin', 'forward'),
+                           sparse_pair('bybit', 'backward')])
     capsys.readouterr()
     assert module_path.read_bytes() == before
 
@@ -224,7 +236,7 @@ def test_tape_entries_answer_only_their_own_window(tmp_path, capsys):
     assert entry['status'] == 'unknown'
     assert entry['order'] is None
     assert entry['full_range'] is None
-    assert any('neither surveyed extreme' in note for note in entry['notes']), entry['notes']
+    assert 'missing or invalid' in entry['error'], entry
 
 
 def test_help_runs_without_any_mode_target(capsys):
@@ -249,3 +261,92 @@ def test_pattern_guards_only_the_expected_spellings():
                 checker.load_tape(Path(handle.name))
         finally:
             Path(handle.name).unlink(missing_ok=True)
+
+
+def sparse_pair(exchange, order, *, clip=None):
+    openings = [START, START + TF, END - TF, END]
+    middle = (START + END) // (2 * TF) * TF
+    if clip == 'interior':
+        openings.append(middle)
+    response = []
+    windows = [(label, label + TF - 1) for label in openings[:4]]
+    windows += [(START, START + 2 * TF - 1), (END - TF, END + TF - 1)]
+    windows += [(START, END), (START + 2 * TF, END), (START, END - 2 * TF)]
+    span = END - START
+    windows += [(START - span, START), (START - span - TF, START),
+                (END, END + span), (END, END + span + TF)]
+    for start, end in windows:
+        visible = [label for label in openings if start <= label <= end]
+        if end - start > 10 * TF:
+            if clip == 'near':
+                visible = [label for label in visible if
+                           (label < start + 10 * TF if order == 'forward' else label > end - 10 * TF)]
+            elif clip == 'almost-wide':
+                visible = [label for label in visible if
+                           (label < start + span if order == 'forward' else label > end - span)]
+            elif clip == 'interior':
+                visible = [label for label in visible if label == middle]
+        visible.sort(reverse=order == 'backward')
+        response.append(answers(start, end, rows=[row(label) for label in visible[:1]]))
+    if clip == 'interior':
+        response.append(answers(middle, middle + TF - 1, rows=[row(middle)]))
+    return {'exchange': exchange, 'market': 'spot', 'responses': response}
+
+
+@pytest.mark.parametrize('order', ['forward', 'backward'])
+def test_exact_extremes_cannot_distinguish_full_and_clipped_windows(tmp_path, capsys, order):
+    full = sparse_pair('full', order)
+    clipped = sparse_pair('clipped', order, clip='near')
+    witnesses = [(START, END), (START, START + TF - 1), (END, END + TF - 1)]
+    for start, end in witnesses:
+        def reply(pair):
+            return next(entry['rows'] for entry in pair['responses']
+                        if (entry['start'], entry['end']) == (start, end))
+        assert reply(full) == reply(clipped)
+
+    almost_wide = sparse_pair('almost-wide', order, clip='almost-wide')
+    _, report = run_checker(tmp_path, [full, clipped, almost_wide])
+    capsys.readouterr()
+    got = results_by_key(report)
+    assert (got['full', 'spot']['full_range'], got['full', 'spot']['order'],
+            got['full', 'spot']['comparison']) == (True, order, 'NEW')
+    assert (got['clipped', 'spot']['full_range'], got['clipped', 'spot']['order'],
+            got['clipped', 'spot']['status']) == (None, order, 'partial')
+    assert got['clipped', 'spot']['comparison'] == 'UNVERIFIED'
+    assert (got['almost-wide', 'spot']['full_range'], got['almost-wide', 'spot']['order'],
+            got['almost-wide', 'spot']['status']) == (None, order, 'partial')
+
+
+def test_one_candle_cannot_confirm_either_axis(tmp_path, capsys):
+    pair = {'exchange': 'one', 'market': 'spot', 'responses': [
+        answers(START, END, rows=[row(START)]),
+        answers(START, START + TF - 1, rows=[row(START)]),
+        answers(END, END + TF - 1, rows=[]),
+    ]}
+    _, report = run_checker(tmp_path, [pair])
+    capsys.readouterr()
+    entry, = report['results']
+    assert entry['full_range'] is None and entry['order'] is None, entry
+    assert entry['comparison'] == 'UNVERIFIED'
+    assert checker.build_fragment(report['results']) is None
+
+
+@pytest.mark.parametrize('bad_wide', [
+    None,
+    [],
+    [[START, 1, 'nan', 1, 1, 0]],
+    [row(START), row(START)],
+    [row(START), row(END)],
+    [row(END + TF)],                         # out of window
+    [row(END)],                              # contradicts both short controls
+])
+def test_bad_wide_page_preserves_only_independent_order(tmp_path, capsys, bad_wide):
+    pair = sparse_pair('broken', 'forward')
+    wide = next(entry for entry in pair['responses'] if (entry['start'], entry['end']) == (START, END))
+    wide['rows'] = bad_wide
+    _, report = run_checker(tmp_path, [pair])
+    capsys.readouterr()
+    entry, = report['results']
+    assert (entry['full_range'], entry['order'], entry['status']) == (None, 'forward', 'partial')
+    assert entry['comparison'] == 'UNVERIFIED'
+    assert checker.build_fragment(report['results']) is None

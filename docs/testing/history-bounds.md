@@ -48,13 +48,13 @@ timeframe: an existence probe over `[epoch, cutoff]` first, then halvings of
 because every survey answers for a full interval. The right edge is always
 confirmed by independent backward observations.
 
-A boundary belongs to the candles the API can reach at check time. A correctly
-empty full-scale survey cannot distinguish absent history from quotes the API
-does not serve yet or any more, so a truncated-retention endpoint legitimately
-starts the visible history at its oldest servable candle.
-
-An unusable survey answers nothing: the search converges no further, the result
-is `unknown` and no unconfirmed date is stored. A bounded window that reaches
+The boundary describes the candles the API makes available at check time.
+Normal retention may hide older quotes. An empty list can establish the prefix
+only when the market's declared capability covers the full window, the API
+reports success, and the raw list belongs to the requested instrument and
+market. A known window cap, unusable response or missing candidate leaves the
+result `unknown`. Bybit stores a newly proven start after independently
+confirming the right edge. A bounded window that reaches
 behind a cached start and finds an earlier candle removes the disproved entry
 without installing a new label; a finding inside a bounded window never caches
 a global floor.
@@ -75,10 +75,13 @@ repeats below a single fetch are not counted. A refused call never starts.
   UTC cutoff. A 50-year span needs 38; a range of 2^31 seconds allows 38 and
   2^31 + 1 allows 39. Already-spent calls count against the raised limit; the
   base budget is never added on top.
-* Exhaustion answers `unknown` with a logged reason and stores nothing.
+* A strategy that runs out of budget returns `unknown` and logs the cutoff.
+  It leaves any unproven start out of the cache.
 
 A bounded synthetic result examines at most four pairs of endpoint periods,
-with up to three strategies per step. Binance uses the configured
+with up to three strategy calls per step and up to 16 fetches for each bounded
+CCXT strategy call. A synthetic call that starts from global bounds uses the
+applicable global strategy budget first. Binance uses the configured
 `request_timeout`; ordinary public CCXT Spot methods use the CCXT client's
 timeout. Bybit requests up to 1000 candles per page, subject to the source
 limit.
@@ -95,8 +98,8 @@ probe the network to discover these values, and the SQLite schema stores none
 of them. A missing entry keeps the global start unproven while bounded windows
 stay provable.
 
-The table is verified offline with `tools/testing/check_ccxt_capabilities.py`
-when CCXT is updated or a release is prepared:
+Use `tools/testing/check_ccxt_capabilities.py` during CCXT upgrades or release
+preparation. Local transcript replay also works offline.
 
 ```bash
 python tools/testing/check_ccxt_capabilities.py --help
@@ -104,13 +107,25 @@ python tools/testing/check_ccxt_capabilities.py --tape observations.json
 python tools/testing/check_ccxt_capabilities.py --network --pair kucoin:spot
 ```
 
-`--tape` replays a controlled local transcript that answers the checker's own
-probe windows; unanswered queries stay undetermined and are never guessed.
-`--network` is the explicit live mode and is never implied. Both modes print a
-console table and can write a strict JSON report with `--json PATH`, including
-the measured `ccxt_version`. Fully proven `NEW` and `CHANGED` pairs also
-produce a deterministic Python fragment for a manual merge; the checker never
-edits or executes the table itself.
+`--tape` accepts a JSON object with a `pairs` array. Each pair supplies
+`exchange`, `market` and `responses`. Each response supplies the exact
+`start` and `end` in UTC milliseconds, `limit` (defaults to 1), and
+`rows` or an `error` status. The checker uses short windows at both ends
+with two distinct candle openings each to measure which edge wins with
+`limit=1`. Shifting each end of the wide query removes competing candles.
+A positive observation at the far end of an equally wide or wider window
+demonstrates reach across the tested span. Stable interior selection that
+excludes independently observed candles on both sides can show clipping.
+Empty, malformed and ambiguous observations can leave coverage unverified even
+when the short controls establish order. The result applies to the tested
+market, timeframe and windows.
+
+`--network` enables live observations explicitly. Both modes print a table
+and accept `--json PATH` for a strict report with `ccxt_version` and
+`results`. In the report, `null` means unmeasured. Use the diagnostics to
+review partial or failed comparisons. Review the deterministic Python fragment
+and copy only the confirmed `NEW` and `CHANGED` entries into
+`HISTORY_CAPABILITIES` by hand. The checker leaves the table unchanged.
 
 ### Conflicting exchange parameters
 

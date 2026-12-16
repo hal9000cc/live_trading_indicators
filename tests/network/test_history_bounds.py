@@ -201,6 +201,8 @@ def test_bybit_global_start_is_proven_or_unknown(run_probe, caplog, request):
         assert any(args.get('category') == ['spot'] and args.get('interval') == ['60']
                    and args.get('start') == ['0'] and 'end' in args
                    and int(args['end'][0]) == first_ms - 1 for args in kline), kline
+        assert any('verified empty full prefix strictly before' in record.getMessage()
+                   for record in caplog.records)
         assert result.last_available_time is not None
         assert any('start' not in args or int(args.get('start', ['0'])[0]) > first_ms
                    for args in kline if args.get('category') == ['spot']), kline

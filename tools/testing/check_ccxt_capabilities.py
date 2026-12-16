@@ -35,6 +35,7 @@ merge into the dictionary; the script never applies or executes it.
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -43,12 +44,9 @@ import ccxt
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 
 from live_trading_indicators.datasources.ccxt_capabilities import (  # noqa: E402
-    HISTORY_CAPABILITIES, HistoryCapabilities, SelectionOrder)
+    HISTORY_CAPABILITIES)
 
-# The three control intervals. Both extremes are surveyed on their own so one
-# served candle never decides both characteristics; the wide interval decides
-# the anchor together with the extremes it must agree with.
-WINDOW_START = 1_577_836_800_000  # 2020-01-01T00:00 UTC
+WINDOW_START = 1_640_995_200_000  # 2022-01-01T00:00 UTC
 WINDOW_END = 1_704_067_200_000  # 2024-01-01T00:00 UTC
 DEFAULT_TIMEFRAME = '1h'
 DEFAULT_TIMEFRAME_MS = 3_600_000
@@ -57,6 +55,7 @@ OK, PARTIAL, UNKNOWN = 'ok', 'partial', 'unknown'
 UNSUPPORTED, TIMEOUT, CONNECTION_ERROR, EXCHANGE_ERROR = ('unsupported', 'timeout',
                                                           'connection_error', 'exchange_error')
 INSUFFICIENT_DATA = 'insufficient_data'
+FAILURE_STATUSES = {UNSUPPORTED, TIMEOUT, CONNECTION_ERROR, EXCHANGE_ERROR}
 
 
 class ProbeFailure(Exception):
@@ -79,43 +78,60 @@ class TapeClient:
         if entry is None:
             return None  # no answer, never an invented one
         if 'error' in entry:
-            raise ProbeFailure(entry['error'], entry.get('message', entry['error']))
-        rows = entry.get('rows')
-        if rows is None:
-            return None  # an absent list is not a correct empty list
-        try:
-            return [[float(field) for field in row[:6]] for row in rows]
-        except (TypeError, ValueError):
-            return None  # a malformed transcript answers nothing
+            kind = entry['error']
+            if kind not in FAILURE_STATUSES:
+                raise ProbeFailure(UNKNOWN, f'invalid tape error status: {kind}')
+            raise ProbeFailure(kind, entry.get('message') or kind)
+        return entry.get('rows')
+
+
+def _failure(error):
+    if isinstance(error, ccxt.RequestTimeout):
+        kind = TIMEOUT
+    elif isinstance(error, ccxt.NotSupported):
+        kind = UNSUPPORTED
+    elif isinstance(error, ccxt.NetworkError):
+        kind = CONNECTION_ERROR
+    else:
+        kind = EXCHANGE_ERROR
+    return ProbeFailure(kind, str(error) or type(error).__name__)
 
 
 class LiveClient:
     """Explicit live observations through the public CCXT boundary."""
 
     def __init__(self, exchange_id, market_type):
-        client = getattr(ccxt, exchange_id)()
-        client.load_markets()
+        self.exchange_id = exchange_id
+        self.market_type = market_type
+        self.client = None
         self.symbol = None
-        for symbol, market in client.markets.items():
-            if market.get('type') == market_type:
-                self.symbol = symbol
-                break
-        if self.symbol is None:
-            raise ProbeFailure(UNSUPPORTED, f'no {market_type} market on {exchange_id}')
-        if not getattr(client.has, 'fetchOHLCV', False):
-            raise ProbeFailure(UNSUPPORTED, f'{exchange_id} has no fetchOHLCV')
-        self.client = client
+
+    def _open(self):
+        exchange_class = getattr(ccxt, self.exchange_id, None)
+        if exchange_class is None:
+            raise ProbeFailure(UNSUPPORTED, f'unknown CCXT exchange {self.exchange_id}')
+        self.client = exchange_class()
+        if not self.client.has.get('fetchOHLCV'):
+            raise ProbeFailure(UNSUPPORTED, f'{self.exchange_id} has no fetchOHLCV')
+        markets = self.client.load_markets()
+        symbols = sorted(symbol for symbol, market in markets.items()
+                         if market.get('type') == self.market_type)
+        if not symbols:
+            raise ProbeFailure(UNSUPPORTED, f'no {self.market_type} market on {self.exchange_id}')
+        self.symbol = 'BTC/USDT' if 'BTC/USDT' in symbols else symbols[0]
 
     def fetch_ohlcv(self, timeframe_ms, start, end, limit):
         try:
+            if self.client is None:
+                self._open()
             return self.client.fetch_ohlcv(self.symbol, str_timeframe(timeframe_ms), start, limit,
-                                           params={'until': end})
-        except ccxt.Timeout as error:
-            raise ProbeFailure(TIMEOUT, str(error)) from error
-        except ccxt.NetworkError as error:
-            raise ProbeFailure(CONNECTION_ERROR, str(error)) from error
-        except ccxt.ExchangeError as error:
-            raise ProbeFailure(EXCHANGE_ERROR, str(error)) from error
+                                          params={'until': end})
+        except ccxt.BaseError as error:
+            raise _failure(error) from error
+
+    def close(self):
+        if self.client is not None:
+            self.client.close()
 
 
 def str_timeframe(timeframe_ms):
@@ -125,77 +141,90 @@ def str_timeframe(timeframe_ms):
 
 def _candles(client, timeframe_ms, start, end):
     rows = client.fetch_ohlcv(timeframe_ms, start, end, 1)
-    if rows is None:
+    if not isinstance(rows, (list, tuple)) or len(rows) > 1:
         return None
-    openings = []
-    for row in rows:
-        try:
-            stamp = int(row[0])
-            prices = [float(field) for field in row[1:5]]
-        except (TypeError, ValueError, IndexError):
-            continue
-        if start <= stamp <= end and all(price > 0 for price in prices):
-            openings.append(stamp)
-    return sorted(openings)
+    if not rows:
+        return ()
+    row = rows[0]
+    if not isinstance(row, (list, tuple)) or len(row) < 6:
+        return None
+    try:
+        if isinstance(row[0], bool):
+            return None
+        stamp = int(row[0])
+        if float(row[0]) != stamp:
+            return None
+        opening, high, low, close, volume = values = [float(field) for field in row[1:6]]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if (not start <= stamp <= end or stamp % timeframe_ms
+            or not all(map(math.isfinite, values)) or low <= 0 or volume < 0
+            or high < max(opening, close) or low > min(opening, close)):
+        return None
+    return (stamp,)
 
 
 def measure_pair(pair):
-    """Derive (full_range, order, status, error, notes) without consulting the table.
-
-    The wide page is the anchor candidate; the two extreme windows show which
-    openings the route can actually reach. One served candle or one empty
-    answer never decides both characteristics, and contradictory or missing
-    data stays undetermined instead of becoming a confirmation.
-    """
-    timeframe_ms = int(pair.get('timeframe_ms', DEFAULT_TIMEFRAME_MS))
+    """Measure edge selection on short controls and reach on shifted wide windows."""
+    step = int(pair.get('timeframe_ms', DEFAULT_TIMEFRAME_MS))
+    start, end = WINDOW_START, WINDOW_END
+    left = (start, start + step)
+    right = (end - step, end)
+    if step <= 0 or start % step or end % step or left[1] >= right[0]:
+        return None, None, UNKNOWN, 'control windows do not fit this timeframe'
     client = pair['client']
-    notes = []
+    order = None
+
+    def query(begin, cutoff):
+        return _candles(client, step, begin, cutoff)
 
     try:
-        wide = _candles(client, timeframe_ms, WINDOW_START, WINDOW_END)
+        pins = [query(stamp, stamp + step - 1) for stamp in (*left, *right)]
+        if any(pin is None for pin in pins):
+            return None, None, UNKNOWN, 'missing or invalid candle response in a control window'
+        if any(not pin for pin in pins):
+            return None, None, INSUFFICIENT_DATA, 'the short controls need two distinct candles at each end'
+
+        picks = query(left[0], left[1] + step - 1), query(right[0], right[1] + step - 1)
+        if picks == ((left[0],), (right[0],)):
+            order = 'forward'
+        elif picks == ((left[1],), (right[1],)):
+            order = 'backward'
+        else:
+            return None, None, UNKNOWN, 'the short controls disagree or did not return valid candles'
+
+        wide = query(start, end)
+        from_left = query(start, end - 2 * step)
+        from_right = query(start + 2 * step, end)
+        left_pick = (left[0] if order == 'forward' else left[1],)
+        right_pick = (right[0] if order == 'forward' else right[1],)
+        expected = left_pick if order == 'forward' else right_pick
+
+        # Removing the near cohort forces a limit=1 request to find the far
+        # cohort across the gap. A point query at that far edge cannot do this.
+        if (wide, from_left, from_right) == (expected, left_pick, right_pick):
+            # The shifted cohort alone could be inside a cap just shorter
+            # than the wide span. Test the same span with its only expected
+            # winner at the exact far edge, then extend the near edge.
+            span = end - start
+            if order == 'forward':
+                far = (start,)
+                reaches = query(start - span, start), query(start - span - step, start)
+            else:
+                far = (end,)
+                reaches = query(end, end + span), query(end, end + span + step)
+            if reaches == (far, far):
+                return True, order, OK, None
+
+        # A stable interior selection excludes known candles on *both* sides,
+        # regardless of direction. Require positive witnesses after shifting
+        # each end and verify that the interior row is independently readable.
+        if wide and wide == from_left == from_right and left[1] < wide[0] < right[0]:
+            if query(wide[0], wide[0] + step - 1) == wide:
+                return False, order, OK, None
+        return None, order, PARTIAL, 'wide controls did not establish full or clipped coverage'
     except ProbeFailure as failure:
-        return None, None, failure.kind, str(failure), notes
-    if wide is None:
-        notes.append('the wide page was not answered')
-
-    extremes = {}
-    for name, start in (('left', WINDOW_START), ('right', WINDOW_END)):
-        try:
-            extremes[name] = _candles(client, timeframe_ms, start, start + timeframe_ms - 1)
-        except ProbeFailure as failure:
-            extremes[name] = None
-            notes.append(f'the {name} extreme was not answered: {failure}')
-    left, right = extremes['left'], extremes['right']
-
-    if wide == [] and left == [] and right == []:
-        return None, None, INSUFFICIENT_DATA, 'no control candles at either surveyed extreme', notes
-
-    order = None
-    anchors = []
-    if wide and left and WINDOW_START in wide:
-        anchors.append('forward')
-    if wide and right and WINDOW_END in wide:
-        anchors.append('backward')
-    if len(anchors) == 1:
-        order = anchors[0]
-    elif anchors:
-        notes.append('the wide page answered both extremes at once, the anchor stays ambiguous')
-    elif wide:
-        notes.append('the wide page answered neither surveyed extreme')
-
-    full_range = None
-    if order == 'forward' and right is not None:
-        # Reaching the opposite extreme proves the survey covered the period;
-        # a correct empty answer there proves it did not.
-        full_range = bool(right)
-    elif order == 'backward' and left is not None:
-        full_range = bool(left)
-
-    if (order is not None) == (full_range is not None):
-        status = OK if order is not None else UNKNOWN
-    else:
-        status = PARTIAL
-    return full_range, order, status, None, notes
+        return None, order, failure.kind, str(failure)
 
 
 def compare(exchange_id, market_type, full_range, order, status):
@@ -250,15 +279,21 @@ def run(pairs):
     for pair in pairs:
         row = {'exchange': pair['exchange'], 'market': pair['market'],
                'full_range': None, 'order': None, 'status': UNKNOWN, 'error': None,
-               'previous': None, 'comparison': 'UNVERIFIED', 'notes': []}
+               'previous': None, 'comparison': 'UNVERIFIED'}
         try:
-            full_range, order, status, error, notes = measure_pair(pair)
+            full_range, order, status, error = measure_pair(pair)
             row.update({'full_range': full_range, 'order': order, 'status': status,
-                        'error': error, 'notes': notes})
+                        'error': error})
         except ProbeFailure as failure:
             row.update({'status': failure.kind, 'error': str(failure)})
         except Exception as failure:  # one broken pair never aborts the run
             row.update({'status': UNKNOWN, 'error': f'{type(failure).__name__}: {failure}'})
+        finally:
+            if isinstance(pair['client'], LiveClient):
+                try:
+                    pair['client'].close()
+                except Exception as failure:
+                    row.update(status=UNKNOWN, error=f'could not close CCXT client: {failure}')
         row['previous'], row['comparison'] = compare(row['exchange'], row['market'],
                                                      row['full_range'], row['order'], row['status'])
         results.append(row)
@@ -274,9 +309,6 @@ def render_console(results, fragment):
     print('  '.join(name.upper().ljust(width[name]) for name in columns))
     for row in results:
         print('  '.join(str(row[name]).ljust(width[name]) for name in columns))
-    for row in results:
-        for note in row['notes']:
-            print(f"note {row['exchange']} {row['market']}: {note}")
     if fragment is None:
         print('HISTORY_CAPABILITIES: no changes proposed.')
     else:
@@ -298,8 +330,11 @@ def main(argv=None):
         parser.error('exactly one of --tape or --network is required')
 
     selected = [tuple(item.split(':', 1)) for item in args.pair]
+    if any(len(pair) != 2 or not all(pair) for pair in selected):
+        parser.error('--pair requires EXCHANGE:MARKET')
     if args.tape:
-        pairs = load_tape(args.tape)
+        pairs = [pair for pair in load_tape(args.tape)
+                 if not selected or (pair['exchange'], pair['market']) in selected]
     else:
         pairs = [{'exchange': exchange, 'market': market, 'timeframe_ms': DEFAULT_TIMEFRAME_MS,
                   'client': LiveClient(exchange, market)}
@@ -309,11 +344,9 @@ def main(argv=None):
     fragment = build_fragment(results)
     render_console(results, fragment)
 
-    report = {'ccxt_version': ccxt.__version__,
-              'results': [{key: value for key, value in row.items() if key != 'fragment'}
-                          for row in results]}
+    report = {'ccxt_version': ccxt.__version__, 'results': results}
     if args.json is not None:
-        args.json.write_text(json.dumps(report, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+        args.json.write_text(json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + '\n', encoding='utf-8')
     return 0
 
 

@@ -10,9 +10,9 @@ from ..exceptions import *
 from ..constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE
 from ..timeframe import Timeframe
 from .online_source import OnlineSource
-from .ccxt_capabilities import HISTORY_CAPABILITIES
+from .ccxt_capabilities import HISTORY_CAPABILITIES, SelectionOrder
 from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN, GlobalLeftCache,
-                             Probe, binance_spot_bounds, bybit_spot_bounds, exact_bounds)
+                             Probe, binary_global_left, binance_spot_bounds, bybit_spot_bounds, exact_bounds, known)
 
 CCXT_VERSION_REQUIRED = '2.2.92'
 
@@ -185,20 +185,22 @@ class CCXTSource(OnlineSource):
         # whose value cannot be compared leaves the request ambiguous, which
         # stays unknown without probing. An unknown parameter alone is never
         # a contradiction. Ordinary OHLCV loading is not affected.
-        candidates = {_normalized_symbol(symbol)}
+        ambiguous = False
+        symbol_key = _normalized_symbol(symbol)
         for key in ('symbol', 'pair', 'instId', 'currency_pair'):
             if key not in self.exchange_params:
                 continue
             value = self.exchange_params[key]
             if isinstance(value, bool) or not isinstance(value, (str, int)):
-                return 'ambiguous'
+                ambiguous = True
+                continue
             normalized = _normalized_symbol(value)
-            if normalized in candidates:
+            if normalized == symbol_key:
                 continue
             if _HISTORY_PAIR_PATTERN.fullmatch(normalized):
                 raise LTIExceptionBadParameterValue(
                     f'exchange_params {key}={value!s} contradicts the requested symbol {symbol!s}')
-            return 'ambiguous'
+            ambiguous = True
 
         for key in ('interval', 'granularity', 'bar', 'timeframe', 'step'):
             if key not in self.exchange_params:
@@ -206,14 +208,16 @@ class CCXTSource(OnlineSource):
             value = self.exchange_params[key]
             parsed = _duration_candidates(value) if key != 'step' else self._step_candidates(value)
             if parsed is None:
-                return 'ambiguous'
+                ambiguous = True
+                continue
             if timeframe.is_calendar:
                 if str(value).lower() in (str(timeframe).lower(), str(timeframe).lower() + 'utc'):
                     continue
                 if parsed != 'calendar':
                     raise LTIExceptionBadParameterValue(
                         f'exchange_params {key}={value!s} contradicts the requested timeframe {timeframe!s}')
-                return 'ambiguous'
+                ambiguous = True
+                continue
             if parsed == 'calendar':
                 raise LTIExceptionBadParameterValue(
                     f'exchange_params {key}={value!s} contradicts the requested timeframe {timeframe!s}')
@@ -222,10 +226,11 @@ class CCXTSource(OnlineSource):
                 # grammars remain open is an equivalence without proof.
                 if len(parsed) == 1:
                     continue
-                return 'ambiguous'
+                ambiguous = True
+                continue
             raise LTIExceptionBadParameterValue(
                 f'exchange_params {key}={value!s} contradicts the requested timeframe {timeframe!s}')
-        return None
+        return 'ambiguous' if ambiguous else None
 
     @staticmethod
     def _step_candidates(value):
@@ -256,6 +261,14 @@ class CCXTSource(OnlineSource):
                 raise LTIExceptionBadParameterValue(
                     f'exchange_params {key}={value!s} contradicts the market type '
                     f'{market_type!s} of the requested symbol {market["symbol"]!s}')
+        if self.exchange_name == 'bitget' and market.get('swap') and 'kLineType' in self.exchange_params:
+            value = self.exchange_params['kLineType']
+            price = self.exchange_params.get('price') or 'trade'
+            if not isinstance(value, str) or value not in ('trade', 'mark', 'index'):
+                return 'ambiguous'
+            if value != price:
+                raise LTIExceptionBadParameterValue(
+                    f'exchange_params kLineType={value!s} contradicts the requested candle type {price!s}')
         return None
 
     def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, spent=None):
@@ -302,7 +315,28 @@ class CCXTSource(OnlineSource):
                 return exchange.fetch_ohlcv(symbol, self.get_timeframe_ccxt(tf), start, limit,
                                             params=dict(self.exchange_params))
 
-            return exact_bounds(Probe(request, budget=budget), timeframe, time_begin, time_end)
+            if time_begin is not None:
+                return exact_bounds(Probe(request, budget=budget), timeframe, time_begin, time_end)
+
+            # A global claim requires the declared limit=1 window on this exact
+            # market. Custom selectors may alter the route or window.
+            capability = HISTORY_CAPABILITIES.get((self.exchange_name, market.get('type')))
+            if self.exchange_params or capability is None or not capability.full_range:
+                return UNKNOWN
+
+            def window(tf, start, end, limit):
+                return exchange.fetch_ohlcv(symbol, self.get_timeframe_ccxt(tf), start, limit,
+                                            params={'until': end})
+
+            probe = Probe(window, budget=budget)
+            if capability.order is SelectionOrder.FORWARD:
+                page = probe.page(timeframe, 0, time_end, 1)
+                first = page[0] if page else None
+            else:
+                first = binary_global_left(probe, timeframe, time_end)
+            if first is not None and probe.exact(timeframe, time_end):
+                return known(first, time_end)
+            return UNKNOWN
         except HistoryRequestBudgetExhausted:
             return UNKNOWN
         finally:
@@ -357,8 +391,10 @@ class CCXTSource(OnlineSource):
         if end_ms is not None:
             params['end'] = end_ms
         response = self.exchange.publicGetV5MarketKline(params)
+        if not isinstance(response, dict):
+            return None
         result = response.get('result')
-        if (not isinstance(result, dict) or result.get('category') != 'spot'
+        if (response.get('retCode') != 0 or not isinstance(result, dict) or result.get('category') != 'spot'
                 or result.get('symbol') != symbol):
             return None
         return result.get('list')

@@ -119,3 +119,45 @@ def test_bounds_calls_never_write_anything_to_disk(bybit_rows, tmp_path, monkeyp
     pool = lti.Indicators('ccxt.bybit')
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('full_range', [False, True])
+@pytest.mark.parametrize('order', list(SelectionOrder))
+def test_declaration_applies_to_generic_market_without_sharing_with_swap(
+        ccxt_wire, utc_clock, monkeypatch, full_range, order):
+    from .wire import ms
+
+    utc_clock.value = OBSERVED
+    tape = ccxt_wire['bitget']
+    rows = [candle(FIRST), candle(MIDDLE), candle(RIGHT)]
+    tape.put('spot', 'BTCUSDT', '1h', rows)
+
+    def range_page(query, data):
+        if query.market != 'spot' or query.start is None or query.end is None:
+            return None
+        available = [row for row in data if query.start <= row[0] <= query.end]
+        return sorted(available, key=lambda row: row[0], reverse=order == SelectionOrder.BACKWARD)[:query.limit]
+
+    tape.response_override = range_page
+    monkeypatch.setitem(HISTORY_CAPABILITIES, ('bitget', 'spot'), HistoryCapabilities(full_range, order))
+    # Keep real metadata resolution and the exchange.fetch seam. This local
+    # model supplies a unified range method for both markets.
+    import ccxt
+
+    def normalized(client, symbol, timeframe, since=None, limit=None, params=None):
+        market = client.market(symbol)
+        from .wire import Query
+        return tape.page(Query(market['type'], market['id'], timeframe,
+                               since, params.get('until'), limit))
+
+    monkeypatch.setattr(ccxt.bitget, 'fetch_ohlcv', normalized)
+    pool = lti.Indicators('ccxt.bitget')
+    assert_bounds(pool.history_bounds('BTC/USDT:USDT', '1h'), 'unknown')
+    assert tape.queries == []
+    if full_range:
+        assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', FIRST, RIGHT)
+        assert {query.market for query in tape.queries} == {'spot'}
+        assert any(query.end == ms(FIRST) - 1 for query in tape.queries) == (order is SelectionOrder.BACKWARD)
+    else:
+        assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
+        assert tape.queries == []
