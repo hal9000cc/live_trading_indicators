@@ -116,22 +116,32 @@ def test_granularity_conflict_raises_before_any_request(value, monkeypatch):
     assert log == []
 
 
-def test_step_seconds_grammar_on_bitstamp_is_unambiguous_equivalence():
-    # Bitstamp reads step as plain seconds, so 3600 there has exactly one
-    # grammar and it equals the hourly request: no contradiction, no
-    # ambiguity, and the call would proceed to probing.
-    pool = lti.Indicators('ccxt.bitstamp', exchange_params={'step': 3600})
-    source = pool.source_data.online_source
-    assert source._classify_selector_params('ETH/USD', lti.Timeframe.cast('1h')) is False
+@pytest.mark.parametrize('step', [3600, 7200])
+def test_bitstamp_step_seconds_grammar(step, tmp_path):
+    # Bitstamp interprets 3600 as seconds rather than an ambiguous bare number.
+    opening = '2024-02-05T06:00'
+    pool = lti.Indicators('ccxt.bitstamp', opening, opening, exchange_params={'step': step},
+                          quotation_database=str(tmp_path / 'bitstamp.sqlite'))
+    calls = []
 
+    def respond(path, query):
+        calls.append(query)
+        assert path == '/api/v2/ohlc/ethusd/' and query['step'] == '3600'
+        row = dict(timestamp=query['start'], open='100', high='100', low='100', close='100', volume='0')
+        return {'data': {'pair': 'ETH/USD', 'ohlc': [row]}}
 
-def test_step_seconds_conflicts_with_the_requested_grid():
-    pool = lti.Indicators('ccxt.bitstamp', exchange_params={'step': 7200})
-    source = pool.source_data.online_source
-    with pytest.raises(LTIExceptionBadParameterValue) as error:
-        source._classify_selector_params('ETH/USD', lti.Timeframe.cast('1h'))
-    assert 'step' in str(error.value)
-    assert '7200' in str(error.value) and '1h' in str(error.value)
+    install_market(pool, 'ETH/USD', 'ethusd', 'spot', CandleHTTP(respond, budget=1))
+    try:
+        if step == 3600:
+            assert_bounds(pool.history_bounds('ETH/USD', '1h'), 'known', opening, opening)
+            assert len(calls) == 1
+        else:
+            with pytest.raises(LTIExceptionBadParameterValue, match='step=7200.*timeframe 1h'):
+                pool.history_bounds('ETH/USD', '1h')
+            assert not calls
+    finally:
+        pool.source_data.sql_bars_cache.sl3base.close()
+        pool.source_data.online_source.exchange.close()
 
 
 def test_family_selector_naming_another_market_type_raises(ccxt_wire):

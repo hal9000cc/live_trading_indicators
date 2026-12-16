@@ -16,7 +16,9 @@ from pathlib import Path
 import ccxt
 import pytest
 
-from live_trading_indicators.datasources.ccxt_capabilities import HISTORY_CAPABILITIES
+from live_trading_indicators.datasources.ccxt_capabilities import (
+    HISTORY_CAPABILITIES, HistoryCapabilities, SelectionOrder, market_properties,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENTRY = REPO_ROOT / 'tools' / 'testing' / 'check_ccxt_capabilities.py'
@@ -62,7 +64,7 @@ def results_by_key(report):
     return {(entry['exchange'], entry['market']): entry for entry in report['results']}
 
 
-def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys):
+def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys, monkeypatch):
     partial = sparse_pair('okx', 'forward', clip='near')
     timeout = sparse_pair('gate', 'backward')
     last_probe = next(entry for entry in timeout['responses']
@@ -132,6 +134,15 @@ def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys):
     fragment = checker.build_fragment(report['results'])
     assert console.endswith(fragment)
     assert 'gate' not in fragment and 'okx' not in fragment
+
+    for key, order in ((('kucoin', 'spot'), SelectionOrder.FORWARD),
+                       (('binance', 'spot'), SelectionOrder.BACKWARD)):
+        rules = market_properties(key).selectors
+        assert rules.check_route is not None
+        new_history = HistoryCapabilities(full_range=True, order=order)
+        monkeypatch.setitem(HISTORY_CAPABILITIES, key, new_history)
+        assert market_properties(key).history is new_history
+        assert market_properties(key).selectors is rules
 
 
 def test_unanswered_probes_never_propose_table_code(tmp_path, capsys):

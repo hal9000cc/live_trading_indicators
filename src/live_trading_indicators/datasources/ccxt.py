@@ -14,7 +14,7 @@ from ..exceptions import *
 from ..constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE
 from ..timeframe import Timeframe
 from .online_source import OnlineSource
-from .ccxt_capabilities import HISTORY_CAPABILITIES, SelectionOrder
+from .ccxt_capabilities import SelectionOrder, bitget_uta_mode, market_properties, selector_conflict
 from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN, GlobalLeftCache,
                              Probe, binary_global_left, binance_spot_bounds, bybit_spot_bounds, exact_bounds, known,
                              valid_candle_time)
@@ -84,9 +84,6 @@ def _duration_candidates(value):
                       'd': 86_400_000, 'w': 604_800_000}[unit.lower()]}
 
 
-_BYBIT_CATEGORIES = ('spot', 'linear', 'inverse', 'option')
-_BITGET_PRODUCTS = ('spot', 'margin', 'usdt-futures', 'usdc-futures', 'coin-futures',
-                    'susdt-futures', 'susdc-futures', 'scoin-futures')
 _UTC = dt.timezone.utc
 _HISTORY_PAIR_PATTERN = re.compile(r'[A-Z][A-Z0-9]{2,}')
 
@@ -180,7 +177,7 @@ class CCXTSource(OnlineSource):
 
     def _direct_spot_bounds(self, exchange, market_id, timeframe, begin, end, observed_at, series, budget):
         strategy = _HISTORY_SPOT_STRATEGIES[self.exchange_name, 'spot']
-        capabilities = HISTORY_CAPABILITIES.get((self.exchange_name, 'spot'))
+        capabilities = market_properties((self.exchange_name, 'spot')).history
 
         def page(tf, start, stop, limit):
             return self._history_bounds_page(exchange, market_id, tf, start, stop, limit)
@@ -210,14 +207,19 @@ class CCXTSource(OnlineSource):
         eligible = preferred or candidates
         return eligible[0] if len(eligible) == 1 else None
 
-    @staticmethod
-    def _selector_conflict(key, value, expected, description):
-        raise LTIExceptionBadParameterValue(
-            f'exchange_params {key}={value!s} contradicts the requested {description} {expected!s}')
-
-    def _classify_selector_params(self, symbol, timeframe, exchange=None, market=None):
+    def _classify_selector_params(self, symbol, timeframe, exchange, market, rules):
         params = self.exchange_params
         ambiguous = False
+        expected = f'{symbol} ({market["id"]})'
+        if rules.symbol_id_key is not None and rules.symbol_id_key in params:
+            key = rules.symbol_id_key
+            native_id = params[key]
+            if isinstance(native_id, str) and native_id:
+                if native_id != market['id']:
+                    selector_conflict(key, native_id, expected, 'symbol')
+            else:
+                ambiguous = True
+
         for key in ('symbol', 'pair', 'instId', 'currency_pair'):
             if key not in params:
                 continue
@@ -226,53 +228,47 @@ class CCXTSource(OnlineSource):
                 ambiguous = True
                 continue
             token = str(value)
-            if token == symbol or (market and token in (market['id'], market['symbol'])):
+            if token in (symbol, market['id'], market['symbol']):
                 continue
-            if exchange is not None and (token in exchange.markets or token in (exchange.markets_by_id or {})):
-                self._selector_conflict(key, value, f'{symbol} ({market["id"]})', 'symbol')
-            if self.exchange_name == 'bitget' and key == 'symbol' and market and market.get('spot'):
+            if token in exchange.markets or token in (exchange.markets_by_id or {}):
+                selector_conflict(key, value, expected, 'symbol')
+            if rules.readable_spot_symbol and key == 'symbol':
                 # Preserve Bitget's readable spot-pair spelling without
                 # stripping settlement suffixes from derivatives.
                 normalized = _normalized_symbol(token)
                 if ':' not in token and normalized == market['id'].upper():
                     continue
                 if _HISTORY_PAIR_PATTERN.fullmatch(normalized):
-                    self._selector_conflict(key, value, f'{symbol} ({market["id"]})', 'symbol')
+                    selector_conflict(key, value, expected, 'symbol')
             ambiguous = True
 
         tf = self.get_timeframe_ccxt(timeframe)
-        codes = (exchange.timeframes or {}) if exchange is not None else (self.exchange.timeframes or {})
-        duration_keys = ('interval', 'granularity', 'bar', 'timeframe', 'step')
-        active_code_key = {'bybit': 'interval', 'kraken': 'interval', 'okx': 'bar',
-                           'binance': 'interval', 'binanceusdm': 'interval', 'binancecoinm': 'interval',
-                           'bitstamp': 'step'}.get(self.exchange_name)
-        if self.exchange_name == 'kucoin' and market and market.get('spot'):
-            uta, _ = exchange.handle_option_bool_and_params(params, 'fetchOHLCV', 'uta', False)
-            if uta or exchange.safe_string(params, 'price') is not None:
-                active_code_key = 'interval'
-            else:
-                active_code_key = 'type'
-            duration_keys = (active_code_key,)
-        if self.exchange_name == 'bitget' and exchange is not None:
-            uta = self._bitget_uta_history(params, exchange)
-            stock = market and market.get('spot') and market.get('stock')
-            if uta is not None or stock:
-                family = 'uta' if uta or stock else ('spot' if market.get('spot') else 'swap')
-                active_code_key = 'interval' if family == 'uta' else 'granularity'
-                codes = (exchange.handle_option('fetchOHLCV', 'timeframes') or {}).get(family, {})
-                duration_keys = (active_code_key,)
-            elif any(key in params for key in ('interval', 'granularity', 'type', 'kLineType')):
-                ambiguous = True
+        period = rules.period(exchange, market, params)
+        codes = period.codes
+        ambiguous |= period.ambiguous
+        duration_keys = (
+            (period.key,) if period.exclusive else ('interval', 'granularity', 'bar', 'timeframe', 'step')
+        )
 
         for key in duration_keys:
             if key not in params:
                 continue
             value = params[key]
-            if key == active_code_key and tf in codes:
-                if str(value) == str(codes[tf]):
+            if key == period.key:
+                if rules.native_period_only:
+                    if not isinstance(value, str):
+                        ambiguous = True
+                        continue
+                    matches = {name for name, code in codes.items() if value == code}
+                    if tf in codes and matches and tf not in matches:
+                        selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
+                    ambiguous |= matches != {tf}
                     continue
-                if str(value) in {str(code) for code in codes.values()}:
-                    self._selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
+                if tf in codes:
+                    if str(value) == str(codes[tf]):
+                        continue
+                    if str(value) in {str(code) for code in codes.values()}:
+                        selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
             parsed = self._step_candidates(value) if key == 'step' else _duration_candidates(value)
             if parsed is None:
                 ambiguous = True
@@ -283,7 +279,7 @@ class CCXTSource(OnlineSource):
             elif not timeframe.is_calendar and parsed != 'calendar' and timeframe.value in parsed:
                 ambiguous |= len(parsed) != 1
             else:
-                self._selector_conflict(key, value, tf, 'timeframe')
+                selector_conflict(key, value, tf, 'timeframe')
         return ambiguous
 
     @staticmethod
@@ -291,45 +287,6 @@ class CCXTSource(OnlineSource):
         if str(value).isdigit():
             return {int(value) * 1000}
         return None
-
-    def _classify_route_params(self, exchange, market):
-        params = self.exchange_params
-        ambiguous = False
-
-        def check(key, expected, values, description):
-            if key not in params:
-                return
-            nonlocal ambiguous
-            value = str(params[key]).lower()
-            if value not in values or expected is None:
-                ambiguous = True
-            elif value != expected.lower():
-                self._selector_conflict(key, params[key], expected, description)
-
-        if self.exchange_name == 'bybit':
-            category = next((name for name in _BYBIT_CATEGORIES if market.get(name)), None)
-            check('category', category, _BYBIT_CATEGORIES, 'market category')
-            if category in ('linear', 'inverse') and 'price' in params:
-                ambiguous |= params['price'] not in ('trade', 'mark', 'index', 'premiumIndex')
-        elif self.exchange_name == 'bitget':
-            if 'category' in params or 'productType' in params:
-                defaults = {k: v for k, v in params.items() if k not in ('category', 'productType')}
-                product, _ = exchange.handle_product_type_and_params(market, defaults)
-                for key in ('category', 'productType'):
-                    check(key, product, _BITGET_PRODUCTS, 'market product')
-
-            price = params.get('price', 'trade')
-            if market.get('swap'):
-                ambiguous |= price not in ('trade', 'mark', 'index')
-            uta = self._bitget_uta_history(params, exchange)
-            if uta or (market.get('spot') and market.get('stock')):
-                expected = 'market' if price == 'trade' else price
-                check('type', expected if isinstance(expected, str) else None,
-                      ('market', 'mark', 'index'), 'candle type')
-            elif market.get('swap'):
-                check('kLineType', price if isinstance(price, str) else None,
-                      ('trade', 'mark', 'index'), 'candle type')
-        return ambiguous
 
     def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, observed_at, series,
                                 *, spent=None, market=None):
@@ -369,9 +326,13 @@ class CCXTSource(OnlineSource):
             if not self.exchange_params and (self.exchange_name, market.get('type')) in _HISTORY_SPOT_STRATEGIES:
                 return self._direct_spot_bounds(exchange, market['id'], timeframe, time_begin, time_end,
                                                 observed_at, series, budget)
+            properties = market_properties((self.exchange_name, market.get('type')))
             if self.exchange_params:
-                ambiguous = self._classify_selector_params(symbol, timeframe, exchange, market)
-                if self._classify_route_params(exchange, market) or ambiguous:
+                rules = properties.selectors
+                ambiguous = self._classify_selector_params(symbol, timeframe, exchange, market, rules)
+                if rules.check_route is not None:
+                    ambiguous |= rules.check_route(exchange, market, self.exchange_params)
+                if ambiguous:
                     return UNKNOWN
             symbol = market['symbol']
 
@@ -387,7 +348,7 @@ class CCXTSource(OnlineSource):
 
             # A global claim requires the declared limit=1 window on this exact
             # market. Custom selectors may alter the route or window.
-            capability = HISTORY_CAPABILITIES.get((self.exchange_name, market.get('type')))
+            capability = properties.history
             if self.exchange_params or capability is None or not capability.full_range:
                 return UNKNOWN
 
@@ -513,7 +474,12 @@ class CCXTSource(OnlineSource):
         floors = [(key, floor) for key, floor in self._history_left.matching_floors(identity, observed_at)
                   if begin < floor]
         if floors:
+            last_open = None
             for row in rows:
+                stamp = int(row[0])
+                if last_open is not None and stamp <= last_open:
+                    continue
+                last_open = stamp
                 opening = valid_candle_time(row, timeframe, begin, end)
                 if opening is not None:
                     for key, floor in floors:
@@ -652,22 +618,7 @@ class CCXTSource(OnlineSource):
         return min(BITGET_RECENT_CAPACITY, per_timeframe)
 
     def _bitget_uta_history(self, params, exchange=None):
-        # Resolve the UTA flag exactly like bitget's handleUTAandParams does
-        # *before* its account-discovery branch: a value read from params or
-        # options decides, and LTI never makes a private request nor touches
-        # exchange options while planning. None means "unknown": with
-        # credentials CCXT may still discover UTA inside the fetch, so only the
-        # smaller history capacity shared by both account kinds is safe there.
-        client = self._planning_client(self.exchange, exchange)
-        resolver = getattr(client, 'handle_option_and_params', None)
-        if not callable(resolver):
-            return None
-        value, _ = resolver(dict(params), 'fetchOHLCV', 'uta')
-        if value is None:
-            if client.check_required_credentials(False):
-                return None
-            return False
-        return client.safe_bool([value], 0) is True
+        return bitget_uta_mode(self._planning_client(self.exchange, exchange), params)
 
     def _candle_page(self, symbol, timeframe, timeframe_ccxt, since_time, window_limit,
                      right, params, exchange=None):
@@ -917,6 +868,11 @@ class CCXTSource(OnlineSource):
                     since_time = np.datetime64(served_advance, 'ms').astype(TIME_TYPE)
                     break
 
+                if self.exchange_name == 'bybit' and not self.exchange_params and self._history_left:
+                    # An earlier accepted source row disproves the cached start
+                    # even if the subsequent prefix request fails.
+                    self._observe_bybit_rows(symbol, timeframe, page_rows, since_time, time_end)
+
                 first_open = np.datetime64(int(page_rows[0][0]), 'ms').astype(TIME_TYPE)
                 if bound is not None and first_open > since_time:
                     prefix_limit = int((first_open - since_time).astype(np.int64) // timeframe.value)
@@ -928,7 +884,6 @@ class CCXTSource(OnlineSource):
                         window_limit = prefix_limit
                         continue
 
-                first_accepted = len(ohlcv)
                 last_open = None
                 for row in page_rows:
                     open_time = np.datetime64(int(row[0]), 'ms').astype(TIME_TYPE)
@@ -937,9 +892,6 @@ class CCXTSource(OnlineSource):
                         last_open = open_time
                     # else: CCXT can pass a repeated current opening through.
                     # It extends neither the result nor the page cursor.
-
-                if self.exchange_name == 'bybit' and not self.exchange_params and self._history_left:
-                    self._observe_bybit_rows(symbol, timeframe, ohlcv[first_accepted:], since_time, time_end)
 
                 # A short answer says nothing about the slots still ahead: a
                 # client-side limit or the endpoint's own window capacity can

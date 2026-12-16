@@ -128,9 +128,12 @@ and accept `--json PATH` for a strict report with `ccxt_version` and
 review partial or failed comparisons. Conflicting tape records or windows
 and selected pairs absent from the tape each produce an `UNVERIFIED` row.
 The report path must be separate from the imported table and its file aliases.
-Review the deterministic Python fragment
-and copy only the confirmed `NEW` and `CHANGED` entries into
-`HISTORY_CAPABILITIES` by hand. The checker leaves the table unchanged.
+Review the deterministic Python fragment and transfer each confirmed `NEW`
+or `CHANGED` value to the `history` field of that pair's `MarketProperties`
+in `datasources/ccxt_capabilities.py`. Add a market description if the
+pair is absent. Keep the existing selector rules for each pair.
+`HISTORY_CAPABILITIES` exposes the measured fields to the checker, so a
+market with selector rules and no prior measurement still appears as `NEW`.
 
 ### Conflicting exchange parameters
 
@@ -140,8 +143,12 @@ over an ambiguous native ID. It raises `LTIExceptionBadParameterValue` before
 requesting candles when an active selector conflicts with the resolved
 instrument, timeframe, market family or requested price series. The error
 names the parameter and both values. Native market IDs and CCXT timeframe
-codes can identify the same series. An ambiguous market or selector yields
-`unknown`. Ordinary `OHLCV` continues to pass its parameters to CCXT unchanged.
+codes can identify the same series. KuCoin Spot uses `type` as a period in
+classic mode and as a market selector in UTA mode. Coinbase checks
+`product_id` against the resolved market ID and `granularity` against the
+client's timeframe map. CCXT Binance Spot rejects `mark`, `index`, and
+`premiumIndex` as `price` values for the Spot series. An ambiguous market
+or selector yields `unknown`. These checks apply to `history_bounds()`.
 
 ## Candle rules
 
@@ -165,8 +172,9 @@ and is bound to the source instance, market, instrument, source timeframe
 and requested timeframe. The right boundary requires a fresh response.
 On direct Bybit Spot, a valid earlier trade candle from the same source
 series revokes the cached boundary, including through ordinary OHLCV loading.
-Revocation uses a row already accepted from the source before repair,
-aggregation or SQLite. The next bounds call must prove the start again.
+An accepted source row revokes the boundary before any request to fill a
+missing prefix, including when that request times out. The next bounds
+call must prove the start and right edge independently.
 
 Bybit's backward traversal stops searching left once the exact lower timestamp
 has been confirmed in the current call. The remaining budget checks the tail.

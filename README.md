@@ -60,8 +60,10 @@ present on disk are left untouched and may be removed by the user.
   that enter `exchange.fetch`. The base limit is 16 calls, with a larger limit for full-range
   binary searches. Redirects inside one fetch can increase the number of HTTP sends. Direct
   Bybit Spot ties the empty full-prefix proof to the effective request and verifies the right
-  edge separately. Ordinary loading can revoke a disproved in-memory start when it receives
-  an earlier valid candle from the same series.
+  edge separately. Ordinary loading revokes a disproved in-memory start as soon as it accepts
+  an earlier valid candle from the same series, before filling any missing prefix.
+  Active selectors that conflict with the requested market, instrument or timeframe raise
+  `LTIExceptionBadParameterValue` before the candle request.
 - **Package metadata.** The package declares `MIT` using SPDX and includes the license file.
   PyPI links to notebooks and guides now point directly to GitHub.
 - **Breaking changes since 2.0.0**

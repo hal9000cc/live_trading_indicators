@@ -30,7 +30,7 @@ stay undetermined instead of being guessed.
 Output is a console summary plus a strict JSON report (``--json PATH``) with
 ``ccxt_version`` and per-pair ``results`` entries. Fully proven ``NEW`` and
 ``CHANGED`` pairs also produce a deterministic Python fragment for a manual
-merge into the dictionary; the script never applies or executes it.
+merge of the measured fields; the script never applies or executes it.
 """
 
 import argparse
@@ -269,9 +269,9 @@ def build_fragment(results):
         lines.append(f"    {key}: HistoryCapabilities(full_range={row['full_range']!r}, order={order}),")
     if not lines:
         return None
-    header = ('# Merge into HISTORY_CAPABILITIES in\n'
-              '# src/live_trading_indicators/datasources/ccxt_capabilities.py after a manual review.\n'
-              '# The checker never applies this fragment itself.')
+    header = ('# After review, merge the values into the history fields in\n'
+              '# src/live_trading_indicators/datasources/ccxt_capabilities.py.\n'
+              '# Preserve the selector rules for each market. The checker never applies this fragment.')
     return '\n'.join([header, *sorted(lines)]) + '\n'
 
 
@@ -370,7 +370,7 @@ def render_console(results, fragment):
     if fragment is None:
         print('HISTORY_CAPABILITIES: no changes proposed.')
     else:
-        print('Proposed manual merge into HISTORY_CAPABILITIES:')
+        print('Proposed measured updates for HISTORY_CAPABILITIES:')
         print(fragment, end='')
 
 
