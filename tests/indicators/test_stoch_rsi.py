@@ -614,8 +614,8 @@ def test_numpy_timedelta_integer_hazard_is_real():
     # it and poison the cache key; only dtype.kind in ('i','u') separates it from ints.
     assert isinstance(np.timedelta64(2, 'm'), np.integer)
     assert np.timedelta64(2, 'm').dtype.kind == 'm'
-    assert isinstance(np.datetime64('NaT'), np.datetime64)
-    assert not isinstance(np.datetime64('NaT'), np.integer)
+    assert isinstance(np.datetime64('NaT', 'ms'), np.datetime64)
+    assert not isinstance(np.datetime64('NaT', 'ms'), np.integer)
     for value in (np.int64(2), np.int16(2), np.uint64(2), np.uint8(2)):
         assert isinstance(value, np.integer) and value.dtype.kind in ('i', 'u')
 

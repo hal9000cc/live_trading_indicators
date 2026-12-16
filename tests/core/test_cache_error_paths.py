@@ -167,12 +167,12 @@ def ltc_store_params(symbol, timeframe_str, day):
         unit, n_blocks = 'D', 1
     elif timeframe.value < 60 * 60 * 1000:
         date_part = str(np.datetime64(day, 'M'))
-        unit, n_blocks = 'M', int(((np.datetime64(day, 'M') + 1).astype('datetime64[D]')
+        unit, n_blocks = 'M', int(((np.datetime64(day, 'M') + np.timedelta64(1, 'M')).astype('datetime64[D]')
                                    - np.datetime64(day, 'M')).astype('timedelta64[D]').astype(int))
     else:
         date_part = str(np.datetime64(day, 'Y'))
         year = np.datetime64(day, 'Y')
-        unit, n_blocks = 'Y', int(((year + 1).astype('datetime64[D]') - year)
+        unit, n_blocks = 'Y', int(((year + np.timedelta64(1, 'Y')).astype('datetime64[D]') - year)
                                   .astype('timedelta64[D]').astype(int))
     day_index = int((np.datetime64(day, 'D') - np.datetime64(day, unit).astype('datetime64[D]'))
                     .astype('timedelta64[D]').astype(int))
@@ -369,7 +369,7 @@ def test_different_keys_keep_storing_independently(tmp_path):
     cache = open_cache(db)
     writes = [
         ('srcA', 'k1', Timeframe.t1h, DAY, 100.0),
-        ('srcA', 'k1', Timeframe.t1h, DAY + 1, 200.0),      # different day
+        ('srcA', 'k1', Timeframe.t1h, DAY + np.timedelta64(1, 'D'), 200.0),      # different day
         ('srcA', 'k1', Timeframe.t5m, DAY, 300.0),          # different timeframe
         ('srcB', 'k1', Timeframe.t1h, DAY, 400.0),          # different source
         ('srcA', 'k2', Timeframe.t1h, DAY, 500.0),          # different symbol
@@ -448,7 +448,7 @@ def test_conflict_on_a_different_constraint_propagates(tmp_path):
 
     with pytest.raises(sqlite3.IntegrityError):
         # Different day -> no PK conflict; violates the extra UNIQUE index instead.
-        cache.save_day('task031src', 'symux', Timeframe.t1h, DAY + 1, payload())
+        cache.save_day('task031src', 'symux', Timeframe.t1h, DAY + np.timedelta64(1, 'D'), payload())
     rows = raw_quotes(db)
     assert len(rows) == 1, 'the violated second INSERT must have changed nothing'
     cache.sl3base.close()

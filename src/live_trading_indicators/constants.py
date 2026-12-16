@@ -8,6 +8,8 @@ UNKNOWN_PRICE = np.nan
 
 TIME_TYPE = 'datetime64[ms]'
 TIME_TYPE_UNIT = 'ms'
+ONE_DAY = np.timedelta64(1, 'D')
+ONE_MILLISECOND = np.timedelta64(1, TIME_TYPE_UNIT)
 TIME_UNITS_IN_ONE_SECOND = 1000
 TIME_UNITS_NAME_FOR_TIMEDELTA = 'milliseconds'
 TIME_UNITS_IN_ONE_DAY = 24 * 60 * 60 * 1000

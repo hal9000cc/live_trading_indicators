@@ -1359,7 +1359,7 @@ INVALID_VALUES = [
     pytest.param(np.timedelta64(7, 'm'), id='numpy-timedelta'),
     pytest.param(np.timedelta64(7, 'ns'), id='numpy-timedelta-ns'),
     pytest.param(np.timedelta64('NaT', 'ns'), id='numpy-timedelta-nat'),
-    pytest.param(np.datetime64('NaT'), id='numpy-datetime-nat'),
+    pytest.param(np.datetime64('NaT', 'ms'), id='numpy-datetime-nat'),
     pytest.param(pd.Timestamp('2024-01-01'), id='pandas-timestamp'),
 ]
 
@@ -1430,7 +1430,7 @@ def test_a_timedelta_period_is_rejected_before_the_cache(monkeypatch):
 
         patch.setattr(pool, 'get_indicator_out_cached', unexpected_cache_lookup)
         for value in (np.timedelta64(4, 'm'), np.timedelta64('NaT', 'ns'),
-                      np.datetime64('NaT'), pd.NaT):
+                      np.datetime64('NaT', 'ms'), pd.NaT):
             for name in NAMES:
                 periods = dict(zip(NAMES, (2, 3, 4)))
                 periods[name] = value

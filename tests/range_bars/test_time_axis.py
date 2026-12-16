@@ -8,6 +8,8 @@ available_at; duplicates are preserved in formation order.
 
 import numpy as np
 
+from live_trading_indicators import Timeframe
+
 import _oracle
 from series_helpers import assert_axis, assert_series
 
@@ -155,3 +157,17 @@ def test_available_at_never_exposes_future(offline_pools):
     assert len(inside) < len(full) or float(np.sum(full.volume)) == 0.0
     assert_series(inside, _oracle.filter_window(oracle_rows(rows, 1.0),
                                                 time_end=at('09:02')))
+
+
+def test_regular_dependency_stops_before_bar_opening_at_horizon(clock, local_source, pools):
+    clock.set('2022-07-02T00:00')
+    times = [at('00:00'), at('00:05'), at('00:10')]
+    rows = [(time, price, price, price, price, 1.0) for time, price in zip(times, (100.0, 101.0, 102.0))]
+    local_source([{(SYMBOL, '5m'): rows}])
+    pool = pools(times[0], times[-1])
+    series = pool.range_bars(SYMBOL, range_size=1.0)
+
+    regular = series.OHLCV.full_data(SYMBOL, Timeframe.t5m)
+    assert regular.time.dtype == np.dtype('datetime64[ms]')
+    np.testing.assert_array_equal(regular.time, times[:2])
+    np.testing.assert_array_equal(regular.close, [100.0, 101.0])

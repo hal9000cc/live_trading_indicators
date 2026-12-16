@@ -189,7 +189,8 @@ def test_monthly_clusters_calendar_ends(online_pool, gap, record_property):
         month = str(day)[:7]
         if gap and month == "2024-02":
             continue
-        last = day + 1 == (day.astype("datetime64[M]") + 1).astype("datetime64[D]")
+        next_month = day.astype("datetime64[M]") + np.timedelta64(1, "M")
+        last = day + np.timedelta64(1, "D") == next_month.astype("datetime64[D]")
         base = 110 + 10 * int(month[-1])
         point = base + 10. if last else float(base)
         rows.append((day.astype("datetime64[ms]"), point, point, point, point, 6. if last else 3.))

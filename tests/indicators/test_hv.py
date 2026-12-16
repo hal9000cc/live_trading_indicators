@@ -722,7 +722,7 @@ INVALID_PERIODS = [
     pytest.param(complex(2, 0), id='complex'),
     pytest.param(np.timedelta64(10, 'ns'), id='timedelta-ns'),
     pytest.param(np.timedelta64(10, 'D'), id='timedelta-day'),
-    pytest.param(np.datetime64('NaT'), id='nat'),
+    pytest.param(np.datetime64('NaT', 'ms'), id='nat'),
     pytest.param([2], id='unhashable-list'),
     pytest.param({'period': 2}, id='unhashable-dict'),
     pytest.param({2}, id='unhashable-set'),
@@ -749,7 +749,7 @@ INVALID_BARS = [
     pytest.param(252 + 0j, id='complex'),
     pytest.param(np.complex128(2.0), id='numpy-complex'),
     pytest.param(np.timedelta64(1, 'h'), id='timedelta'),
-    pytest.param(np.datetime64('NaT'), id='nat'),
+    pytest.param(np.datetime64('NaT', 'ms'), id='nat'),
     pytest.param([252], id='unhashable-list'),
     pytest.param((252,), id='tuple'),
     pytest.param({252}, id='unhashable-set'),
@@ -1190,7 +1190,7 @@ def test_online_repeated_and_invalid_calls(online_pool):
     for bad in (True, 1.0, np.bool_(True), 0, -2, '2', None, np.timedelta64(2, 'ns')):
         with pytest.raises(LTIExceptionBadParameterValue):
             pool.HV(SYMBOL, '1m', START, START, period=bad, bars_per_year=1)
-    for bad in (True, False, math.nan, math.inf, 0, -1, '4', [4], np.datetime64('NaT')):
+    for bad in (True, False, math.nan, math.inf, 0, -1, '4', [4], np.datetime64('NaT', 'ms')):
         with pytest.raises(LTIExceptionBadParameterValue):
             pool.HV(SYMBOL, '1m', START, START, period=2, bars_per_year=bad)
     assert len(source.requests) == requests_after_warm, 'a rejected call re-read the source'

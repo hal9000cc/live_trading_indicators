@@ -17,7 +17,7 @@ import numpy as np
 from numba import njit
 
 from .cast_input_params import cast_time
-from .constants import TIME_TYPE, TIME_TYPE_UNIT
+from .constants import TIME_TYPE, TIME_TYPE_UNIT, ONE_MILLISECOND
 from .exceptions import (LTIExceptionBadParameterValue, LTIExceptionBadTimeframeValue,
                          LTIExceptionBadTimeParameter, LTIExceptionIndicatorNotSupported,
                          LTIExceptionTimeBeginLaterTimeEnd)
@@ -428,7 +428,7 @@ class RangeBarsSeries:
             return self.indicators.time_end if time_end is None else time_end
 
         if mode == IndicatorsMode.offline:
-            limit = self.indicators.source_data.end_bar_time + self.timeframe.value
+            limit = self.indicators.source_data.end_bar_time + self.timeframe.timedelta64()
         else:
             limit = self.indicators.time_end
         return limit if time_end is None else min(time_end, limit)
@@ -497,7 +497,7 @@ class RangeBarsSeries:
             & (candles.high >= candles.low)
 
         # The pool's time window selects by opening time. Range rows use source closes.
-        valid &= time <= horizon - self.timeframe.value
+        valid &= time <= horizon - self.timeframe.timedelta64()
 
         selection = slice(None) if valid.all() else valid
         return {field: candles.data[field][selection] for field in SOURCE_FIELDS}
@@ -535,7 +535,7 @@ class RangeBarsSeries:
     def _delegate_regular_timeframe(self, indicator_module, symbols, timeframe, horizon):
         pool = self.indicators
         delegate_begin = np.datetime64(np.datetime64(pool.time_begin, 'D'), TIME_TYPE_UNIT)
-        delegate_end = timeframe.begin_of_tf(horizon) - 1
+        delegate_end = timeframe.begin_of_tf(horizon) - ONE_MILLISECOND
         return pool.get_indicator_out_raw('OHLCV', indicator_module, symbols, timeframe, {},
                                           delegate_begin, delegate_end)
 

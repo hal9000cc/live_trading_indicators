@@ -39,7 +39,7 @@ class HistoryTransport:
             return []
         if interval == '1M':
             month = np.datetime64(int(since), 'ms').astype('datetime64[M]')
-            stamps = (month + np.arange(limit)).astype('datetime64[ms]').astype('int64')
+            stamps = (month + np.arange(limit) * np.timedelta64(1, 'M')).astype('datetime64[ms]').astype('int64')
         else:
             units = {'s': 1000, 'm': 60000, 'h': 3600000, 'd': 86400000,
                      'w': 604800000}
@@ -50,7 +50,7 @@ class HistoryTransport:
         if interval == '1M':
             for candle in rows:
                 month = np.datetime64(candle[0], 'ms').astype('datetime64[M]')
-                days = int(((month + 1).astype('datetime64[D]')
+                days = int(((month + np.timedelta64(1, 'M')).astype('datetime64[D]')
                             - month.astype('datetime64[D]')).astype('int64'))
                 candle[5] = days * 7.0
         return rows

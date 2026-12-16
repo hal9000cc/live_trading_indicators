@@ -3,7 +3,7 @@ from contextvars import ContextVar
 
 import numpy as np
 
-from ..constants import TIME_TYPE, TIME_UNITS_IN_ONE_DAY
+from ..constants import TIME_TYPE, TIME_UNITS_IN_ONE_DAY, ONE_MILLISECOND
 from ..exceptions import LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound
 from .history_bounds import Probe, UNKNOWN, exact_bounds
 
@@ -72,8 +72,8 @@ class _SourceRead:
                 or np.any(time < start) or np.any(time > end)
                 or np.any(time[1:] <= time[:-1])):
             return
-        gap_starts = np.r_[start, time + self.timeframe.value]
-        gap_ends = np.r_[time - np.timedelta64(1, 'ms'), end]
+        gap_starts = np.r_[start, time + self.timeframe.timedelta64()]
+        gap_ends = np.r_[time - ONE_MILLISECOND, end]
         self.empty_windows.extend(zip(gap_starts[gap_starts <= gap_ends],
                                       gap_ends[gap_starts <= gap_ends]))
 

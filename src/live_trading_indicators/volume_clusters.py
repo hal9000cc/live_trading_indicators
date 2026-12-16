@@ -107,6 +107,7 @@ def calendar_volume_hist(ohlcv, ohlcv_low, timeframe, timeframe_low, bars_on_bin
     ix_end = []
     low_bars_counts = []
 
+    step = timeframe_low.timedelta64()
     for i_bar, time_begin in enumerate(ohlcv.time):
         time_end = timeframe.next_bar_time(time_begin)
         i_begin = int(np.searchsorted(ohlcv_low.time, time_begin, side='left'))
@@ -118,7 +119,7 @@ def calendar_volume_hist(ohlcv, ohlcv_low, timeframe, timeframe_low, bars_on_bin
             i_end > i_begin and \
             i_end - i_begin == bars_count and \
             ohlcv_low.time[i_begin] == time_begin and \
-            ohlcv_low.time[i_end - 1] + timeframe_low.value == time_end
+            ohlcv_low.time[i_end - 1] + step == time_end
 
         if not is_complete:
             if len(ix_ohlcv) == 0:

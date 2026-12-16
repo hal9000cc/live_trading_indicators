@@ -114,7 +114,7 @@ def test_aggregation_boundary(period, exact, present, incomplete, clock, local_s
     clock.set(now)
 
     previous_days = input_days(previous, begin, 100)
-    tomorrow = utc(now.astype("datetime64[D]") + 1)
+    tomorrow = utc(now.astype("datetime64[D]") + DAY)
     current_days = input_days(begin, tomorrow, 260, current=True) if present else []
     # Inside cases put this quote only 1 ms after now. In the week, quarter,
     # and year it can contaminate the current aggregate without adding a label.

@@ -18,7 +18,9 @@ from live_trading_indicators.timeframe import Timeframe
 
 
 START = np.datetime64('2024-01-01', 'ms')
-HOUR = 3600000
+HOUR_MS = 3600000
+HOUR = np.timedelta64(HOUR_MS, 'ms')
+TICK = np.timedelta64(1, 'ms')
 CONFIG = {'request_trys': 3, 'request_retry_delay': 0.25, 'request_timeout': 12}
 DIRECT = [
     ('spot', 'EtHuSdT', 'https://api.binance.com/api/v3/'),
@@ -29,7 +31,7 @@ CCXT = ['binance', 'binanceusdm', 'binancecoinm', 'bybit', 'bitget']
 
 
 def wire_rows(offsets):
-    return [row(START.astype('int64') + offset * HOUR) for offset in offsets]
+    return [row(START.astype('int64') + offset * HOUR_MS) for offset in offsets]
 
 
 def assert_normalized(actual, offsets):
@@ -80,7 +82,7 @@ def test_binance_request_normalization_and_endpoint(monkeypatch, part, symbol, e
     bars = [[r[0], *map(str, r[1:]), 123, 'extra'] for r in wire_rows([0, 1])]
     calls = http_queue(monkeypatch, [bars])
     source = BinanceSource(CONFIG, 'binance', None)
-    actual = source.bars_online_request(symbol, Timeframe.t1h, START, START + 2 * HOUR - 1)
+    actual = source.bars_online_request(symbol, Timeframe.t1h, START, START + 2 * HOUR - TICK)
     assert_normalized(actual, [0, 1])
     assert len(calls) == 1
     url, timeout = calls[0]
@@ -89,7 +91,7 @@ def test_binance_request_normalization_and_endpoint(monkeypatch, part, symbol, e
     assert parse_qs(urlsplit(url).query) == {
         'symbol': [symbol.split('/')[-1].upper()], 'interval': ['1h'],
         'startTime': [str(int(START.astype('int64')))],
-        'endTime': [str(int(START.astype('int64')) + 3 * HOUR - 1)], 'limit': ['3'],
+        'endTime': [str(int(START.astype('int64')) + 3 * HOUR_MS - 1)], 'limit': ['3'],
     }
 
 
@@ -97,10 +99,12 @@ def test_binance_request_normalization_and_endpoint(monkeypatch, part, symbol, e
 def test_binance_multiple_pages(monkeypatch, part, symbol, endpoint):
     calls = http_queue(monkeypatch, [wire_rows([0, 1]), wire_rows([2, 3])])
     actual = BinanceSource(CONFIG, 'binance', None).bars_online_request(
-        symbol, Timeframe.t1h, START, START + 4 * HOUR - 1)
+        symbol, Timeframe.t1h, START, START + 4 * HOUR - TICK)
     assert_normalized(actual, [0, 1, 2, 3])
     queries = [parse_qs(urlsplit(c[0]).query) for c in calls]
-    assert [int(q['startTime'][0]) for q in queries] == [int(START.astype('int64')), int(START.astype('int64')) + 2 * HOUR]
+    assert [int(q['startTime'][0]) for q in queries] == [
+        int(START.astype('int64')), int(START.astype('int64')) + 2 * HOUR_MS,
+    ]
     assert [q['limit'] for q in queries] == [['5'], ['3']]
 
 
@@ -127,7 +131,7 @@ def test_binance_retryable_http_recovers_without_sleep(monkeypatch, status):
     waits = []
     monkeypatch.setattr('live_trading_indicators.datasources.binance.time_module.sleep', waits.append)
     actual = BinanceSource(CONFIG, 'binance', None).bars_online_request(
-        'ethusdt', Timeframe.t1h, START, START + 2 * HOUR - 1)
+        'ethusdt', Timeframe.t1h, START, START + 2 * HOUR - TICK)
     assert_normalized(actual, [0, 1])
     assert len(calls) == 2
     assert calls[0] == calls[1]
@@ -215,9 +219,9 @@ def test_ccxt_normalization_parameters_and_pagination(monkeypatch, name):
     calls = ccxt_queue(monkeypatch, name, [wire_rows([0, 1]), wire_rows([2, 3])])
     params = {'limit': 2, 'price': 'mark'}
     source = CCXTSource(CONFIG, f'ccxt.{name}', params)
-    actual = source.bars_online_request('ETH/USDT:USDT', Timeframe.t1h, START, START + 4 * HOUR - 1)
+    actual = source.bars_online_request('ETH/USDT:USDT', Timeframe.t1h, START, START + 4 * HOUR - TICK)
     assert_normalized(actual, [0, 1, 2, 3])
-    assert calls == [('ETH/USDT:USDT', '1h', int(START.astype('int64')) + offset * HOUR,
+    assert calls == [('ETH/USDT:USDT', '1h', int(START.astype('int64')) + offset * HOUR_MS,
                       2, {'price': 'mark'}) for offset in (0, 2)]
     assert params == {'limit': 2, 'price': 'mark'}
     assert source.datasource_name() == f'ccxt.{name}'
@@ -238,7 +242,7 @@ def test_ccxt_partial_page_then_empty_terminates(monkeypatch):
         'ETH/USDT', Timeframe.t1h, START, START + 3 * HOUR)
     assert_normalized(result, [0])
     assert len(calls) == 2
-    assert calls[1][2] == int(START.astype('int64')) + HOUR
+    assert calls[1][2] == int(START.astype('int64')) + HOUR_MS
 
 
 @pytest.mark.parametrize('error_type', [TimeoutError, ccxt.NetworkError, ccxt.RequestTimeout,
@@ -248,7 +252,7 @@ def test_ccxt_retryable_errors_recover(monkeypatch, error_type):
     waits = []
     monkeypatch.setattr('live_trading_indicators.datasources.ccxt.time.sleep', waits.append)
     result = CCXTSource(CONFIG, 'ccxt.bybit', None).bars_online_request(
-        'ETH/USDT', Timeframe.t1h, START, START + 2 * HOUR - 1)
+        'ETH/USDT', Timeframe.t1h, START, START + 2 * HOUR - TICK)
     assert_normalized(result, [0, 1])
     assert len(calls) == 2
     assert calls[0] == calls[1]

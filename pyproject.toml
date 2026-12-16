@@ -73,6 +73,9 @@ version = {attr = "live_trading_indicators.__version__"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    "error:The 'generic' unit for NumPy timedelta is deprecated:DeprecationWarning",
+]
 pythonpath = ["src", "tests"]
 addopts = [
     "--import-mode=prepend",

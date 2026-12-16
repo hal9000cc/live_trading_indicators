@@ -7,7 +7,7 @@ import live_trading_indicators as lti
 import live_trading_indicators.datasources as sources
 from live_trading_indicators.exceptions import LTIExceptionQuotationDataNotFound
 
-from .helpers import FIELDS, columns, price_row, utc
+from .helpers import DAY, FIELDS, columns, price_row, utc
 
 
 def assert_columns(result, rows):
@@ -104,7 +104,7 @@ def test_real_download_empty_portions(profile, monkeypatch, clock, pools, local_
     assert [len(days) for _, _, days in observed] == expected_sizes
     starts = [start for start, _, _ in observed]
     np.testing.assert_array_equal(starts, np.arange(np.datetime64(begin, "D"),
-                                                  np.datetime64(end, "D") + 1))
+                                                  np.datetime64(end, "D") + DAY))
     assert all(start == stop for start, stop, _ in observed)
     evidence("portion_sizes", expected_sizes)
     evidence("portion_is_incomplete", actual)

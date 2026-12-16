@@ -4,7 +4,7 @@ import logging
 
 import numpy as np
 
-from ..constants import TIME_TYPE_UNIT
+from ..constants import TIME_TYPE_UNIT, ONE_MILLISECOND
 from ..history_bounds import HistoryBounds
 from ..timeframe import Timeframe
 
@@ -15,7 +15,7 @@ EMPTY = HistoryBounds('empty')
 BUDGET = 16
 CACHE_TTL = np.timedelta64(1, 'h')
 EPOCH = np.datetime64(0, TIME_TYPE_UNIT)
-MILLISECOND = np.timedelta64(1, TIME_TYPE_UNIT)
+MILLISECOND = ONE_MILLISECOND
 
 
 def as_milliseconds(time):
@@ -71,7 +71,7 @@ class Probe:
         return times
 
     def exact(self, timeframe, time, *, descending=False):
-        cutoff = timeframe.next_bar_time(time) - MILLISECOND
+        cutoff = timeframe.next_bar_time(time) - ONE_MILLISECOND
         return self.page(timeframe, time, cutoff, 1, descending=descending) == [time]
 
 
@@ -189,7 +189,7 @@ def bybit_reverse(probe, timeframe, begin, end, limit):
     right = None
     cursor = end
     while cursor >= begin:
-        cutoff = timeframe.next_bar_time(cursor) - MILLISECOND
+        cutoff = timeframe.next_bar_time(cursor) - ONE_MILLISECOND
         page = probe.page(timeframe, begin, cutoff, limit, descending=True)
         if not page:
             logger.debug('Bybit reverse: no usable page for %s through %s', begin, cursor)
@@ -213,7 +213,7 @@ def bybit_global_left(probe, timeframe, end, limit):
         return None
 
     candidate = coarse[-1]
-    candidate_end = min(end, month.next_bar_time(candidate) - MILLISECOND)
+    candidate_end = min(end, month.next_bar_time(candidate) - ONE_MILLISECOND)
     candidate_end = timeframe.begin_of_tf(candidate_end)
     verified = bybit_reverse(probe, timeframe, candidate, candidate_end, limit)
     if candidate == EPOCH:
@@ -227,7 +227,7 @@ def bybit_global_left(probe, timeframe, end, limit):
 
     # Earlier monthly candles exist. They cannot be excluded based on the later
     # candidate. Verify the leading month at the requested resolution instead.
-    earliest_end = timeframe.begin_of_tf(month.next_bar_time(EPOCH) - MILLISECOND)
+    earliest_end = timeframe.begin_of_tf(month.next_bar_time(EPOCH) - ONE_MILLISECOND)
     earliest = bybit_reverse(probe, timeframe, EPOCH, earliest_end, limit)
     return earliest[0] if earliest else None
 
@@ -242,7 +242,7 @@ def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, lim
             cache.put(key, observed_at, floor)
         if end < floor:
             return EMPTY
-        right = probe.page(timeframe, None, timeframe.next_bar_time(end) - MILLISECOND, 1, descending=True)
+        right = probe.page(timeframe, None, timeframe.next_bar_time(end) - ONE_MILLISECOND, 1, descending=True)
         first = floor
         if not right and timeframe not in probe.extrema:
             cache.discard(key)
@@ -276,7 +276,7 @@ def bybit_confirm_tail(probe, timeframe, first, end, limit):
     if witnessed is None or witnessed[0] < first or witnessed[1] < first:
         return UNKNOWN
     last = witnessed[1]
-    cutoff = timeframe.next_bar_time(end) - MILLISECOND
+    cutoff = timeframe.next_bar_time(end) - ONE_MILLISECOND
     while last < end:
         page = probe.page(timeframe, timeframe.next_bar_time(last), cutoff, limit, descending=True)
         if not page:

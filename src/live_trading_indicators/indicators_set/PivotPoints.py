@@ -82,15 +82,15 @@ def _previous_starts(pivot_timeframe, starts):
     # The key of the period closed right before each start; months and years move on the
     # calendar itself, so every month length and the leap day stay exact.
     if not pivot_timeframe.is_calendar:
-        return starts - pivot_timeframe.value
+        return starts - pivot_timeframe.timedelta64()
 
     if pivot_timeframe == Timeframe.t1Y:
-        return (starts.astype('datetime64[Y]') - 1).astype(TIME_TYPE)
+        return (starts.astype('datetime64[Y]') - np.timedelta64(1, 'Y')).astype(TIME_TYPE)
 
     months = starts.astype('datetime64[M]')
     if pivot_timeframe == Timeframe.t1M:
-        return (months - 1).astype(TIME_TYPE)
-    return (months - 3).astype(TIME_TYPE)
+        return (months - np.timedelta64(1, 'M')).astype(TIME_TYPE)
+    return (months - np.timedelta64(3, 'M')).astype(TIME_TYPE)
 
 
 def _pivot_candles(indicators, symbol, ohlcv, pivot_timeframe):

@@ -63,25 +63,25 @@ class Timeframe(IntEnum):
     def next_bar_time(self, time):
         begin_time = self.begin_of_tf(time)
         if not self.is_calendar:
-            return begin_time + self.value
+            return begin_time + self.timedelta64()
         if self == Timeframe.t1M:
-            return (begin_time.astype('datetime64[M]') + 1).astype(TIME_TYPE)
+            return (begin_time.astype('datetime64[M]') + np.timedelta64(1, 'M')).astype(TIME_TYPE)
         if self == Timeframe.t3M:
-            return (begin_time.astype('datetime64[M]') + 3).astype(TIME_TYPE)
+            return (begin_time.astype('datetime64[M]') + np.timedelta64(3, 'M')).astype(TIME_TYPE)
         if self == Timeframe.t1Y:
-            return (begin_time.astype('datetime64[Y]') + 1).astype(TIME_TYPE)
+            return (begin_time.astype('datetime64[Y]') + np.timedelta64(1, 'Y')).astype(TIME_TYPE)
         raise NotImplementedError(self)
 
     def prev_bar_time(self, time):
         begin_time = self.begin_of_tf(time)
         if not self.is_calendar:
-            return begin_time - self.value
+            return begin_time - self.timedelta64()
         if self == Timeframe.t1M:
-            return (begin_time.astype('datetime64[M]') - 1).astype(TIME_TYPE)
+            return (begin_time.astype('datetime64[M]') - np.timedelta64(1, 'M')).astype(TIME_TYPE)
         if self == Timeframe.t3M:
-            return (begin_time.astype('datetime64[M]') - 3).astype(TIME_TYPE)
+            return (begin_time.astype('datetime64[M]') - np.timedelta64(3, 'M')).astype(TIME_TYPE)
         if self == Timeframe.t1Y:
-            return (begin_time.astype('datetime64[Y]') - 1).astype(TIME_TYPE)
+            return (begin_time.astype('datetime64[Y]') - np.timedelta64(1, 'Y')).astype(TIME_TYPE)
         raise NotImplementedError(self)
 
     def timedelta(self):

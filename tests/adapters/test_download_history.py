@@ -3,7 +3,7 @@ import datetime as dt
 import numpy as np
 import live_trading_indicators as lti
 
-from live_trading_indicators.constants import TIME_TYPE_UNIT
+from live_trading_indicators.constants import TIME_TYPE_UNIT, ONE_DAY
 from live_trading_indicators.timeframe import Timeframe
 from live_trading_indicators.exceptions import LTIExceptionOutOfThePeriod
 
@@ -20,7 +20,8 @@ def test_1d_load(clear_data, test_source, test_symbol, time_begin, time_end):
 
     ohlcv = indicators.OHLCV(test_symbol, timeframe)
 
-    assert len(ohlcv) == np.datetime64(time_end, 'D') - np.datetime64(time_begin, 'D') + 1
+    days = (np.datetime64(time_end, 'D') - np.datetime64(time_begin, 'D')) // ONE_DAY
+    assert len(ohlcv) == days + 1
 
 
 def test_hole_load(clear_data, test_source, test_symbol, a_timeframe):
@@ -57,9 +58,9 @@ def test_download_over_end(clear_data, test_source, symbol, timeframe, monkeypat
     now = np.datetime64(dt.datetime.utcnow(), 'D')
 
     with pytest.raises(LTIExceptionOutOfThePeriod):
-        ohlcv = indicators.OHLCV(symbol, timeframe, now - 2, now + 10)
+        ohlcv = indicators.OHLCV(symbol, timeframe, now - 2 * ONE_DAY, now + 10 * ONE_DAY)
 
-    ohlcv = indicators.OHLCV(symbol, timeframe, now - 3, now - 1)
+    ohlcv = indicators.OHLCV(symbol, timeframe, now - 3 * ONE_DAY, now - ONE_DAY)
     assert len(ohlcv) == 3 * 24 * 4
     assert ohlcv.time[0] == np.datetime64('2024-07-12', 'ms')
     assert ohlcv.time[-1] == np.datetime64('2024-07-14T23:45', 'ms')

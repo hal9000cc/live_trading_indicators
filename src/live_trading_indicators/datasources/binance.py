@@ -8,7 +8,8 @@ import logging
 import time as time_module
 from .online_source import OnlineSource
 from .history_bounds import GlobalLeftCache, Probe, binance_spot_bounds
-from ..constants import TIME_TYPE, TIME_TYPE_UNIT, PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY, TIME_UNITS_IN_ONE_SECOND
+from ..constants import (TIME_TYPE, TIME_TYPE_UNIT, PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY,
+                         TIME_UNITS_IN_ONE_SECOND, ONE_MILLISECOND)
 from ..exceptions import *
 
 BINANCE_TIME_TYPE = 'datetime64[ms]'
@@ -193,11 +194,12 @@ class BinanceSource(OnlineSource):
 
         time, open, high, low, close, volume = [], [], [], [], [], []
 
+        step = timeframe.value * ONE_MILLISECOND
         query_time_start = timeframe.begin_of_tf(time_start)
         while query_time_start < time_end:
 
             query_limit = min(limit, (time_end - query_time_start).astype(np.int64) // timeframe.value + 2)
-            query_time_end = query_time_start + query_limit * timeframe.value - 1
+            query_time_end = query_time_start + query_limit * step - ONE_MILLISECOND
 
             for i_try in range(self.request_trys):
                 try:
@@ -240,7 +242,7 @@ class BinanceSource(OnlineSource):
                 read.pages.append((query_time_start, query_time_end, rows))
                 read.record_surveyed_page(query_time_start, query_time_end,
                                          time[-1], open[-1], high[-1], low[-1], close[-1], volume[-1])
-            query_time_start = timeframe.begin_of_tf(time[-1][-1]) + timeframe.value
+            query_time_start = timeframe.begin_of_tf(time[-1][-1]) + step
 
         if len(time) == 0:
             return None

@@ -2,7 +2,7 @@
 Quotes: open, high, low, close, volume."""
 import numpy as np
 
-from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY
+from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY, ONE_DAY
 from ..indicator_data import OHLCV_data
 from ..timeframe import Timeframe
 from ..exceptions import LTIExceptionTooLittleData, _ohlcv_request
@@ -42,7 +42,7 @@ def observe_aggregates(indicators, symbol, out, cutoff=None):
     starts_in_days = starts.astype('datetime64[D]')
     stops_in_days = stops.astype('datetime64[D]')
     if cutoff is not None:
-        stops_in_days = np.minimum(stops_in_days, cutoff.astype('datetime64[D]') + np.timedelta64(1, 'D'))
+        stops_in_days = np.minimum(stops_in_days, cutoff.astype('datetime64[D]') + ONE_DAY)
     left = np.searchsorted(days, starts_in_days)
     right = np.searchsorted(days, stops_in_days)
     complete = (right > left) & (right - left == (stops_in_days - starts_in_days).astype(np.int64))
@@ -77,7 +77,7 @@ def build_live_timeframe_from_days(days, timeframe):
     else:
         origin = timeframe.begin_of_tf(time_days[0])
         offsets = (time_days - origin).astype(np.int64)
-        starts = origin + offsets // timeframe.value * timeframe.value
+        starts = origin + (offsets // timeframe.value) * timeframe.timedelta64()
 
     first = np.r_[0, np.flatnonzero(starts[1:] != starts[:-1]) + 1]
     last = np.r_[first[1:], len(time_days)] - 1
@@ -113,7 +113,7 @@ def build_calendar_timeframe_from_days(ohlcv_days, timeframe):
         if time_days[i_first] != time_start:
             continue
 
-        if timeframe.next_bar_time(time_start) > time_days[i_last] + TIME_UNITS_IN_ONE_DAY:
+        if timeframe.next_bar_time(time_start) > time_days[i_last] + ONE_DAY:
             continue
 
         time.append(time_start)
@@ -153,7 +153,9 @@ def build_large_timeframe_from_days(indicators, ohlcv_days, timeframe):
 
     time_days = ohlcv_days.time
     time_begin = timeframe.begin_of_tf(time_days[0])
-    if time_begin < time_days[0]: time_begin += timeframe.value
+    step = timeframe.timedelta64()
+    if time_begin < time_days[0]:
+        time_begin += step
 
     for i_start, time in enumerate(time_days):
         if time >= time_begin:
@@ -161,8 +163,7 @@ def build_large_timeframe_from_days(indicators, ohlcv_days, timeframe):
     else:
         raise LTIExceptionTooLittleData(f' timeframe {timeframe}, date start {time_days[0]}, date end {ohlcv_days.time[-1]}')
 
-    time_end = timeframe.begin_of_tf(time_days[-1] + TIME_UNITS_IN_ONE_DAY) - TIME_UNITS_IN_ONE_DAY
-    #if time_end > time_days[-1]: time_end -= timeframe.value
+    time_end = timeframe.begin_of_tf(time_days[-1] + ONE_DAY) - ONE_DAY
 
     for i_end in range(len(time_days) - 1, -1, -1):
         if time_days[i_end] <= time_end:
@@ -178,7 +179,7 @@ def build_large_timeframe_from_days(indicators, ohlcv_days, timeframe):
     ix_bars = time_delta // timeframe.value
     n_bars = ix_bars[-1] + 1
 
-    time = time_begin + np.arange(n_bars) * timeframe.value
+    time = time_begin + np.arange(n_bars) * step
     ix_start_bars = np.where(np.isin(time_days, time))[0]
 
     open = ohlcv_days.open[ix_start_bars]

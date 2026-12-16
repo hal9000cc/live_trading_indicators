@@ -930,7 +930,7 @@ def test_invalid_period_never_reaches_the_cache_lookup(monkeypatch, name):
 
     monkeypatch.setattr(pool, 'get_indicator_out_cached', unexpected_cache_lookup)
     for invalid in (True, False, 2.0, 0, -1, None, [2], np.timedelta64(2, 'm')):
-        if name == 'period_signal' and invalid == 0 and not isinstance(invalid, bool):
+        if name == 'period_signal' and type(invalid) is int and invalid == 0:
             continue  # the integer zero is the legal ppo-only switch for period_signal only
         kwargs = {'period_short': 1, 'period_long': 2, 'period_signal': 2,
                   'ma_type': 'sma', 'ma_type_signal': 'sma', name: invalid}

@@ -11,7 +11,7 @@ from ..exceptions import _OHLCVRequest, _active_ohlcv_request, _ohlcv_request
 from ..timeframe import *
 from .. import datasources
 from ..indicator_data import OHLCV_data
-from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE, TIME_UNITS_IN_ONE_SECOND
+from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE, TIME_UNITS_IN_ONE_SECOND, ONE_DAY, ONE_MILLISECOND
 from ..period_validation import check_declared_windows
 from ..datasources.history_bounds import EMPTY, MILLISECOND, UNKNOWN, known
 
@@ -293,7 +293,6 @@ class Indicators:
     def _fixed_synthetic_history_bounds(query, timeframe, begin, end):
         # Fixed OHLCV aggregates require the first and last daily openings of a
         # period. Inspect only candidate edge periods, with a fixed retry bound.
-        day = Timeframe.t1d.timedelta64()
         for _ in range(4):
             if begin > end:
                 return EMPTY
@@ -305,7 +304,7 @@ class Indicators:
             last = timeframe.begin_of_tf(daily.last_available_time)
             eligible = {}
             for label in dict.fromkeys((first, last)):
-                final_day = timeframe.next_bar_time(label) - day
+                final_day = timeframe.next_bar_time(label) - ONE_DAY
                 if label < daily.first_available_time or final_day > daily.last_available_time:
                     eligible[label] = False
                     continue
@@ -320,7 +319,7 @@ class Indicators:
             if eligible[first] and eligible[last]:
                 return known(first, last)
             begin = begin if eligible[first] else timeframe.next_bar_time(first)
-            end = end if eligible[last] else last - day
+            end = end if eligible[last] else last - ONE_DAY
 
         return EMPTY if begin > end else UNKNOWN
 
@@ -402,7 +401,7 @@ class Indicators:
             error = LTIExceptionBadTimeParameter('Time begin later of the now time')
             request = _active_ohlcv_request.get()
             if request is not None and request.indicators is self and request.timeframe == timeframe:
-                request.end = now if self.with_incomplete_bar else timeframe.begin_of_tf(now) - 1
+                request.end = now if self.with_incomplete_bar else timeframe.begin_of_tf(now) - ONE_MILLISECOND
                 request.annotate(error, 'after_current_time', 'left', 'current_time', known_end=now)
             raise error
 
@@ -412,7 +411,7 @@ class Indicators:
     def live_time_end(self, timeframe):
         if self.with_incomplete_bar:
             return self.time_end
-        return timeframe.begin_of_tf(self.time_end) - 1
+        return timeframe.begin_of_tf(self.time_end) - ONE_MILLISECOND
 
     def check_call_time_intervals(self, time_begin, time_end, timeframe):
 
@@ -533,7 +532,7 @@ class Indicators:
             now = request.clock_time
             if now is None:
                 now = _history_bounds_now()
-            if timeframe.begin_of_tf(request.end) > now + datasources.MAX_CLIENT_TIME_ERROR:
+            if timeframe.begin_of_tf(request.end) > now + datasources._MAX_CLIENT_TIME_ERROR_DELTA:
                 return request.annotate(error, 'after_current_time', 'right', 'current_time', known_end=now)
 
         side = side if timeframe == request.timeframe else None
@@ -630,8 +629,9 @@ class Indicators:
                 bar_data = bar_for_grow[:time_start_last_day] + new_day_data
 
         if bar_data.is_live:
-            time_end = bar_data.time[-1] + (timeframe.value if self.with_incomplete_bar else -1)
-            bar_data = bar_data[: time_end + timeframe.value]
+            step = timeframe.timedelta64()
+            time_end = bar_data.time[-1] + (step if self.with_incomplete_bar else -ONE_MILLISECOND)
+            bar_data = bar_data[: time_end + step]
 
         bar_data.close[bar_data.close == 0] = np.nan  # for old version compatibility
         self.check_bar_data(bar_data)
@@ -649,7 +649,7 @@ class Indicators:
             # A label denotes the whole aggregate, even when the pool starts inside it.
             first_day = history_start.astype('datetime64[D]')
             if first_day < history_start:
-                first_day += np.timedelta64(1, 'D')
+                first_day += ONE_DAY
             time_start = max(output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]'), first_day)
         time_end = self.live_time_end(output_timeframe)
         key = (symbol.lower(), source_timeframe)
@@ -793,7 +793,7 @@ class IndicatorProxy(ABC):
         time_begin = np.datetime64(np.datetime64(self.indicators.time_begin, 'D'), TIME_TYPE_UNIT)
 
         time_end = None if self.indicators.indicators_mode == IndicatorsMode.live else\
-            np.datetime64(np.datetime64(self.indicators.time_end, 'D') + 1, TIME_TYPE_UNIT) - 1
+            (np.datetime64(self.indicators.time_end, 'D') + ONE_DAY).astype(TIME_TYPE) - ONE_MILLISECOND
 
         return self.indicators.get_indicator_out(self.indicator_name, self.indicator_module, symbols, timeframe,
                                                  kwargs, time_begin, time_end)

@@ -6,11 +6,12 @@ from .online_source import _SourceRead, _valid_times
 from .sqlite_cache import Sqlite3Cache
 from .history_bounds import UNKNOWN, HistoryBounds
 from ..indicator_data import *
-from ..constants import PRICE_TYPE, VOLUME_TYPE
+from ..constants import PRICE_TYPE, VOLUME_TYPE, ONE_DAY, ONE_MILLISECOND
 
 
 DAYS_WAIT_FOR_ENTIRE = 7
 MAX_CLIENT_TIME_ERROR = TIME_UNITS_IN_ONE_SECOND * 60 * 15
+_MAX_CLIENT_TIME_ERROR_DELTA = MAX_CLIENT_TIME_ERROR * ONE_MILLISECOND
 
 BARS_FOR_INTERMEDIATE_SAVE = 10000
 
@@ -75,7 +76,6 @@ class SourceData:
             if (np.datetime64(now, 'D') - day_date).astype(np.int64) < DAYS_WAIT_FOR_ENTIRE:
                 return False
 
-        #assert timeframe.begin_of_tf(np.datetime64(day_date, TIME_TYPE_UNIT) + TIME_UNITS_IN_ONE_DAY) + timeframe.value + MAX_CLIENT_TIME_ERROR < now
         self.sql_bars_cache.save_day(self.datasource_id, symbol, timeframe, day_date, bar_data)
         return True
 
@@ -123,13 +123,13 @@ class SourceData:
         assert date_end.dtype.name == 'datetime64[D]'
 
         query_time_start = date_start.astype(TIME_TYPE)
-        query_time_end = (date_end + 1).astype(TIME_TYPE) - 1
+        query_time_end = (date_end + ONE_DAY).astype(TIME_TYPE) - ONE_MILLISECOND
         request = _ohlcv_request(self, symbol)
         grid_start = None
         if live_now is None:
             now = _utc_now()
-            last_bar_time_of_timeframe = timeframe.begin_of_tf(now - MAX_CLIENT_TIME_ERROR)
-            query_time_end = min(query_time_end, now + MAX_CLIENT_TIME_ERROR)
+            last_bar_time_of_timeframe = timeframe.begin_of_tf(now - _MAX_CLIENT_TIME_ERROR_DELTA)
+            query_time_end = min(query_time_end, now + _MAX_CLIENT_TIME_ERROR_DELTA)
             if request is not None:
                 request.clock_time = now
         else:
@@ -154,7 +154,7 @@ class SourceData:
         if live_now is not None and query_time_end == time_end:
             # Strict start < end adapters need an extra tick at an aligned cutoff.
             # Avoid including the next opening during an intra-bar refresh.
-            next_tick = query_time_end + np.timedelta64(1, TIME_TYPE_UNIT)
+            next_tick = query_time_end + ONE_MILLISECOND
             if time_end < live_now or timeframe.begin_of_tf(next_tick) != next_tick:
                 request_end = next_tick
         source_read = None if request is None else _SourceRead(self.online_source, request, symbol, timeframe)
@@ -166,14 +166,14 @@ class SourceData:
         day_date = date_start
         while day_date <= date_end:
 
-            time_end_day = (day_date + 1).astype(TIME_TYPE)
+            time_end_day = (day_date + ONE_DAY).astype(TIME_TYPE)
             time_start_day = day_date.astype(TIME_TYPE)
             day_grid_start = grid_start if day_date == date_start else None
             if day_grid_start is not None:
                 time_start_day = day_grid_start
 
             if live_now is not None:
-                time_end_day = min(time_end_day, query_time_end + 1)
+                time_end_day = min(time_end_day, query_time_end + ONE_MILLISECOND)
             i_day_start = i_day_end = 0
             if bars_data is not None:
                 i_day_start = np.searchsorted(bars_data[0], time_start_day)
@@ -230,7 +230,7 @@ class SourceData:
             if is_incomplete_day:
                 break
 
-            day_date += 1
+            day_date += ONE_DAY
 
         # A write can fail on any day. Keep the acquired closed rows of the whole
         # portion available for retry before attempting the first write.
@@ -265,7 +265,7 @@ class SourceData:
         if retry_start is None and day.is_incomplete_day and closed is not None:
             retry_start = closed.end_bar_time
 
-        at_overlap = (date == now.astype('datetime64[D]') - np.timedelta64(1, 'D')
+        at_overlap = (date == now.astype('datetime64[D]') - ONE_DAY
                       and day.end_bar_time == day.timeframe.prev_bar_time(now))
         missing_overlap = at_overlap and np.isnan(day.close[-1])
         if missing_overlap and retry_start is None:
@@ -293,7 +293,7 @@ class SourceData:
         date_from = date_start
         request = _ohlcv_request(self, symbol)
         while date_from <= date_end:
-            date_to = min(date_from + intermediate_save_days - 1, date_end)
+            date_to = min(date_from + (intermediate_save_days - 1) * ONE_DAY, date_end)
             try:
                 downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
                                                      live_now, time_end, live_days=live_days, retry_days=retry_days,
@@ -304,7 +304,7 @@ class SourceData:
                 if request is not None and getattr(error, 'details', None) is None:
                     request.annotate(error, 'read_failed')
                 raise
-            date_from = date_to + 1
+            date_from = date_to + ONE_DAY
             for downloaded_day_data in downloaded_days:
                 self.append_series_from_day_data(downloaded_day_data, series)
                 if downloaded_day_data.is_incomplete_day:
@@ -362,23 +362,23 @@ class SourceData:
             if day_data is None:
                 if start_day_for_download is None:
                     start_day_for_download = day_date
-                day_date += 1
+                day_date += ONE_DAY
                 continue
 
             if start_day_for_download is not None:
                 last_day_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
-                                                                      day_date - 1, day_for_grow, series,
+                                                                      day_date - ONE_DAY, day_for_grow, series,
                                                                       live_now, time_end, live_days=live_days,
                                                                       retry_days=retry_days, day_updates=day_updates)
                 assert not last_day_is_incomplete
                 start_day_for_download = None
 
             self.append_series_from_day_data(day_data, series)
-            day_date += 1
+            day_date += ONE_DAY
 
         if start_day_for_download is not None:
             tail_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
-                                                              day_date - 1, day_for_grow, series,
+                                                              day_date - ONE_DAY, day_for_grow, series,
                                                               live_now, time_end, live_days=live_days,
                                                               retry_days=retry_days, day_updates=day_updates)
             is_live = is_live or tail_is_incomplete
@@ -386,7 +386,7 @@ class SourceData:
         if not series[0] and not is_live:
             error = LTIExceptionEmptyBarData()
             if (request is not None and request.clock_time is not None
-                    and time_begin > request.clock_time + MAX_CLIENT_TIME_ERROR):
+                    and time_begin > request.clock_time + _MAX_CLIENT_TIME_ERROR_DELTA):
                 request.annotate(error, 'after_current_time', 'left', 'current_time',
                                  known_end=request.clock_time)
             raise error
