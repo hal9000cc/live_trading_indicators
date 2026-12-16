@@ -3,6 +3,7 @@ import datetime as dt
 import numpy as np
 import pytest
 
+from live_trading_indicators import Indicators
 from live_trading_indicators.cast_input_params import cast_time
 from live_trading_indicators.exceptions import LTIExceptionBadTimeParameter
 from live_trading_indicators.timeframe import Timeframe
@@ -19,6 +20,14 @@ from live_trading_indicators.timeframe import Timeframe
     (np.datetime64('2024-02-29T10:00', '15m'), '2024-02-29T10:00', '2024-02-29T10:14:59.999'),
     (np.datetime64('2024-12', '3M'), '2024-10-01', '2024-12-31T23:59:59.999'),
     (np.datetime64('2025', '2Y'), '2024-01-01', '2025-12-31T23:59:59.999'),
+    pytest.param(
+        np.datetime64('1970-04-17T18:02:52.036', '1000000000ps'),
+        '1970-04-17T18:02:52.036', '1970-04-17T18:02:52.036', id='picosecond-overflow-boundary',
+    ),
+    pytest.param(
+        np.datetime64('2024-02-29T10:00', 'ms').astype('datetime64[1000000000ps]'),
+        '2024-02-29T10:00', '2024-02-29T10:00', id='picosecond-leap-day',
+    ),
 ])
 def test_cast_time_preserves_input_step(value, start, end):
     for end_of_unit, expected in ((False, start), (True, end)):
@@ -26,6 +35,21 @@ def test_cast_time_preserves_input_step(value, start, end):
         assert type(actual) is np.datetime64
         assert actual.dtype == np.dtype('datetime64[ms]')
         assert actual == np.datetime64(expected, 'ms')
+
+
+def test_indicators_time_end_preserves_picosecond_step():
+    expected = np.datetime64('2024-02-29T10:00', 'ms')
+    time_end = expected.astype('datetime64[1000000000ps]')
+    indicators = Indicators('binance', '2024-02-29', time_end, print_log=False)
+    assert indicators.time_end.dtype == expected.dtype
+    assert indicators.time_end == expected
+
+
+@pytest.mark.parametrize('module', ['live_trading_indicators.constants', 'live_trading_indicators'])
+def test_internal_time_steps_are_excluded_from_star_import(module):
+    namespace = {}
+    exec(f'from {module} import *', namespace)
+    assert not {'ONE_DAY', 'ONE_MILLISECOND'}.intersection(namespace)
 
 
 @pytest.mark.parametrize('value', [np.datetime64('NaT', '15m'), 'NaT', 'nat', ''])

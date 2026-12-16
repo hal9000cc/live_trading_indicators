@@ -1,5 +1,20 @@
 import numpy as np
 
+# These legacy names are also re-exported by the package.
+__all__ = [
+    'np',
+    'PRICE_TYPE',
+    'VOLUME_TYPE',
+    'VOLUME_TYPE_PRECISION',
+    'UNKNOWN_PRICE',
+    'TIME_TYPE',
+    'TIME_TYPE_UNIT',
+    'TIME_UNITS_IN_ONE_SECOND',
+    'TIME_UNITS_NAME_FOR_TIMEDELTA',
+    'TIME_UNITS_IN_ONE_DAY',
+    'CONFIG_FILE_NAME',
+]
+
 PRICE_TYPE = float
 VOLUME_TYPE = float
 VOLUME_TYPE_PRECISION = 15

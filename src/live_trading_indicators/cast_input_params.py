@@ -22,7 +22,8 @@ def cast_time(time_parameter, end_of_unit=False):
             if unit == 'generic':
                 time = time_parameter.astype(TIME_TYPE)
             else:
-                time = (time_parameter + np.timedelta64(step, unit)).astype(TIME_TYPE) - ONE_MILLISECOND
+                tick = np.timedelta64(1, f'{step}{unit}')
+                time = (time_parameter + tick).astype(TIME_TYPE) - ONE_MILLISECOND
         else:
             time = time_parameter.astype(TIME_TYPE)
 
