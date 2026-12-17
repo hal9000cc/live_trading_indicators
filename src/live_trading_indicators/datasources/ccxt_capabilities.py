@@ -7,6 +7,7 @@ history capabilities.
 
 from collections.abc import MutableMapping
 from dataclasses import dataclass, replace
+import re
 from typing import Callable
 
 from ..exceptions import LTIExceptionBadParameterValue
@@ -16,6 +17,7 @@ from .ccxt_strategies import (
     binance_spot_lookup, bitstamp_candles, bybit_bounds, bybit_candles, bybit_spot_lookup,
 )
 from .history_bounds import SelectionOrder
+from .instrument import UNVERIFIED_SERIES
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,10 @@ class SelectorRules:
     readable_spot_symbol: bool = False
     check_route: Callable | None = None
 
+    def market_id_keys(self):
+        generic = ('symbol', 'pair', 'instId', 'currency_pair')
+        return generic if self.symbol_id_key is None else (*generic, self.symbol_id_key)
+
     def period(self, exchange, market, params):
         if self.period_for_request is not None:
             return self.period_for_request(exchange, market, params)
@@ -58,6 +64,7 @@ class MarketProperties:
     utc_spot_history: bool = False
     alias_market_type: Callable | None = None
     candle_response: CandleResponseCheck | None = None
+    series: tuple = ()
 
 
 def selector_conflict(key, value, expected, description):
@@ -260,3 +267,122 @@ class _HistoryCapabilitiesView(MutableMapping):
 
 
 HISTORY_CAPABILITIES = _HistoryCapabilitiesView()
+
+
+def _candle_timezone(value):
+    if type(value) not in (int, str):
+        raise LTIExceptionBadParameterValue('Invalid candle timeZone')
+    match = re.fullmatch(r'([+-]?)(\d{1,2})(?::([0-5]\d))?', str(value))
+    if not match:
+        raise LTIExceptionBadParameterValue('Invalid candle timeZone')
+    sign, hours, minutes = match.groups()
+    offset = int(hours) * 60 + int(minutes or 0)
+    return -offset if sign == '-' else offset
+
+
+def _session_flag(value):
+    if type(value) is bool:
+        return value
+    if type(value) in (str, int) and str(value).lower() in ('true', 'false', '1', '0'):
+        return str(value).lower() in ('true', '1')
+    raise LTIExceptionBadParameterValue('Invalid candle outsideRth')
+
+
+@dataclass(frozen=True)
+class SeriesProperty:
+    name: str
+    keys: tuple
+    default: object
+    normalize: Callable
+
+
+def _price(value):
+    return {
+        'LTP': 'trade', 'Last': 'trade', 'last': 'trade', 'trades': 'trade',
+        'Mark': 'mark', 'MARK_PRICE': 'mark', 'mark-prices': 'mark',
+        'Index': 'index', 'index-prices': 'index', 'underlying': 'index',
+    }.get(value, value)
+
+
+def _text(value):
+    if not isinstance(value, str):
+        raise LTIExceptionBadParameterValue('Invalid candle series selector')
+    return value
+
+
+_TRADE_PRICE = SeriesProperty('price', ('price',), 'trade', _text)
+_BINANCE_TIMEZONE = SeriesProperty('timeZone', ('timeZone',), 0, _candle_timezone)
+_CONTRACT_PRICE = {
+    'aster', 'backpack', 'bequant', 'bingx', 'binance', 'binancecoinm', 'binanceusdm', 'bitget',
+    'btse', 'bybit', 'cryptocom', 'deepcoin', 'delta', 'gate', 'gateio', 'hitbtc', 'kraken',
+    'kucoin', 'kucoinfutures', 'mexc', 'mudrex', 'okx', 'tokocrypto', 'toobit', 'weex',
+}
+for _exchange in _CONTRACT_PRICE:
+    for _market in ('swap', 'future'):
+        _MARKETS.setdefault((_exchange, _market), {})['series'] = (_TRADE_PRICE,)
+
+for _exchange in ('binance', 'binanceus'):
+    _MARKETS.setdefault((_exchange, 'spot'), {})['series'] = (_BINANCE_TIMEZONE,)
+
+for _exchange, _keys in (('htx', ('priceType', 'price')), ('zebpay', ('priceType',)),
+                         ('grvt', ('priceType',))):
+    for _market in ('swap', 'future'):
+        _MARKETS.setdefault((_exchange, _market), {})['series'] = (
+            SeriesProperty('price', _keys, 'trade', lambda value: _price(_text(value))),)
+for _exchange in ('derive', 'krakenfutures'):
+    _MARKETS.setdefault((_exchange, None), {})['series'] = (_TRADE_PRICE,)
+
+def _named_price(value):
+    return _price(_text(value))
+
+
+_MARKETS[('paradex', None)] = dict(series=(SeriesProperty('price', ('price',), 'trade', _named_price),))
+_MARKETS[('extended', None)] = dict(series=(
+    SeriesProperty('price', ('candleType', 'price'), 'trade', _named_price),
+))
+for _market in ('spot', 'swap', 'rfq'):
+    _MARKETS.setdefault(('backpack', _market), {})['series'] = (
+        SeriesProperty('price', ('priceType', 'price'), 'trade', _named_price),
+        SeriesProperty('source', ('source',), 'External' if _market == 'rfq' else 'Venue', _text),
+    )
+
+_MARKETS[('alpaca', 'spot')] = dict(series=(SeriesProperty('loc', ('loc',), 'us', _text),))
+_MARKETS[('interactivebrokers', None)] = dict(series=(
+    SeriesProperty('source', ('source',), 'Last', _text),
+    SeriesProperty('outsideRth', ('outsideRth',), False, _session_flag),
+))
+
+
+def series_params(exchange, market_type, params, *, symbol='', market_id=None):
+    if exchange == 'backpack' and '.RFQ/' in symbol:
+        market_type = 'rfq'
+    if exchange in ('binance', 'binanceus') and market_type == 'spot' and params.get('price') in (
+            'mark', 'index', 'premiumIndex'):
+        # This selector can route away from Spot before the candles are read.
+        return UNVERIFIED_SERIES
+
+    properties = market_properties((exchange, market_type))
+    for key in properties.selectors.market_id_keys():
+        if key in params and params[key] not in (symbol, market_id):
+            # A native override may replace the market ID on the wire. The
+            # catalogue choice cannot establish this response's identity.
+            return UNVERIFIED_SERIES
+
+    effective = []
+    for prop in properties.series:
+        requested = next((params[key] for key in prop.keys if params.get(key) is not None), prop.default)
+        value = prop.normalize(requested)
+        if value != prop.default:
+            effective.append((prop.name, value))
+    return tuple(sorted(effective))
+
+
+def canonical_market_type(symbol):
+    # A persisted unified name retains the market family. Any exchange-specific
+    # distinctions needed by series selectors are declared in market_properties.
+    if ':' not in symbol:
+        return 'spot'
+    suffix = symbol.rsplit(':', 1)[1]
+    if '-' not in suffix:
+        return 'swap'
+    return 'option' if suffix.endswith(('-C', '-P')) else 'future'

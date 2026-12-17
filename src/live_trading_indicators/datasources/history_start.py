@@ -32,13 +32,7 @@ def quote_parameters_are_ambiguous(source, exchange_params, *, builtin):
     params = exchange_params or {}
     if builtin and source == 'binance':
         return False
-    if not builtin or not source.startswith('ccxt.'):
-        return bool(params)
-    names = frozenset(params) - {'limit'}
-    if source == 'ccxt.binance' and params.get('timeZone') == '0':
-        # Spelling out the default UTC grid leaves the Spot candles unchanged.
-        names -= {'timeZone'}
-    return bool(names)
+    return bool(params) and (not builtin or not source.startswith('ccxt.'))
 
 
 def ccxt_unified_symbol(symbol):

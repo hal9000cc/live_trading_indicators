@@ -64,5 +64,7 @@ def test_weekly_and_monthly_bounds_share_native_daily_proof(binance_wire, utc_cl
     fresh = binance_wire.queries[before:]
     assert fresh and all(query.timeframe == '1d' and query.start != 0 for query in fresh)
     with pool.source_data.sql_bars_cache.sl3base as db:
-        assert db.execute('SELECT timeframe, count(*) FROM history_start GROUP BY timeframe').fetchall() == [
+        stored = db.execute('SELECT timeframe, count(*) FROM history_start JOIN series USING (series_id) '
+                               'GROUP BY timeframe')
+        assert stored.fetchall() == [
             (86400000, 1)]

@@ -93,7 +93,7 @@ def check_storage(directory, snapshot_path, *, product=False):
         records = []
         for source, symbol, tf_ms, day, compression, *blobs in db.execute(
             "SELECT source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume "
-            "FROM quotes ORDER BY timeframe, day"
+            "FROM quotes JOIN series USING (series_id) ORDER BY timeframe, day"
         ):
             if not product:
                 assert source == "scenario_local" and symbol == snapshot["symbol"], (source, symbol)

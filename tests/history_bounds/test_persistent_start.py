@@ -11,6 +11,8 @@ import pytest
 
 import live_trading_indicators as lti
 
+from .test_bybit_global import seed_start
+
 from .assertions import assert_bounds
 from .wire import candle, ms
 
@@ -41,8 +43,10 @@ def test_small_persistent_sqlite_profile(binance_wire, utc_clock, lti_environmen
 
         with closing(sqlite3.connect(path)) as db:
             assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
-            assert dict(db.execute('SELECT name, value FROM config')) == {'version': '4', 'revision': '1'}
-            assert db.execute('SELECT * FROM history_start').fetchall() == [
+            assert dict(db.execute('SELECT name, value FROM config')) == {'version': '4', 'revision': '2'}
+            assert db.execute(
+                'SELECT source, symbol, timeframe, first_time, checked_at '
+                'FROM history_start JOIN series USING (series_id)').fetchall() == [
                 ('binance', 'btcusdt', 86400000, ms(first), ms('2024-02-03T12:00'))]
         print('TASK113_SMALL ' + json.dumps({
             'root': root, 'sha256': closed_hash,
@@ -193,8 +197,7 @@ def test_contradictory_cached_rows_are_returned_and_invalidate_floor(binance_wir
     local = lti.Indicators('binance', earlier, earlier, cache_only=True)
     before = attempts(tape)
     with closing(local.source_data.sql_bars_cache.sl3base) as db:
-        db.execute("INSERT INTO history_start VALUES ('binance', 'btcusdt', 3600000, ?, ?)",
-                   (ms(later), ms('2024-02-20')))
+        seed_start(local, 'binance', 'btcusdt', None, 3600000, ms(later), ms('2024-02-20'))
         assert local.OHLCV('btcusdt', '1h') == old_bars
         assert db.execute('SELECT count(*) FROM history_start').fetchone() == (0,)
         assert_bounds(local.history_bounds('btcusdt', '1h'), 'known', earlier, earlier)
@@ -266,8 +269,7 @@ def test_global_local_bounds_retract_a_conflicting_start(binance_wire, utc_clock
 
     online = lti.Indicators('binance')
     with closing(online.source_data.sql_bars_cache.sl3base) as db:
-        db.execute("INSERT INTO history_start VALUES ('binance', 'btcusdt', 86400000, ?, ?)",
-                   (ms(later), ms(utc_clock.value)))
+        seed_start(online, 'binance', 'btcusdt', None, 86400000, ms(later), ms(utc_clock.value))
         tape.put('spot', 'ETHUSDT', '1d', [candle(later)])
         assert_bounds(online.history_bounds('ethusdt', '1d'), 'known', later, later)
     total = attempts(tape)
@@ -278,7 +280,7 @@ def test_global_local_bounds_retract_a_conflicting_start(binance_wire, utc_clock
         assert_bounds(local.history_bounds('btcusdt', '1d'), 'unknown')
         assert_bounds(local.history_bounds('btcusdt', '1d'), 'unknown')
         assert_bounds(local.history_bounds('ethusdt', '1d'), 'partial', later)
-        assert db.execute('SELECT symbol FROM history_start').fetchall() == [('ethusdt',)]
+        assert db.execute('SELECT symbol FROM history_start JOIN series USING (series_id)').fetchall() == [('ethusdt',)]
         assert db.execute('SELECT * FROM quotes').fetchall() == original_quotes
     assert attempts(tape) == total
 
@@ -376,8 +378,7 @@ def test_early_subwindow_keeps_an_actual_conflicting_cached_candle(binance_wire,
     total = attempts(tape)
     wide = lti.Indicators('binance', early, late)
     with closing(wide.source_data.sql_bars_cache.sl3base) as db:
-        db.execute("INSERT INTO history_start VALUES ('binance', 'btcusdt', 86400000, ?, ?)",
-                   (ms(late), ms(utc_clock.value)))
+        seed_start(wide, 'binance', 'btcusdt', None, 86400000, ms(late), ms(utc_clock.value))
         assert wide.OHLCV('btcusdt', '1d', early, early) == expected
         assert db.execute('SELECT first_time FROM history_start').fetchall() == []
     assert attempts(tape) == total
@@ -492,8 +493,8 @@ def test_parameterized_module_does_not_read_or_write_shared_series(utc_clock, lt
         pool = lti.Indicators(source, day, day, exchange_params=params, quotation_database=str(db_path))
         with closing(pool.source_data.sql_bars_cache.sl3base) as db:
             np.testing.assert_array_equal(pool.OHLCV('asset', '1d').close, [102])
-            assert db.execute('SELECT source, symbol FROM quotes').fetchall() == (
-                [] if params else [('vendor.adapter', 'X:asset')])
+            assert db.execute('SELECT source, symbol FROM quotes JOIN series USING (series_id)').fetchall() == (
+                [] if params else [('vendor.adapter', 'asset')])
     assert b'private-fixture-key' not in db_path.read_bytes()
     assert initializations == ['A', None] and len(tape.requests) == 2
 

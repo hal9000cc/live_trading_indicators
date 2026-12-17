@@ -236,8 +236,7 @@ class Indicators:
         self.source_data.ccxt = ccxt_source
         if ccxt_source:
             self.source_data.alias_context = alias_market_context(exchange_params or {})
-        self.source_data.explicit_binance_utc = (
-            ccxt_source and datasource_id == 'ccxt.binance' and (exchange_params or {}).get('timeZone') == '0')
+            self.source_data.exchange_params = dict(exchange_params or {})
         self.source_data.sql_bars_cache.exact_symbols = not builtin
         self.source_data.sql_bars_cache.ccxt_symbols = ccxt_source
         self.source_data.ambiguous_parameters = ambiguous

@@ -134,13 +134,15 @@ def ccxt_wire(monkeypatch):
             lo, hi = 'startTime', 'endTime'
         else:
             assert path in ('/api/v3/klines', '/fapi/v1/klines',
-                                   '/fapi/v1/markPriceKlines'), path
+                                   '/fapi/v1/markPriceKlines', '/fapi/v1/indexPriceKlines'), path
             market = 'linear' if path.startswith('/fapi/') else 'spot'
             timeframe = args['interval']
             lo, hi = 'startTime', 'endTime'
             if '/markPrice' in path:
                 series = 'mark'
-        query = Query(market, args['symbol'], timeframe,
+            if '/indexPrice' in path:
+                series = 'index'
+        query = Query(market, args['pair' if series == 'index' else 'symbol'], timeframe,
                       int(args[lo]) if lo in args else None,
                       int(args[hi]) if hi in args else None,
                       int(args.get('limit', 200)), series)

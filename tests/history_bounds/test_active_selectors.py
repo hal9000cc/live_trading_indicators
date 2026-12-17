@@ -507,7 +507,7 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
         original = exchange.session.get_adapter('https://api.bybit.com')
         database_connection = writer.source_data.sql_bars_cache.sl3base
         database_connection.execute(
-            "INSERT INTO quotes VALUES ('ccxt.bybit', 'unrelated/market', 3600000, 19207, 0, ?,?,?,?,?,?)",
+            "INSERT INTO quotes_legacy VALUES ('ccxt.bybit', 'unrelated/market', 3600000, 19207, 0, ?,?,?,?,?,?)",
             tuple(bytes([field]) for field in range(6)))
         before = quote_rows(reader)
         assert len(before) == 1

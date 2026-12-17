@@ -7,6 +7,8 @@ import pytest
 
 import live_trading_indicators as lti
 
+from .test_bybit_global import seed_start
+
 from .assertions import assert_bounds
 from adapters.test_pagination_http import install_market
 
@@ -171,9 +173,7 @@ def test_ccxt_limit_one_reconciles_only_an_unambiguous_opening(ccxt_wire, utc_cl
             if '/klines?' in url and payload:
                 # Another connection publishes after the reader took its snapshot.
                 with pool(cache_only=True, src=source) as peer:
-                    peer.source_data.sql_bars_cache.sl3base.execute(
-                        'INSERT INTO history_start VALUES (?, ?, 3600000, ?, ?)',
-                        (source, 'M:["BTC/USDT","BTCUSDT"]', ms(late), ms(NOW)))
+                    seed_start(peer, source, symbol, 'BTCUSDT', 3600000, ms(late), ms(NOW))
                 if duplicate:
                     payload.append([ms(first), 300, 304, 298, 302, 9])
             return payload

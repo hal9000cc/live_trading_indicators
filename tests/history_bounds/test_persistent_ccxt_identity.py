@@ -93,7 +93,13 @@ def test_alias_updates_without_mixing_legacy_market_rows(tmp_path, ccxt_wire, fi
         exchange.set_markets([market for market in loader(exchange) if market['symbol'] == other])
         assert reader.OHLCV(ALIAS, '1h').close.tolist() == [prices[other][0]] * 24 + [prices[other][1]] * 24
         assert len(tape.queries) == 2 and tape.queries[-1].start == ms(END)
-        assert set(original) <= set(quote_rows(reader))
+        rows = quote_rows(reader)
+        for source, symbol, tf, day, *values in original:
+            keys = {symbol}
+            if symbol in (SPOT.lower(), SWAP.lower()):
+                keys.add(f'M:["{symbol.upper()}","{ALIAS}"]')
+            assert any(row[:1] == (source,) and row[1] in keys and row[2:] == (tf, day, *values)
+                       for row in rows)
         reopened = open_pool(stack, db, START, END, cache_only=True)
         assert reopened.OHLCV(ALIAS, '1h').close.tolist() == [prices[other][0]] * 24 + [prices[other][1]] * 24
         assert len(tape.queries) == 2

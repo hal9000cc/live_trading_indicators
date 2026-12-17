@@ -5,7 +5,7 @@ spec, never from the implementation:
 
 1. Re-saving the key (source, symbol, timeframe, day) in `quotes` must succeed and keep
    the whole first row. The named means are targeted
-   `ON CONFLICT(source, symbol, timeframe, day) DO NOTHING`; `INSERT OR IGNORE` and any
+   `ON CONFLICT(series_id, day) DO NOTHING`; `INSERT OR IGNORE` and any
    blanket `IntegrityError` suppression do not qualify.
 2. A different integrity error (test trigger rejecting INSERT for a new key, a partial
    UNIQUE index) must reach the caller.
@@ -110,7 +110,8 @@ def raw_quotes(db_path):
         connection.execute('PRAGMA query_only = ON')
         rows = connection.execute(
             'SELECT source, symbol, timeframe, day, compression_type, '
-            'time, open, high, low, close, volume FROM quotes').fetchall()
+            'time, open, high, low, close, volume FROM quotes JOIN series USING (series_id) '
+            'UNION ALL SELECT * FROM quotes_legacy').fetchall()
     decoded = []
     for row in rows:
         compression = int(row[4])
@@ -376,7 +377,7 @@ def test_different_keys_keep_storing_independently(tmp_path):
         ('srcA', 'k2', Timeframe.t1h, DAY, 500.0),          # different symbol
     ]
     for source, symbol, timeframe, day, base in writes:
-        cache.save_day(Instrument(source, symbol), timeframe, day, payload(base=base, day=day))
+        cache.save_day(Instrument(source, symbol.lower()), timeframe, day, payload(base=base, day=day))
     cache.sl3base.close()
 
     rows = raw_quotes(db)
@@ -396,7 +397,7 @@ def test_symbol_case_is_one_key_and_the_first_row_wins(tmp_path):
     cache = open_cache(db)
     first = payload(base=100.0)
     second = payload(base=900.0)
-    cache.save_day(Instrument('task031src', 'SymCase'), Timeframe.t1h, DAY, first)
+    cache.save_day(Instrument('task031src', 'SymCase'.lower()), Timeframe.t1h, DAY, first)
     cache.save_day(Instrument('task031src', 'symcase'), Timeframe.t1h, DAY, second)  # same normalized key
     cache.sl3base.close()
 
@@ -412,7 +413,7 @@ def test_symbol_case_is_one_key_and_the_first_row_wins(tmp_path):
 _POISON_SOURCE = 'task031-poison'
 _POISON_TRIGGER = (
     "CREATE TRIGGER task031_refuse_poison BEFORE INSERT ON quotes "
-    f"WHEN NEW.source = '{_POISON_SOURCE}' "
+    f"WHEN (SELECT source FROM series WHERE series_id = NEW.series_id) = '{_POISON_SOURCE}' "
     "BEGIN SELECT RAISE(ABORT, 'TASK-031 independent integrity trigger'); END")
 
 
@@ -438,13 +439,13 @@ def test_trigger_integrity_error_for_a_new_key_propagates(tmp_path):
 def test_conflict_on_a_different_constraint_propagates(tmp_path):
     """A UNIQUE violation the PK conflict clause does not cover must not be ignored.
 
-    This node is what separates the targeted ON CONFLICT(source, symbol, timeframe, day)
+    This node is what separates the targeted ON CONFLICT(series_id, day)
     DO NOTHING from INSERT OR IGNORE: a second row with a different day key still breaks
     this partial index, OR IGNORE would hide that, the targeted clause must not.
     """
     db = tmp_path / 'partial' / 'quotes.db'
     cache = open_cache(db)
-    cache.sl3base.execute('CREATE UNIQUE INDEX task031_one_row_per_symbol ON quotes(symbol)')
+    cache.sl3base.execute('CREATE UNIQUE INDEX task031_one_day_per_series ON quotes(series_id)')
     cache.save_day(Instrument('task031src', 'symux'), Timeframe.t1h, DAY, payload())
 
     with pytest.raises(sqlite3.IntegrityError):

@@ -112,8 +112,8 @@ def run_history(lti_environment, monkeypatch):
         try:
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
                 stored = connection.execute(
-                    "SELECT day FROM quotes WHERE source = ? AND symbol = ? AND timeframe = ? AND length(time) > 0"
-                    " ORDER BY day",
+                    "SELECT day FROM quotes JOIN series USING (series_id) "
+                    "WHERE source = ? AND symbol = ? AND timeframe = ? AND length(time) > 0 ORDER BY day",
                     (SOURCE_ID, SYMBOL, int(lti.Timeframe.t1d)),
                 )
                 cached_dates = [str(np.datetime64(day, "D")) for (day,) in stored]

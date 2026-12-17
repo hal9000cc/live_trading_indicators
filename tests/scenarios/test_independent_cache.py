@@ -152,7 +152,9 @@ def test_cache_keys_separate_symbol_and_native_timeframe(clock, local_source, po
         assert_bars(pool.OHLCV(symbol, timeframe), expected)
     assert [(r.symbol, r.timeframe) for r in source.requests] == [("alpha", "1h"), ("beta", "1h"), ("alpha", "1d")]
     with closing(sqlite3.connect(clear_data["quotation_database"])) as database:
-        assert database.execute("SELECT symbol, timeframe FROM quotes ORDER BY symbol, timeframe").fetchall() == [
+        stored = database.execute("SELECT symbol, timeframe FROM quotes JOIN series USING (series_id) "
+                                  "ORDER BY symbol, timeframe")
+        assert stored.fetchall() == [
             ("alpha", 3_600_000), ("alpha", 86_400_000), ("beta", 3_600_000)]
     pool.source_data.sql_bars_cache.sl3base.close()
     restarted = pools("2025-01-01", "2025-01-01")

@@ -240,7 +240,7 @@ def test_builtin_module_and_string_share_one_cache_key_without_extra_reads(monke
 
     with closing(sqlite3.connect(database)) as connection:
         rows = connection.execute(
-            'select source, count(*) from quotes group by source').fetchall()
+            'select source, count(*) from quotes JOIN series USING (series_id) group by source').fetchall()
     assert rows == [('scenario_local', 2)]
 
 
@@ -270,7 +270,7 @@ def test_builtin_string_and_module_share_one_cache_key(binance_http, lti_environ
     assert [call for call in binance_http.calls if '/klines' in call] == klines_after_string
     with closing(sqlite3.connect(database)) as connection:
         rows = connection.execute(
-            'select source, count(*) from quotes group by source').fetchall()
+            'select source, count(*) from quotes JOIN series USING (series_id) group by source').fetchall()
     assert rows == [('binance', 2)]
 
 
@@ -302,7 +302,8 @@ def test_external_modules_keep_qualified_cache_keys(monkeypatch, lti_environment
 
     with closing(sqlite3.connect(database)) as connection:
         rows = connection.execute(
-            'select source, count(*) from quotes group by source order by source').fetchall()
+            'select source, count(*) from quotes join series using (series_id) '
+            'group by source order by source').fetchall()
     assert rows == [(EXTERNAL_A, 1), (EXTERNAL_B, 1)]
 
 
@@ -387,4 +388,5 @@ def test_lazy_and_regular_external_module_follow_same_cache_policy(monkeypatch, 
                                       pools[1].OHLCV('sym/one', '1h').data[field])
     with closing(sqlite3.connect(database)) as connection, connection:
         expected = [(module_name, 2)] if exchange_params is None else []
-        assert connection.execute('select source, count(*) from quotes group by source').fetchall() == expected
+        stored = connection.execute('select source, count(*) from quotes join series using (series_id) group by source')
+        assert stored.fetchall() == expected

@@ -5,13 +5,14 @@ import numpy as np
 from enum import IntEnum
 import importlib
 import os
-from contextlib import closing
+from contextlib import contextmanager
 from ..indicator_data import OHLCV_day
 from ..constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_SECOND
 from ..exceptions import *
 
 from .instrument import Instrument
-from .sqlite_migrations import DATABASE_VERSION, DATABASE_REVISION, prepare_database, read_config
+from .series import legacy_storage_symbol, series_columns
+from .sqlite_migrations import DATABASE_VERSION, DATABASE_REVISION, prepare_database, read_config, resolve_series
 from .history_bounds import as_milliseconds
 from .online_source import strict_times
 
@@ -37,6 +38,7 @@ class Sqlite3Cache:
         self.compression_modules = dict()
         self.exact_symbols = False
         self.ccxt_symbols = False
+        self._series_ids = {}
 
         database_folder = os.path.split(self.database_file)[0]
         if database_folder:
@@ -45,6 +47,7 @@ class Sqlite3Cache:
         self.sl3base = sql.connect(self.database_file, isolation_level=None)
         try:
             prepare_database(self.sl3base)
+            self.sl3base.execute('PRAGMA foreign_keys = ON')
             self.database_config = self.get_config()
         except BaseException:
             self.sl3base.close()
@@ -67,16 +70,51 @@ class Sqlite3Cache:
             return 'X:' + symbol
         return symbol.lower()
 
-    def _storage_symbol(self, instrument):
-        if instrument.market_id is None:
-            return self.quote_symbol(instrument.symbol)
-        # Released quote keys are folded text. The reserved uppercase prefix
-        # and JSON pair preserve both exact strings without rewriting old rows.
-        return 'M:' + json.dumps((instrument.symbol, instrument.market_id), separators=(',', ':'))
+    def _series_id(self, instrument, timeframe, *, create=False):
+        key = instrument, timeframe
+        series_id = self._series_ids.get(key)
+        if series_id is None:
+            series_id = resolve_series(self.sl3base, series_columns(*key), create=create)
+            if series_id is not None and not self.sl3base.in_transaction:
+                self._series_ids[key] = series_id
+        return series_id
 
-    def _columns(self, instrument, timeframe):
-        assert not instrument.series_params
-        return instrument.source, self._storage_symbol(instrument), timeframe
+    @contextmanager
+    def _write(self):
+        if self.sl3base.in_transaction:
+            yield
+        else:
+            self.sl3base.execute('BEGIN IMMEDIATE')
+            with self.sl3base:
+                yield
+
+    def _archive_keys(self, instrument, timeframe):
+        if instrument.series_params:
+            return None, None
+        folded = self.quote_symbol(instrument.symbol)
+        if instrument.market_id is None:
+            return (instrument.source, folded, timeframe), None
+        exact = (instrument.source, legacy_storage_symbol(instrument), timeframe)
+        return exact, (instrument.source, folded, timeframe) if self.owns_legacy_symbol(instrument) else None
+
+    def _day_keys(self, instrument, timeframe, day):
+        exact, folded = self._archive_keys(instrument, timeframe)
+        neutral = (instrument.source, instrument.symbol, timeframe, day) if folded is not None else None
+        return (*exact, day) if exact else None, (*folded, day) if folded else None, neutral
+
+    def _discard_archived_day(self, exact, folded, neutral):
+        for key in (exact, folded):
+            if key is not None:
+                for table in ('quote_origins_legacy', 'quotes_legacy'):
+                    self.sl3base.execute(
+                        f'DELETE FROM {table} WHERE (source, symbol, timeframe, day) = (?, ?, ?, ?)', key)
+        if neutral is not None:
+            self.sl3base.execute("""
+                DELETE FROM quotes WHERE series_id = (
+                    SELECT series_id FROM series WHERE (source, symbol, timeframe) = (?, ?, ?)
+                      AND market_id = '' AND series_params = '{}'
+                ) AND day = ?
+                """, neutral)
 
     def get_compression_module(self, compression_type):
 
@@ -114,7 +152,6 @@ class Sqlite3Cache:
     def save_day(self, instrument, timeframe, day_date, bar_data, *, source_observed=False, proof=None):
         assert isinstance(bar_data, OHLCV_day)
 
-        source, storage_symbol, timeframe = self._columns(instrument, timeframe)
         logging.debug(f'saving to sql {instrument} {timeframe} {day_date}')
 
         if self.compression_type == CompressionType.auto:
@@ -128,9 +165,6 @@ class Sqlite3Cache:
             compression_type = self.compression_type
 
         params = {
-            'source': source,
-            'symbol': storage_symbol,
-            'timeframe': timeframe,
             'day': self.day_to_int(day_date),
             'compression_type': compression_type.value
         }
@@ -139,29 +173,29 @@ class Sqlite3Cache:
         for data_name in ('time', 'open', 'high', 'low', 'close', 'volume'):
             params[data_name] = b'' if data_is_empty else self.compress_numpy(bar_data.data[data_name], compression_type)
 
-        cursor = self.sl3base.cursor()
-
         insert = """
-            INSERT INTO quotes(source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume)
-            VALUES (:source, :symbol, :timeframe, :day, :compression_type, :time, :open, :high, :low, :close, :volume)
-            ON CONFLICT(source, symbol, timeframe, day) DO NOTHING
+            INSERT INTO quotes(series_id, day, compression_type, time, open, high, low, close, volume)
+            VALUES (:series_id, :day, :compression_type, :time, :open, :high, :low, :close, :volume)
+            ON CONFLICT(series_id, day) DO UPDATE SET
+                compression_type = excluded.compression_type, time = excluded.time, open = excluded.open,
+                high = excluded.high, low = excluded.low, close = excluded.close, volume = excluded.volume,
+                migrated = 0
+            WHERE quotes.migrated <> 0
             """
         mark = source_observed and not data_is_empty
         reconcile = proof is not None and proof.key is not None and proof.witness is not None
-        if not mark and not reconcile:
-            cursor.execute(insert, params)
-            return
-
-        # A conflicting insert leaves the winning quote's provenance intact.
-        self.sl3base.execute('BEGIN')
-        with self.sl3base:
-            if cursor.execute(insert, params).rowcount and mark:
-                cursor.execute("""
-                    INSERT INTO quote_origins (source, symbol, timeframe, day)
-                    VALUES (:source, :symbol, :timeframe, :day)
-                    """, params)
+        with self._write():
+            series_id = self._series_id(instrument, timeframe, create=True)
+            params['series_id'] = series_id
+            if self.sl3base.execute(insert, params).rowcount:
+                self.sl3base.execute('DELETE FROM quote_origins WHERE (series_id, day) = (:series_id, :day)', params)
+                if mark:
+                    self.sl3base.execute('INSERT INTO quote_origins VALUES (:series_id, :day)', params)
+            self._discard_archived_day(*self._day_keys(instrument, timeframe, params['day']))
             if reconcile:
                 self._reconcile_history_start(proof, publish=False)
+        if not self.sl3base.in_transaction:
+            self._series_ids[instrument, timeframe] = series_id
 
     def read_symbol_alias(self, source, context, alias):
         row = self.sl3base.execute(
@@ -196,13 +230,11 @@ class Sqlite3Cache:
         return row == (instrument.market_id,)
 
     def read_history_start(self, key):
-        return self.sl3base.execute(
-            """SELECT first_time, checked_at FROM history_start
-               WHERE (source, symbol, timeframe) = (?, ?, ?)""", self._columns(*key)).fetchone()
+        return self.sl3base.execute('SELECT first_time, checked_at FROM history_start WHERE series_id = ?',
+                                    (self._series_id(*key),)).fetchone()
 
     def reconcile_history_start(self, proof, *, publish):
-        self.sl3base.execute('BEGIN IMMEDIATE')
-        with self.sl3base:
+        with self._write():
             self._reconcile_history_start(proof, publish=publish)
 
     def _reconcile_history_start(self, proof, *, publish):
@@ -210,27 +242,24 @@ class Sqlite3Cache:
         candidate, delete = proof.changes(self.read_history_start(key), publish=publish)
         if candidate is not None:
             self.sl3base.execute("""
-                INSERT INTO history_start (source, symbol, timeframe, first_time, checked_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (source, symbol, timeframe) DO UPDATE
+                INSERT INTO history_start (series_id, first_time, checked_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT (series_id) DO UPDATE
                 SET first_time = excluded.first_time, checked_at = excluded.checked_at
-                """, (*self._columns(*key), candidate, as_milliseconds(proof.observed_at)))
+                """, (self._series_id(*key, create=True), candidate, as_milliseconds(proof.observed_at)))
         elif delete:
-            self.sl3base.execute("""
-                DELETE FROM history_start WHERE (source, symbol, timeframe) = (?, ?, ?)
-                """, self._columns(*key))
+            self.sl3base.execute('DELETE FROM history_start WHERE series_id = ?', (self._series_id(*key),))
 
     def earlier_observation(self, key, first, cutoff):
         return self.first_observation(key, None, min(first - np.timedelta64(1, 'ms'), cutoff))
 
     def first_observation(self, key, begin, end):
         instrument, timeframe = key
-        with closing(self.observed_dates(instrument, timeframe, begin, end)) as dates:
-            for date in dates:
-                labels = self.observed_times(instrument, timeframe, date)
-                index = 0 if begin is None else np.searchsorted(labels, begin)
-                if index < len(labels) and labels[index] <= end:
-                    return labels[index]
+        for date in self.observed_dates(instrument, timeframe, begin, end):
+            labels = self.observed_times(instrument, timeframe, date)
+            index = 0 if begin is None else np.searchsorted(labels, begin)
+            if index < len(labels) and labels[index] <= end:
+                return labels[index]
 
     def observed_times(self, instrument, timeframe, date):
         day = self.load_day(instrument, timeframe, date, observed=True)
@@ -239,46 +268,93 @@ class Sqlite3Cache:
         return strict_times(timeframe, day.time, day.open, day.high, day.low, day.close, day.volume)
 
     def observed_dates(self, instrument, timeframe, start, end):
+        series_id = self._series_id(instrument, timeframe)
+        exact, _ = self._archive_keys(instrument, timeframe)
+        legacy = exact if instrument.market_id is not None or not self.ccxt_symbols else (None, None, None)
         rows = self.sl3base.execute("""
-            SELECT day FROM quote_origins
-            WHERE (source, symbol, timeframe) = (?, ?, ?)
-              AND day BETWEEN COALESCE(?, -9223372036854775808) AND ?
+            SELECT day FROM (
+                SELECT day FROM quote_origins JOIN quotes USING (series_id, day)
+                WHERE series_id = :id AND migrated <> 2
+                UNION ALL
+                SELECT old.day FROM quote_origins_legacy old
+                JOIN quotes_legacy q USING (source, symbol, timeframe, day)
+                WHERE (old.source, old.symbol, old.timeframe) = (:source, :symbol, :tf)
+                  AND NOT EXISTS (SELECT 1 FROM quotes WHERE (series_id, day) = (:id, old.day))
+            )
+            WHERE day BETWEEN COALESCE(:start, -9223372036854775808) AND :end
             ORDER BY day
-            """, (*self._columns(instrument, timeframe), None if start is None else self.day_to_int(start),
-                  self.day_to_int(end)))
-        return (self.day_from_int(day) for day, in rows)
+            """, dict(zip(('source', 'symbol', 'tf'), legacy or (None, None, None))) |
+            {'id': series_id, 'start': None if start is None else self.day_to_int(start), 'end': self.day_to_int(end)})
+        return (self.day_from_int(day) for day, in rows.fetchall())
 
-    def load_day(self, instrument, timeframe, day_date, *, observed=False, legacy=False):
-        source, storage_symbol, timeframe = self._columns(instrument, timeframe)
-        symbol = instrument.symbol
+    def _current_day(self, series_id, day):
+        return self.sl3base.execute("""
+            SELECT time, open, high, low, close, volume, compression_type, o.series_id IS NOT NULL, migrated
+            FROM quotes LEFT JOIN quote_origins o USING (series_id, day)
+            WHERE (quotes.series_id, day) = (?, ?)
+            """, (series_id, day)).fetchone()
 
-        params = {
-            'source': source,
-            'symbol': storage_symbol,
-            'timeframe': timeframe,
-            'day': self.day_to_int(day_date)
-        }
+    def _archived_day(self, instrument, exact, folded, neutral):
+        query = """
+            SELECT time, open, high, low, close, volume, compression_type, o.source IS NOT NULL, 1
+            FROM quotes_legacy LEFT JOIN quote_origins_legacy o USING (source, symbol, timeframe, day)
+            WHERE (quotes_legacy.source, symbol, timeframe, day) = (?, ?, ?, ?)
+            """
+        if exact is not None:
+            row = self.sl3base.execute(query, exact).fetchone()
+            if row is not None:
+                # A canonical name alone from an old CCXT archive does not
+                # establish which market produced the candles.
+                if self.ccxt_symbols and instrument.market_id is None:
+                    return (*row[:-1], 2)
+                return row
+        if folded is not None:
+            row = self.sl3base.execute("""
+                SELECT time, open, high, low, close, volume, compression_type, o.series_id IS NOT NULL, 2
+                FROM series JOIN quotes USING (series_id)
+                LEFT JOIN quote_origins o USING (series_id, day)
+                WHERE (source, symbol, timeframe, day) = (?, ?, ?, ?)
+                  AND market_id = '' AND series_params = '{}'
+                """, neutral).fetchone() or self.sl3base.execute(query, folded).fetchone()
+            if row is not None:
+                return (*row[:-1], 2)
 
-        cursor = self.sl3base.cursor()
-        origin = """
-            AND EXISTS (SELECT 1 FROM quote_origins
-                        WHERE (source, symbol, timeframe, day) = (:source, :symbol, :timeframe, :day))
-            """ if observed else ''
-        query_result = cursor.execute("""
-            SELECT
-                time, open, high, low, close, volume, compression_type
-            FROM
-                quotes
-            WHERE
-                source = :source AND symbol = :symbol AND timeframe = :timeframe AND day = :day
-        """ + origin, params)
-
-        day_data = query_result.fetchone()
+    def load_day(self, instrument, timeframe, day_date, *, observed=False):
+        day = self.day_to_int(day_date)
+        series_id = self._series_id(instrument, timeframe)
+        day_data = self._current_day(series_id, day)
         if day_data is None:
-            if legacy and instrument.market_id is not None:
-                return self.load_day(Instrument(source, symbol), timeframe, day_date)
+            keys = self._day_keys(instrument, timeframe, day)
+            archived = self._archived_day(instrument, *keys)
+            if archived is None:
+                # A peer may have transferred the archived row since the first read.
+                series_id = self._series_id(instrument, timeframe)
+                day_data = self._current_day(series_id, day)
+            elif not observed or (archived[-2] and archived[-1] != 2):
+                with self._write():
+                    series_id = self._series_id(instrument, timeframe)
+                    day_data = self._current_day(series_id, day)
+                    keys = self._day_keys(instrument, timeframe, day)
+                    archived = self._archived_day(instrument, *keys)
+                    if archived is not None:
+                        if day_data is None:
+                            series_id = self._series_id(instrument, timeframe, create=True)
+                            self.sl3base.execute("""
+                                INSERT INTO quotes(series_id, day, time, open, high, low, close, volume,
+                                                   compression_type, migrated)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """, (series_id, day, *archived[:-2], archived[-1]))
+                            if archived[-2]:
+                                self.sl3base.execute('INSERT INTO quote_origins VALUES (?, ?)', (series_id, day))
+                            day_data = archived
+                        self._discard_archived_day(*keys)
+                if series_id is not None and not self.sl3base.in_transaction:
+                    self._series_ids[instrument, timeframe] = series_id
+
+        if day_data is None or (observed and (not day_data[-2] or day_data[-1] == 2)):
             return None
 
+        symbol, source = instrument.symbol, instrument.source
         if len(day_data[0]) == 0:
             return OHLCV_day.empty_day(symbol, timeframe, source, day_date, False)
 

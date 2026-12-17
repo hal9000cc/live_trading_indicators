@@ -130,8 +130,10 @@ def read_db(path, output):
         connection.execute("PRAGMA query_only = ON")
         integrity = connection.execute("PRAGMA integrity_check").fetchall()
         version = connection.execute("SELECT value FROM config WHERE name='version'").fetchone()
-        if integrity != [("ok",)] or version != ("3",):
-            raise ValueError(f"Unexpected SQLite integrity/schema: {integrity}, {version}")
+        revision = connection.execute("SELECT value FROM config WHERE name='revision'").fetchone()
+        series_schema = (version, revision) == (("4",), ("2",))
+        if integrity != [("ok",)] or not (series_schema or (version, revision) == (("3",), None)):
+            raise ValueError(f"Unexpected SQLite integrity/schema: {integrity}, {version}, {revision}")
         try:
             connection.execute("CREATE TABLE showcase_write_probe (value INTEGER)")
         except sqlite3.OperationalError as err:
@@ -141,11 +143,16 @@ def read_db(path, output):
         else:
             raise RuntimeError("The query-only connection accepted a write")
 
-        sql = ("SELECT source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume "
-               "FROM quotes ORDER BY timeframe, day")
+        fields = "source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume"
+        sql = f"SELECT {fields}, '', '{{}}' FROM quotes"
+        if series_schema:
+            sql = (f"SELECT {fields}, market_id, series_params FROM quotes JOIN series USING (series_id) "
+                   f"UNION ALL SELECT {fields}, '', '{{}}' FROM quotes_legacy")
         counts, days = defaultdict(int), []
-        for source, symbol, timeframe, day, compression, *blobs in connection.execute(sql):
-            if (source, symbol, compression) != ("showcase_snapshot", snapshot["symbol"].lower(), 1):
+        for source, symbol, timeframe, day, compression, *data in connection.execute(sql + " ORDER BY 3, 4"):
+            *blobs, market_id, params = data
+            if (source, symbol, compression, market_id, params) != (
+                    "showcase_snapshot", snapshot["symbol"].lower(), 1, "", "{}"):
                 raise ValueError(f"Unexpected SQLite key or compression: {source}, {symbol}, {compression}")
             expected = groups.pop((timeframe, day))
             hashes = {}

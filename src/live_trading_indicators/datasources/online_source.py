@@ -46,6 +46,8 @@ class _SourceRead:
         self.has_rows = False
         self.observed_pages = []
         self.cacheable = True
+        self.cache_begin = None
+        self.cache_end = None
         self.proof = proof
         self.cutoff = cutoff
         self.source_rows = None
@@ -78,6 +80,10 @@ class _SourceRead:
                 if left <= right:
                     windows.append((left, right))
         return bars
+
+    def can_cache_day(self, begin, end):
+        return (self.cacheable and (self.cache_begin is None or self.cache_begin <= begin)
+                and (self.cache_end is None or end <= self.cache_end))
 
     def record_source_rows(self, rows, begin, end, *, returned):
         if self.source_rows is None:

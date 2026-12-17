@@ -401,7 +401,7 @@ def test_cache_without_provenance_does_not_supply_observed_edges(pool, wire):
         rows[hour] = (rows[hour][0], prior_close, prior_close, prior_close, prior_close, 0)
     data = [np.array(column, dtype=dtype).tobytes()
             for column, dtype in zip(zip(*rows), ("datetime64[ms]",) + ("float64",) * 5)]
-    db.execute("INSERT INTO quotes (source, symbol, timeframe, day, compression_type, "
+    db.execute("INSERT INTO quotes_legacy (source, symbol, timeframe, day, compression_type, "
                "time, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                ("ccxt.binance", "btc/usdt", 3_600_000, int(MIDNIGHT.astype("datetime64[D]").astype("int64")),
                 0, *data))
@@ -502,7 +502,7 @@ def test_legacy_cache_forward_close_does_not_prove_partial_coverage(pool, wire):
             (MIDNIGHT + 23 * HOUR, *([np.nan] * 4), 0)]
     data = [np.array(column, dtype=dtype).tobytes()
             for column, dtype in zip(zip(*rows), ("datetime64[ms]",) + ("float64",) * 5)]
-    db.execute("INSERT INTO quotes (source, symbol, timeframe, day, compression_type, "
+    db.execute("INSERT INTO quotes_legacy (source, symbol, timeframe, day, compression_type, "
                "time, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                ("ccxt.binance", "btc/usdt", 3_600_000, int(MIDNIGHT.astype("datetime64[D]").astype("int64")),
                 0, *data))

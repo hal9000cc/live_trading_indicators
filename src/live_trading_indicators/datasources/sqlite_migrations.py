@@ -4,10 +4,11 @@ import re
 import sqlite3
 
 from ..exceptions import LTIException
+from .series import decode_legacy_symbol, series_columns
 
 
 DATABASE_VERSION = 4
-DATABASE_REVISION = 1
+DATABASE_REVISION = 2
 
 _CREATE_CONFIG = "CREATE TABLE config (name TEXT NOT NULL, value)"
 _CREATE_QUOTES = """
@@ -54,6 +55,64 @@ CREATE TABLE symbol_aliases (
     PRIMARY KEY (source, context, alias)
 ) WITHOUT ROWID;
 """
+_CREATE_SERIES = """
+CREATE TABLE series (
+    series_id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    timeframe INTEGER NOT NULL,
+    series_params TEXT NOT NULL,
+    UNIQUE (source, symbol, market_id, timeframe, series_params)
+);
+"""
+# migrated: 0 = fetched, 1 = archived with a known key, 2 = inferred CCXT market.
+# An inferred row retains recorded provenance but cannot establish a history edge.
+_CREATE_SERIES_QUOTES = """
+CREATE TABLE quotes (
+    series_id INTEGER NOT NULL REFERENCES series(series_id),
+    day INTEGER NOT NULL,
+    compression_type INT,
+    time BLOB,
+    open BLOB,
+    high BLOB,
+    low BLOB,
+    close BLOB,
+    volume BLOB,
+    migrated INTEGER NOT NULL DEFAULT 0 CHECK (migrated IN (0, 1, 2)),
+    PRIMARY KEY (series_id, day)
+);
+"""
+_CREATE_SERIES_ORIGINS = """
+CREATE TABLE quote_origins (
+    series_id INTEGER NOT NULL,
+    day INTEGER NOT NULL,
+    PRIMARY KEY (series_id, day),
+    FOREIGN KEY (series_id, day) REFERENCES quotes(series_id, day) ON DELETE CASCADE
+) WITHOUT ROWID;
+"""
+_CREATE_SERIES_START = """
+CREATE TABLE history_start (
+    series_id INTEGER PRIMARY KEY REFERENCES series(series_id),
+    first_time INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL
+);
+"""
+_INSERT_SERIES = """INSERT INTO series(source, symbol, market_id, timeframe, series_params)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(source, symbol, market_id, timeframe, series_params) DO NOTHING"""
+_SELECT_SERIES = """SELECT series_id FROM series
+                    WHERE (source, symbol, market_id, timeframe, series_params) = (?, ?, ?, ?, ?)"""
+
+
+def resolve_series(connection, columns, *, create):
+    row = connection.execute(_SELECT_SERIES, columns).fetchone()
+    if row is None and create:
+        connection.execute(_INSERT_SERIES, columns)
+        row = connection.execute(_SELECT_SERIES, columns).fetchone()
+    return None if row is None else row[0]
+
+
 _HISTORICAL_QUOTES = """
 CREATE TABLE quotes (
     source TEXT,
@@ -140,7 +199,8 @@ def read_config(connection):
 
 def _ddl_tokens(sql):
     # SQLite quotes the table name when the released v1 migration renames it.
-    sql = re.sub(r'^CREATE\s+TABLE\s+"quotes"(?=\s|\()', 'CREATE TABLE quotes', sql.strip(), flags=re.IGNORECASE)
+    sql = re.sub(r'^CREATE\s+TABLE\s+"(quotes|quotes_legacy|quote_origins_legacy)"(?=\s|\()',
+                 r'CREATE TABLE \1', sql.strip(), flags=re.IGNORECASE)
     return re.findall(r'[^\s(),]+|[(),]', sql.rstrip(';').lower())
 
 
@@ -182,6 +242,11 @@ def _format(connection):
     except (ValueError, KeyError):
         raise LTIException('Unsupported quotation database format: invalid version or revision') from None
     if (version, revision) == (DATABASE_VERSION, DATABASE_REVISION):
+        _match_schema(schema, _CREATE_CONFIG, _CREATE_SYMBOL_ALIASES, _CREATE_SERIES, _CREATE_SERIES_QUOTES,
+                      _CREATE_SERIES_START, _CREATE_SERIES_ORIGINS,
+                      _CREATE_QUOTES.replace('TABLE quotes', 'TABLE quotes_legacy'),
+                      _CREATE_QUOTE_ORIGINS.replace('TABLE quote_origins', 'TABLE quote_origins_legacy'))
+    elif (version, revision) == (4, 1):
         _match_schema(schema, _CREATE_CONFIG, _CREATE_QUOTES, _CREATE_HISTORY_START, _CREATE_QUOTE_ORIGINS,
                       _CREATE_SYMBOL_ALIASES)
     elif (version, revision) in ((2, 0), (3, 0)):
@@ -201,6 +266,23 @@ def _execute(connection, statements):
             connection.execute(statement)
             statement = ''
     assert not statement.strip()
+
+
+def _upgrade_series(connection):
+    connection.execute('ALTER TABLE quotes RENAME TO quotes_legacy')
+    connection.execute('ALTER TABLE quote_origins RENAME TO quote_origins_legacy')
+    connection.execute('ALTER TABLE history_start RENAME TO history_start_legacy')
+    for ddl in (_CREATE_SERIES, _CREATE_SERIES_QUOTES, _CREATE_SERIES_ORIGINS, _CREATE_SERIES_START):
+        connection.execute(ddl)
+
+    # Starts are small, already established metadata. The quote archive and
+    # its per-day provenance stay in place until the corresponding day is read.
+    for source, storage_symbol, timeframe, first_time, checked_at in connection.execute(
+            'SELECT * FROM history_start_legacy'):
+        columns = series_columns(decode_legacy_symbol(source, storage_symbol), timeframe)
+        series_id = resolve_series(connection, columns, create=True)
+        connection.execute('INSERT INTO history_start VALUES (?, ?, ?)', (series_id, first_time, checked_at))
+    connection.execute('DROP TABLE history_start_legacy')
 
 
 def prepare_database(connection):
@@ -228,9 +310,11 @@ def prepare_database(connection):
                 _execute(connection, _V1_TO_V2)
             if current[0] <= 2:
                 _execute(connection, _V2_TO_V3)
-        connection.execute(_CREATE_HISTORY_START)
-        connection.execute(_CREATE_QUOTE_ORIGINS)
-        connection.execute(_CREATE_SYMBOL_ALIASES)
+        if current != (4, 1):
+            connection.execute(_CREATE_HISTORY_START)
+            connection.execute(_CREATE_QUOTE_ORIGINS)
+            connection.execute(_CREATE_SYMBOL_ALIASES)
+        _upgrade_series(connection)
         connection.execute("DELETE FROM config WHERE name IN ('version', 'revision')")
         connection.executemany('INSERT INTO config(name, value) VALUES (?, ?)',
                                zip(('version', 'revision'), map(str, target)))

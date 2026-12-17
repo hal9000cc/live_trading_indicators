@@ -42,7 +42,7 @@ def test_small_sqlite_round_trip(binance_wire, lti_environment, utc_clock):
     database = Path(config['quotation_database'])
     with closing(sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True)) as reader:
         assert reader.execute('PRAGMA integrity_check').fetchone() == ('ok',)
-        assert reader.execute('SELECT source, symbol, day FROM quotes').fetchall() == [
+        assert reader.execute('SELECT source, symbol, day FROM quotes JOIN series USING (series_id)').fetchall() == [
             ('binance', 'btcusdt', 19756)
         ]
 

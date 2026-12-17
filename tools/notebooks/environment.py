@@ -331,27 +331,38 @@ def decompress(blob, compression_type):
     raise ValueError(f"Unknown stored compression type: {compression_type}")
 
 
+def stored_quotes_sql(fields, series_schema):
+    if not series_schema:
+        return f"SELECT {fields}, '', '{{}}' FROM quotes"
+    return (f"SELECT {fields}, market_id, series_params FROM quotes JOIN series USING (series_id) "
+            f"UNION ALL SELECT {fields}, '', '{{}}' FROM quotes_legacy")
+
+
 def database_summary(database, limit=5000, *, immutable=False):
     path = Path(database)
     with closing(open_readonly(path, immutable=immutable)) as connection:
         connection.execute("PRAGMA query_only = ON")
         integrity = connection.execute("PRAGMA integrity_check").fetchall()
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        version = None
-        if "config" in tables:
-            version = dict(connection.execute("SELECT name, value FROM config")).get("version")
-        rows = connection.execute("SELECT count(*) FROM quotes").fetchone()[0] if "quotes" in tables else 0
-        groups = []
+        config = dict(connection.execute("SELECT name, value FROM config")) if "config" in tables else {}
+        version, revision = config.get("version"), config.get("revision")
+        series_schema = (str(version), str(revision)) == ("4", "2")
+        rows, groups = 0, []
         if "quotes" in tables:
-            for source, symbol, timeframe, day, compression, blob_bytes, empty in connection.execute(
-                    "SELECT source, symbol, timeframe, day, compression_type, length(time), time = x'' "
-                    "FROM quotes ORDER BY source, symbol, timeframe, day LIMIT ?", (limit,)):
+            rows = connection.execute("SELECT count(*) FROM quotes").fetchone()[0]
+            if series_schema:
+                rows += connection.execute("SELECT count(*) FROM quotes_legacy").fetchone()[0]
+            fields = "source, symbol, timeframe, day, compression_type, length(time), time = x''"
+            sql = stored_quotes_sql(fields, series_schema) + " ORDER BY 1, 2, 8, 3, 9, 4 LIMIT ?"
+            for source, symbol, timeframe, day, compression, blob_bytes, empty, market_id, params in (
+                    connection.execute(sql, (limit,))):
                 groups.append({"source": source, "symbol": symbol, "timeframeMs": timeframe, "epochDay": day,
-                               "compression": compression, "timeBytes": blob_bytes, "emptyDay": bool(empty)})
+                               "compression": compression, "timeBytes": blob_bytes, "emptyDay": bool(empty),
+                               "marketId": market_id, "seriesParams": params})
     stat_value = path.stat()
     return {"path": str(path.resolve()), "device": stat_value.st_dev, "inode": stat_value.st_ino,
             "bytes": stat_value.st_size, "mtimeNs": stat_value.st_mtime_ns,
-            "sha256": sha256_file(path), "integrity": integrity, "configVersion": version,
+            "sha256": sha256_file(path), "integrity": integrity, "configVersion": version, "configRevision": revision,
             "rowGroups": rows, "groups": groups, "groupsListed": len(groups),
             "sidecarFiles": {suffix: str(sidecar) for suffix, sidecar in database_sidecars(path).items()}}
 
@@ -862,8 +873,10 @@ def _read_database(root, tape, database, output):
     with closing(open_readonly(database, immutable=True)) as connection:
         connection.execute("PRAGMA query_only = ON")
         integrity = connection.execute("PRAGMA integrity_check").fetchall()
-        version = dict(connection.execute("SELECT name, value FROM config")).get("version")
-        if integrity != [("ok",)] or version != "3":
+        config = dict(connection.execute("SELECT name, value FROM config"))
+        version = str(config.get("version")), str(config.get("revision", 0))
+        series_schema = version == ("4", "2")
+        if integrity != [("ok",)] or not (series_schema or version == ("3", "0")):
             raise ValueError(f"Unexpected SQLite integrity or schema: {integrity}, {version}")
         try:
             connection.execute("CREATE TABLE lti_stand_write_probe (value INTEGER)")
@@ -876,13 +889,14 @@ def _read_database(root, tape, database, output):
 
         seen = {}
         fields_sha = {}
-        for source, symbol, timeframe, day, compression, *blobs in connection.execute(
-                "SELECT source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume "
-                "FROM quotes ORDER BY source, symbol, timeframe, day"):
+        fields = "source, symbol, timeframe, day, compression_type, time, open, high, low, close, volume"
+        for source, symbol, timeframe, day, compression, *data in connection.execute(
+                stored_quotes_sql(fields, series_schema) + " ORDER BY 1, 2, 3, 4"):
+            *blobs, market_id, params = data
             key = (timeframe, day)
             if key in seen:
                 raise ValueError(f"Duplicate SQLite key: {key}")
-            if (source, symbol) != (LOCAL_SOURCE_NAME, tape_value["symbol"].lower()):
+            if (source, symbol, market_id, params) != (LOCAL_SOURCE_NAME, tape_value["symbol"].lower(), "", "{}"):
                 raise ValueError(f"Unexpected SQLite key: {source}, {symbol}")
             if key not in groups:
                 raise ValueError(f"SQLite key is not in the tape: {timeframe}, {day}")
@@ -1290,7 +1304,8 @@ def init_database(root):
     database = kernel_database(root, layout["root"] / MAIN_DATABASE)
     if database.exists():
         summary = database_summary(database)
-        if summary["configVersion"] not in (None, "3"):
+        if (summary["configVersion"] not in (None, "3")
+                and (str(summary["configVersion"]), str(summary["configRevision"])) != ("4", "2")):
             raise RuntimeError(f"Unsupported existing database version {summary['configVersion']}; "
                                f"this stand neither migrates nor replaces an existing database")
         return summary
@@ -1463,8 +1478,9 @@ def _check_readiness(root):
                                    "rowGroups", "sidecarFiles")}
         if summary["integrity"] != [("ok",)]:
             issues.append(f"Main database integrity failed: {summary['integrity']}")
-        if summary["configVersion"] != "3":
-            issues.append(f"Main database version is {summary['configVersion']}, expected 3")
+        version = str(summary["configVersion"]), str(summary["configRevision"] or 0)
+        if version not in (("3", "0"), ("4", "2")):
+            issues.append(f"Unsupported main database format: {version}")
         if sidecars:
             issues.append(f"Main database has sidecar files: {sidecars}")
     checks["standLock"] = "held by verify"

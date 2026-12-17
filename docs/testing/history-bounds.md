@@ -229,7 +229,12 @@ linear perpetual. Release 2.1.0 could store contract candles under
 `BTC/USDT`. The upgrade reads those days as Spot because their historical
 route is unavailable. Raw keys without established identity, such as a
 legacy Binance `BTCUSDT` key, remain isolated. These old days cannot
-supply candle provenance or prove a history edge.
+supply candle provenance or prove a history edge by themselves.
+During upgrade, old quote blobs stay in `quotes_legacy` until accessed.
+Previously recorded provenance and confirmed starts remain available for the
+same series. Missing parameters are treated as defaults. Old candles may
+already contain a mixture of prices, which the previous cache key cannot
+identify.
 
 Bybit's backward traversal stops searching left once the exact lower timestamp
 has been confirmed in the current call. The remaining budget checks the tail.
@@ -242,23 +247,22 @@ Official protocols: [Binance Spot](https://developers.binance.com/en/docs/produc
 [Bybit Kline](https://bybit-exchange.github.io/docs/v5/market/kline) and
 [Bybit Instruments](https://bybit-exchange.github.io/docs/v5/market/instrument).
 
-## SQLite version 4, revision 1
+## SQLite version 4, revision 2
 
-The quotation database stores `version=4` and `revision=1` in `config`.
-The `history_start` key consists of the source, market and native timeframe.
+The quotation database stores `version=4` and `revision=2` in `config`.
+The `series` table identifies a source, canonical symbol, exact market ID,
+native timeframe and normalized series parameters. Parameters are stored as
+compact JSON with sorted keys and only non-default settings. For example,
+the default uses `{}` and a supported mark-price series uses `{"price":"mark"}`.
+`history_start` references the local series ID, and `quotes` and
+`quote_origins` use that ID with the day.
 `timeframe` is the duration in milliseconds, and `first_time` and
 `checked_at` are UTC integer milliseconds. An absent row means the start has
 yet to be proven. `quotes` and `quote_origins` add the day to that key. The
 origin marker is committed with the winning quotation insert.
 
-For a CCXT market, all three tables store the market in their `symbol` column
-as an uppercase `M:` prefix followed by a compact JSON array of two strings,
-`[canonical_symbol, market_id]`. Both strings preserve case and punctuation.
-The prefix reserves a distinct namespace from released folded quote keys.
-For example, the key `M:["PUMP/USDC","@20"]` differs from
-`M:["PUMP/USDC","@188"]`. Adapters without market IDs keep their existing keys.
-Revision 1 stores only default CCXT series. A later revision can decode the
-pair when moving to a dedicated series table.
+Market IDs and canonical names retain their exact spelling. Adapters without
+a market ID use the empty string for that component of the key.
 
 `symbol_aliases` is keyed by source, market context and input spelling.
 `candidates` stores a JSON array of confirmed pairs, multiple pairs for an
@@ -266,25 +270,24 @@ ambiguity, or an empty array if the catalogue rejected the input. A verified
 canonical mapping in the default context also reserves the first confirmed
 ID in `legacy_market_id` for reading an old day. This keeps one old day from
 joining multiple IDs when the canonical selection changes. The canonical
-mapping for new requests can still change with the catalogue. Legacy-only
-offline reads leave the metadata tables empty, and an identified quote takes
-priority over an old day.
+mapping for new requests can still change with the catalogue. Until a binding
+is confirmed, an old canonical day uses a neutral market ID. A fresh quote
+takes priority over an old day, even when the latter has already moved.
 
-The v3 upgrade creates three empty metadata tables plus the history-start
-index. It neither reads nor rewrites `quotes`. The v3 writer lock covers
-the schema and format metadata updates. Upgrades from v1 and v2 also perform
-the existing quote transformations. All required steps and the final format
-pair commit together under one writer lock.
+The v3 and 4/r1 upgrades leave the quote bytes in place. Upgrades from v1 and
+v2 also perform the existing quote transformations. All required steps and the
+final format pair commit together under one writer lock. After the upgrade,
+moving one day and its recorded provenance uses a separate write transaction.
 
 Run the local API and migration checks with temporary databases and the default
 network guard.
 
 ```bash
-python -m pytest -q tests/history_bounds tests/core/test_cache_only.py
+python -m pytest -q tests/history_bounds tests/core/test_series_cache.py tests/core/test_cache_only.py
 python -m pytest -q tests/core/test_sqlite_migrations.py
 ```
 
-The migration suite checks fresh creation, v1/v2/v3 upgrades, codec and key
+The migration suite checks fresh creation, v1/v2/v3/4-r1 upgrades, codec and key
 preservation, current-format reopening, rollback, process interruption and
 retry, simultaneous opens, and rejection of future formats.
 

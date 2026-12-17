@@ -12,6 +12,8 @@ import pytest
 import live_trading_indicators as lti
 from support.source import LocalSource
 
+from .test_bybit_global import seed_start
+
 from .assertions import assert_bounds
 from .wire import candle, ms
 
@@ -50,15 +52,13 @@ def test_floor_must_agree_with_committed_quotes_outside_window(binance_wire, utc
         if refresh:
             assert_bounds(online.history_bounds(SYMBOL, '1d', refresh=True), 'unknown')
         else:
-            db = online.source_data.sql_bars_cache.sl3base
-            db.execute("INSERT INTO history_start VALUES ('binance', ?, 86400000, ?, ?)",
-                       (SYMBOL, ms(LATE), ms(NOW)))
+            seed_start(online, 'binance', SYMBOL, None, 86400000, ms(LATE), ms(NOW))
         expected = rows(online, 'SELECT * FROM quotes')
 
     before = len(tape.transport_attempts)
     with pool('2024-02-02', '2024-02-02', cache_only=True) as local:
         assert_bounds(local.history_bounds(SYMBOL, '1d'), 'unknown')
-        assert rows(local, 'SELECT symbol FROM history_start') == [('ethusdt',)]
+        assert rows(local, 'SELECT symbol FROM history_start JOIN series USING (series_id)') == [('ethusdt',)]
         assert rows(local, 'SELECT * FROM quotes') == expected
     assert len(tape.transport_attempts) == before
     put(tape, FIRST, LATE)
@@ -242,9 +242,7 @@ def test_bybit_live_rejects_foreign_page_after_retry(ccxt_wire, utc_clock, monke
     monkeypatch.setattr(adapter.time, 'sleep', lambda delay: None)
     symbol = 'BTC/USDT'
     with pool(first, src='ccxt.bybit', exchange_params={'limit': 1}, request_trys=3) as live:
-        live.source_data.sql_bars_cache.sl3base.execute(
-            "INSERT INTO history_start VALUES ('ccxt.bybit', ?, 3600000, ?, ?)",
-            ('M:["BTC/USDT","BTCUSDT"]', ms(first), ms(NOW)))
+        seed_start(live, 'ccxt.bybit', symbol, 'BTCUSDT', 3600000, ms(first), ms(NOW))
         with pytest.raises(ccxt.ExchangeError, match='does not match the requested series'):
             live.OHLCV(symbol, '1h')
         assert len(calls) == 3 and calls[1] == calls[2]
@@ -303,10 +301,11 @@ def test_external_exact_symbol_in_same_pool_and_on_reopen(utc_clock):
         assert online.OHLCV('ASSET', '1d').close[0] == 302
         db = online.source_data.sql_bars_cache.sl3base
         # A legacy producer could have used this folded key for any variant.
-        db.execute("INSERT INTO quotes SELECT source, 'asset', timeframe, day, compression_type,"
-                   " time, open, high, low, close, volume FROM quotes WHERE symbol = 'X:asset'")
-        db.execute("INSERT INTO quote_origins SELECT source, 'asset', timeframe, day"
-                   " FROM quote_origins WHERE symbol = 'X:asset'")
+        db.execute("INSERT INTO quotes_legacy SELECT source, 'asset', timeframe, day, compression_type,"
+                   " time, open, high, low, close, volume FROM quotes JOIN series USING (series_id)"
+                   " WHERE symbol = 'asset'")
+        db.execute("INSERT INTO quote_origins_legacy SELECT source, 'asset', timeframe, day"
+                   " FROM quote_origins JOIN series USING (series_id) WHERE symbol = 'asset'")
     with pool(FIRST, FIRST, src=module, cache_only=True) as local:
         assert local.OHLCV('asset', '1d').close[0] == 102
         assert local.OHLCV('ASSET', '1d').close[0] == 302
@@ -314,7 +313,7 @@ def test_external_exact_symbol_in_same_pool_and_on_reopen(utc_clock):
         assert_bounds(local.history_bounds('Asset', '1d'), 'unknown')
         with pytest.raises(lti.LTIExceptionCacheMiss):
             local.OHLCV('Asset', '1d')
-        assert ('asset',) in rows(local, 'SELECT symbol FROM quotes')
+        assert ('asset',) in rows(local, 'SELECT symbol FROM quotes_legacy')
 
 
 def test_floor_respects_window_and_source_limit(binance_wire, utc_clock):

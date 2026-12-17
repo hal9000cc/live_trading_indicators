@@ -218,8 +218,7 @@ def test_schema_setup_failure_closes_partially_initialized_connection(environmen
     failure = RuntimeError("schema setup failed after connect")
     opened = []
 
-    def fail_schema_setup(cache):
-        connection = cache.sl3base
+    def fail_schema_setup(connection):
         assert connection.execute("SELECT 1").fetchone() == (1,)
         opened.append(connection)
         raise failure
@@ -227,7 +226,7 @@ def test_schema_setup_failure_closes_partially_initialized_connection(environmen
     with ExitStack() as fallback:
         with environment.test_scope() as paths:
             with monkeypatch.context() as patch:
-                patch.setattr(Sqlite3Cache, "init_database", fail_schema_setup)
+                patch.setattr("live_trading_indicators.datasources.sqlite_cache.prepare_database", fail_schema_setup)
                 with pytest.raises(RuntimeError, match="schema setup failed") as caught:
                     pool_for()
             assert caught.value is failure

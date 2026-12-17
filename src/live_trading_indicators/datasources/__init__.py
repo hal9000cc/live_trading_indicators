@@ -6,6 +6,7 @@ from ..exceptions import _ohlcv_request
 from .online_source import _MarketChanged, _SourceRead, _valid_times, strict_times
 from .instrument import Instrument, MarketRead, UNVERIFIED_SERIES, active_market_read
 from .sqlite_cache import Sqlite3Cache
+from .ccxt_capabilities import canonical_market_type, series_params
 from .history_bounds import UNKNOWN, HistoryBounds
 from .history_start import HistoryStart, alias_market, binance_history_symbol, ccxt_unified_symbol, local_bounds
 from ..indicator_data import *
@@ -45,7 +46,7 @@ class SourceData:
         self.quote_identity_known = True
         self.ccxt = False
         self.alias_context = ''
-        self.explicit_binance_utc = False
+        self.exchange_params = {}
         self.datasource_id = datasource_id
 
         self.count_datasource_get = 0
@@ -70,16 +71,18 @@ class SourceData:
 
         if adapter is not None and adapter.exchange.markets:
             market = adapter.resolve_catalogue_market(adapter.exchange, symbol, None, local=True, bounds=True)
-            return None if market is None else self.market_instrument(market)
+            return None if market is None else adapter.market_instrument(market)
 
     @property
     def _series_params(self):
         return () if self.quote_identity_known and not self.ambiguous_parameters else UNVERIFIED_SERIES
 
-    def market_instrument(self, market):
-        adapter = self.online_source
-        params = () if adapter._default_history_series(market) else UNVERIFIED_SERIES
-        return Instrument(self.datasource_id, market['symbol'], market['id'], params)
+    def _stored_instrument(self, symbol, market_id=None):
+        params = self.online_source.exchange_params if self.online_source is not None else self.exchange_params
+        market_type = canonical_market_type(symbol)
+        exchange = self.datasource_id.removeprefix('ccxt.')
+        effective = series_params(exchange, market_type, params, symbol=symbol, market_id=market_id)
+        return Instrument(self.datasource_id, symbol, market_id, effective)
 
     def market_read(self, symbol, *, local, allow_legacy=False, bounds=False):
         adapter = self.online_source
@@ -98,27 +101,19 @@ class SourceData:
                     raise
                 # The candle path validates the source window and timeframe before reporting a missing market.
                 return MarketRead(self, symbol, None, catalogue_error=error)
-            instrument = None if market is None else self.market_instrument(market)
-            legacy = instrument is not None and cache.owns_legacy_symbol(instrument)
-            return MarketRead(self, symbol, instrument, legacy=legacy)
+            instrument = None if market is None else adapter.market_instrument(market)
+            return MarketRead(self, symbol, instrument)
 
         stored = cache.read_symbol_alias(self.datasource_id, context, symbol)
         pair = None if stored and len(stored) > 1 and not local else alias_market(symbol, stored, bounds=bounds)
         if pair is not None:
-            canonical, market_id = pair
-            params = self._series_params
-            if self.explicit_binance_utc and ':' in canonical:
-                params = UNVERIFIED_SERIES
-            instrument = Instrument(self.datasource_id, canonical, market_id, params)
-            legacy = cache.owns_legacy_symbol(instrument)
-            return MarketRead(self, symbol, instrument, pending=not local, legacy=legacy)
+            return MarketRead(self, symbol, self._stored_instrument(*pair), pending=not local)
 
         # The owner's archive rule applies to old canonical days only. An
         # absent binding in the default context cannot authorize a new write.
         if (allow_legacy and local and stored is None and not context
-                and self._legacy_canonical(symbol) and (not self.explicit_binance_utc or ':' not in symbol)):
-            instrument = Instrument(self.datasource_id, symbol, series_params=self._series_params)
-            return MarketRead(self, symbol, instrument, legacy=True)
+                and self._legacy_canonical(symbol)):
+            return MarketRead(self, symbol, self._stored_instrument(symbol))
         return MarketRead(self, symbol, None, pending=not local)
 
     @staticmethod
@@ -141,7 +136,7 @@ class SourceData:
 
     @staticmethod
     def can_read_local_quotes(instrument):
-        return instrument is not None and not instrument.series_params
+        return instrument is not None and instrument.series_params != UNVERIFIED_SERIES
 
     @property
     def source_limit(self):
@@ -248,12 +243,10 @@ class SourceData:
 
     def bars_of_day_from_cache(self, symbol, timeframe, day_date):
 
-        read = self._active_market(symbol)
         instrument = self.instrument(symbol)
         if not self.can_read_local_quotes(instrument):
             return None
-        bar_data = self.sql_bars_cache.load_day(instrument, timeframe, day_date,
-                                              legacy=read is not None and read.legacy)
+        bar_data = self.sql_bars_cache.load_day(instrument, timeframe, day_date)
 
         if bar_data is not None:
             self.count_file_load += 1
@@ -402,7 +395,8 @@ class SourceData:
             day_data.source_labels = np.intersect1d(
                 labels[left:right], strict_times(timeframe, day_data.time, day_data.open, day_data.high,
                                      day_data.low, day_data.close, day_data.volume))
-            day_data.cacheable = source_read.cacheable
+            day_data.cacheable = source_read.can_cache_day(
+                timeframe.begin_of_tf(time_start_day), timeframe.begin_of_tf(time_end_day - ONE_MILLISECOND))
 
             accepted = live_days.get(day_date) if live_days is not None else None
             retry = retry_days.get(day_date) if retry_days is not None else None

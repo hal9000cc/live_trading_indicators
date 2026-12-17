@@ -13,9 +13,9 @@ from ..exceptions import *
 from ..constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE
 from ..timeframe import Timeframe
 from .online_source import OnlineSource, _MarketChanged
-from .instrument import Instrument, active_market_read
+from .instrument import Instrument, UNVERIFIED_SERIES, active_market_read
 from .history_start import alias_market_context, alias_market, ccxt_unified_symbol, current_history_start
-from .ccxt_capabilities import SelectionOrder, market_properties, selector_conflict
+from .ccxt_capabilities import SelectionOrder, market_properties, series_params, selector_conflict
 from .ccxt_pagination import PagePlanner
 from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN,
                              Probe, binary_global_left, exact_bounds, known)
@@ -163,9 +163,8 @@ class CCXTSource(OnlineSource):
                 return None
             raise
 
-        # Local bounds can only use the default series. Online bounds still
-        # defer confirmation until the strategy has checked the selectors.
-        if cache is not None and (not bounds or (local and self._default_history_series(market))):
+        # Online bounds defer confirmation until the strategy checks the selectors.
+        if cache is not None and (not bounds or local):
             self._save_used_market(exchange, cache, symbol, market)
         return market
 
@@ -216,15 +215,15 @@ class CCXTSource(OnlineSource):
     def _page_size(self, properties):
         return properties.page_size if self._user_page_size is _DEFAULT_PAGE_SIZE else self._user_page_size
 
-    def _default_history_series(self, market):
-        return not self.exchange_params or (
-            self._properties(market.get('type')).utc_spot_history and market.get('spot')
-            and self.exchange_params == {'timeZone': '0'})
+    def market_instrument(self, market):
+        symbol, market_id = self._market_pair(market)
+        effective = series_params(self.exchange_name, market.get('type'), self.exchange_params,
+                                  symbol=symbol, market_id=market_id)
+        return Instrument(self.datasource_name(), symbol, market_id, effective)
 
-    def _bind_history_market(self, proof, instrument, timeframe, market):
-        if proof.cache is not None and self._default_history_series(market):
-            return proof.bind((instrument, timeframe))
-        return True
+    def _bind_history_market(self, proof, instrument, timeframe):
+        return (proof.cache is None or instrument.series_params == UNVERIFIED_SERIES
+                or proof.bind((instrument, timeframe)))
 
     def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
         if self.timeframes and timeframe not in self.timeframes:
@@ -234,7 +233,8 @@ class CCXTSource(OnlineSource):
         proof = current_history_start(self, symbol, timeframe, observed_at)
         # With an explicit UTC selector, verify Spot before taking the native route.
         spot = self._properties('spot')
-        utc_spot = spot.utc_spot_history and self.exchange_params == {'timeZone': '0'}
+        utc_spot = (spot.utc_spot_history and self.exchange_params.keys() == {'timeZone'}
+                    and not series_params(self.exchange_name, 'spot', self.exchange_params))
         if spot.spot_history is None or (self.exchange_params and not utc_spot):
             return self._generic_history_bounds(symbol, timeframe, time_begin, time_end, proof)
 
@@ -252,10 +252,10 @@ class CCXTSource(OnlineSource):
             else:
                 market = None
             selected = self._properties(market['type']) if market is not None else None
-            if selected is not None and selected.spot_history is not None and self._default_history_series(market):
+            if selected is not None and selected.spot_history is not None and (not self.exchange_params or utc_spot):
                 self._save_used_market(self.exchange, proof.cache, symbol, market)
-                instrument = Instrument(self.datasource_name(), *self._market_pair(market))
-                if not self._bind_history_market(proof, instrument, timeframe, market):
+                instrument = self.market_instrument(market)
+                if not self._bind_history_market(proof, instrument, timeframe):
                     return UNKNOWN
                 return self._direct_spot_bounds(self.exchange, instrument, timeframe, time_begin, time_end,
                                                 proof, budget, selected)
@@ -290,8 +290,8 @@ class CCXTSource(OnlineSource):
             else:
                 ambiguous = True
 
-        for key in ('symbol', 'pair', 'instId', 'currency_pair'):
-            if key not in params:
+        for key in rules.market_id_keys():
+            if key == rules.symbol_id_key or key not in params:
                 continue
             value = params[key]
             if isinstance(value, bool) or not isinstance(value, (str, int)):
@@ -401,10 +401,12 @@ class CCXTSource(OnlineSource):
                 if market is None:
                     return UNKNOWN
             properties = self._properties(market.get('type'))
-            instrument = Instrument(self.datasource_name(), *self._market_pair(market))
-            if self._default_history_series(market) and properties.spot_history is not None:
+            instrument = self.market_instrument(market)
+            if properties.spot_history is not None and (
+                    not self.exchange_params or (properties.utc_spot_history and not instrument.series_params
+                                                 and self.exchange_params.keys() == {'timeZone'})):
                 self._save_used_market(exchange, proof.cache, symbol, market)
-                if not self._bind_history_market(proof, instrument, timeframe, market):
+                if not self._bind_history_market(proof, instrument, timeframe):
                     return UNKNOWN
                 return self._direct_spot_bounds(exchange, instrument, timeframe, time_begin, time_end,
                                                 proof, budget, properties)
@@ -416,7 +418,7 @@ class CCXTSource(OnlineSource):
                 if ambiguous:
                     return UNKNOWN
             self._save_used_market(exchange, proof.cache, symbol, market)
-            if not self._bind_history_market(proof, instrument, timeframe, market):
+            if not self._bind_history_market(proof, instrument, timeframe):
                 return UNKNOWN
 
             def request(tf, start, end, limit):
@@ -507,6 +509,17 @@ class CCXTSource(OnlineSource):
             return time_end
         return min(time_end, np.datetime64(planner.user_end, 'ms').astype(TIME_TYPE))
 
+    def _cache_window(self, read, planner):
+        if read is None or planner.window is None:
+            return
+        left = self.exchange.safe_integer(planner.params, planner.window.left_key)
+        read.cache_begin = None if left is None else np.datetime64(left, 'ms')
+        right = planner.user_end
+        if right is None:
+            # A native left override makes the planner's window unknown.
+            right = self.exchange.safe_integer(planner.params, planner.window.native_right)
+        read.cache_end = None if right is None else np.datetime64(right - int(not planner.window.inclusive), 'ms')
+
     @staticmethod
     def _ohlcv_arrays(ohlcv):
         if len(ohlcv) == 0:
@@ -578,16 +591,18 @@ class CCXTSource(OnlineSource):
                 except _REQUEST_ERRORS as error:
                     self._retry_candle_read(error, attempt)
             source = market_read.source_data
-            market = self.resolve_catalogue_market(self.exchange, market_read.original, source.sql_bars_cache)
-            instrument = source.market_instrument(market)
-            legacy = source.sql_bars_cache.owns_legacy_symbol(instrument)
-            previous = market_read.instrument, market_read.legacy
-            market_read.instrument, market_read.legacy = instrument, legacy
+            cache = source.sql_bars_cache
+            previous = market_read.instrument
+            owned_legacy = (previous is not None and not previous.series_params and cache.owns_legacy_symbol(previous))
+            market = self.resolve_catalogue_market(self.exchange, market_read.original, cache)
+            instrument = self.market_instrument(market)
+            market_read.instrument = instrument
             market_read.pending = False
             # Only catalogue failures use first-page attempts. Carry them through
             # local replanning if discovery selects a different series.
             market_read.catalogue_failures = attempt
-            if (instrument, legacy) != previous:
+            if instrument != previous or (
+                    not instrument.series_params and owned_legacy != cache.owns_legacy_symbol(instrument)):
                 raise _MarketChanged
 
         failures = market_read.catalogue_failures
@@ -614,6 +629,7 @@ class CCXTSource(OnlineSource):
         market = self._page_market(market_read, argument)
         planner, response_check = self._page_planner(market, params)
         request_end = self._page_end(time_end, planner)
+        self._cache_window(read, planner)
         first_attempt = 0
 
         while since_time <= request_end:
@@ -632,6 +648,7 @@ class CCXTSource(OnlineSource):
                         market = self._page_market(market_read, argument)
                         planner, response_check = self._page_planner(market, params)
                         request_end = self._page_end(time_end, planner)
+                        self._cache_window(read, planner)
                         window_limit = int((request_end - since_time).astype(np.int64) // timeframe.value + 1)
                     market_read = None
                     if was_pending:

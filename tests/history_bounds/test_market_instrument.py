@@ -14,7 +14,7 @@ from requests.adapters import BaseAdapter
 import live_trading_indicators as lti
 
 from .assertions import assert_bounds
-from .test_bybit_global import quote_rows
+from .test_bybit_global import quote_rows, seed_start
 from .test_persistent_ccxt_identity import ALIAS, SPOT, SWAP, full_day, open_pool
 from .wire import ms
 
@@ -118,9 +118,10 @@ def test_same_canonical_symbol_uses_distinct_hyperliquid_markets(tmp_path, utc_c
         assert [(coin, begin) for coin, begin, _ in tape.candles] == [
             (first, ms(FIRST)), (second, ms(FIRST)), (first, ms(SECOND)), (second, ms(SECOND))]
         sql = pool.source_data.sql_bars_cache.sl3base
-        keys = [('M:["PUMP/USDC","@188"]', 2), ('M:["PUMP/USDC","@20"]', 2)]
+        keys = [('@188', 2), ('@20', 2)]
         for table in ('quotes', 'quote_origins'):
-            rows = sql.execute(f'SELECT symbol, count(*) FROM {table} GROUP BY symbol ORDER BY symbol')
+            rows = sql.execute(f'SELECT market_id, count(*) FROM {table} JOIN series USING (series_id) '
+                               'GROUP BY market_id ORDER BY market_id')
             assert rows.fetchall() == keys
         assert sql.execute('SELECT alias, candidates FROM symbol_aliases ORDER BY alias').fetchall() == [
             ('@188', '[["PUMP/USDC", "@188"]]'), ('@20', '[["PUMP/USDC", "@20"]]'),
@@ -274,7 +275,10 @@ def test_v3_binance_archive_policy_with_no_catalogue(tmp_path, utc_clock, ccxt_w
         assert close_prices(online, SPOT) == [302] * 24
         assert not ccxt_wire['binance'].queries
         assert close_prices(reader, SPOT) == [401] * 24
-        assert quote_rows(online) == previous
+        assert set(quote_rows(online)) == {
+            (source, 'M:["BTC/USDT:USDT","BTCUSDT"]' if source == 'ccxt.binance' and symbol == SWAP.lower()
+             else symbol, *fields) for source, symbol, *fields in previous
+        }
 
 
 @pytest.mark.parametrize('warm', [False, True])
@@ -393,12 +397,11 @@ def test_history_refresh_revokes_only_the_selected_market_id(tmp_path, utc_clock
     with ExitStack() as stack:
         pool = hyperliquid_pool(stack, path, tape, FIRST, FIRST + 'T00:00')
         db = pool.source_data.sql_bars_cache.sl3base
-        db.executemany("INSERT INTO history_start VALUES ('ccxt.hyperliquid', ?, ?, ?, ?)", [
-            ('M:["PUMP/USDC","@20"]', HOUR, first_time, first_time),
-            ('M:["PUMP/USDC","@188"]', HOUR, first_time, first_time),
-        ])
+        for market_id in ('@20', '@188'):
+            seed_start(pool, 'ccxt.hyperliquid', SYMBOL, market_id, HOUR, first_time, first_time)
         assert_bounds(pool.history_bounds('@20', '1h', refresh=True), 'known', FIRST, FIRST)
         assert {coin for coin, _, _ in tape.candles} == {'@20'}
-        assert db.execute('SELECT symbol, first_time FROM history_start').fetchall() == [
-            ('M:["PUMP/USDC","@188"]', first_time)]
+        stored = db.execute('SELECT market_id, first_time FROM history_start JOIN series USING (series_id)')
+        assert stored.fetchall() == [
+            ('@188', first_time)]
         assert not quote_rows(pool)

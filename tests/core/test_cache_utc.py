@@ -295,7 +295,7 @@ def raw_probe(database):
         stored = []
         for source, symbol, timeframe, day, kind, *blobs in connection.execute(
                 "SELECT source, symbol, timeframe, day, compression_type,"
-                " time, open, high, low, close, volume FROM quotes"):
+                " time, open, high, low, close, volume FROM quotes JOIN series USING (series_id)"):
             columns = {}
             for name, blob, dtype in zip(("time", "open", "high", "low", "close", "volume"),
                                          blobs, ("datetime64[ms]",) + ("float64",) * 5):

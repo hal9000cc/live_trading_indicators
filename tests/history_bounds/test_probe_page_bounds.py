@@ -131,8 +131,9 @@ def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch, utc_cl
     database = Path(cache.database_file).resolve()
     with closing(sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True)) as reader:
         assert reader.execute('PRAGMA integrity_check').fetchone() == ('ok',)
-        assert reader.execute('SELECT source, symbol, day FROM quotes').fetchall() == [
-            ('ccxt.bitget', 'M:["ETH/USDT","ETHUSDT"]', int(day.astype('int64'))),
+        stored = reader.execute('SELECT source, symbol, market_id, day FROM quotes JOIN series USING (series_id)')
+        assert stored.fetchall() == [
+            ('ccxt.bitget', 'ETH/USDT', 'ETHUSDT', int(day.astype('int64'))),
         ]
     readback = cache.load_day(instrument, lti.Timeframe.t1h, day)
     slots = np.searchsorted(readback.time, bounds.first_available_time), np.searchsorted(

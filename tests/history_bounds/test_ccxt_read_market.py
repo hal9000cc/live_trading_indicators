@@ -98,8 +98,8 @@ def test_binance_default_swap_uses_contract_key(tmp_path, ccxt_wire, utc_clock, 
         assert all(key[1] == Instrument('ccxt.binance', SWAP, ALIAS) for key in reader.cache)
         assert {row[1] for row in quote_rows(reader)} == {'M:["BTC/USDT:USDT","BTCUSDT"]'}
         conn = reader.source_data.sql_bars_cache.sl3base
-        assert conn.execute('SELECT DISTINCT symbol FROM quote_origins').fetchall() == [
-            ('M:["BTC/USDT:USDT","BTCUSDT"]',)]
+        assert conn.execute('SELECT DISTINCT symbol FROM quote_origins JOIN series USING (series_id)').fetchall() == [
+            ('BTC/USDT:USDT',)]
         local = open_pool(stack, db, START, START, cache_only=True)
         before = list(tape.transport_attempts)
         assert_bounds(local.history_bounds(SPOT, '1h'), 'unknown')
@@ -274,5 +274,6 @@ def test_alias_prestart_and_utc_proof_stay_in_the_selected_market(tmp_path, ccxt
         assert_bounds(local.history_bounds(SPOT, '1h'), 'partial', bound)
         assert_bounds(local.history_bounds(SWAP, '1h'), 'unknown')
         conn = local.source_data.sql_bars_cache.sl3base
-        assert conn.execute('SELECT symbol, first_time FROM history_start').fetchall() == [
-            ('M:["BTC/USDT","BTCUSDT"]', ms(bound))]
+        stored = conn.execute('SELECT symbol, first_time FROM history_start JOIN series USING (series_id)')
+        assert stored.fetchall() == [
+            ('BTC/USDT', ms(bound))]

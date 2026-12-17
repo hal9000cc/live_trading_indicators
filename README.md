@@ -219,8 +219,11 @@ pool, including OHLCV, indicators and market metadata. A method-level
 `cache_only=True` applies only to that bounds call. Either local setting
 conflicts with `refresh=True`. A missing local quotation day raises
 `LTIExceptionCacheMiss`. For OHLCV, `exc.details.reason` is `cache_miss`.
-CCXT parameters that can change the series or time grid prevent sharing the
-default quotation cache for those requests. Third-party adapters with
+CCXT quotations and history bounds have separate cache entries for each
+effective price, candle time zone, data provider or trading session where the
+adapter supports that setting. Explicit defaults reuse the default series.
+Technical and unknown exchange parameters leave the series key unchanged.
+Third-party adapters with
 `exchange_params` bypass shared quotes because the adapter defines the meaning
 of those parameters.
 
@@ -229,11 +232,15 @@ exchange's market ID. A local pool can reuse confirmed spellings saved by
 earlier calls. If the spelling is unknown locally, load the market in an
 online pool before using it offline.
 
-For legacy Binance data, cached days under `BTC/USDT` are treated as Spot
+**Migration warning.** Legacy Binance days under `BTC/USDT` are treated as Spot
 and days under `BTC/USDT:USDT` as linear perpetual. Version 2.1.0 could store
 perpetual candles under `BTC/USDT`. An upgraded database will read those
 old candles as Spot because the original route cannot be recovered.
 Unresolved old rows keyed by the raw ID `BTCUSDT` remain isolated.
+The SQLite upgrade to version 4, revision 2 moves old quote days on access.
+Old days without series settings are assigned to the default series. They may
+already contain mixed prices because earlier releases did not distinguish those
+settings in the cache.
 
 ### Export in pandas dataframe
 
@@ -1219,7 +1226,11 @@ The number of attempts to download quotes. Default: 3.
 #### request_retry_delay
 Delay between repeated attempts to download quotes, seconds. Default: 1.
 #### quotation_database
-Path to the sqlite3 database for storing quotes. Saving a day whose key (source, symbol, timeframe, day) is already stored keeps the previously saved row unchanged and the save completes successfully; other database errors are reported to the caller.
+Path to the sqlite3 database for storing quotes. Each stored day belongs to a
+series identified by the source, symbol, market ID, native timeframe and effective series parameters.
+Saving a day already
+present for that series keeps its existing row and succeeds. Other database
+errors propagate to the caller.
 #### compression_type
 The algorithm for compressing quotes when saving to the database. Supported values are `bz2`, `gzip`, `lz4`, `no`, and `auto`.
 - bz2 - good compression, slow

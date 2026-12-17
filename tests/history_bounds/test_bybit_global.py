@@ -18,6 +18,8 @@ import live_trading_indicators as lti
 
 from live_trading_indicators.timeframe import Timeframe
 
+from live_trading_indicators.datasources.instrument import Instrument
+
 from .assertions import assert_bounds
 from .wire import candle, ms
 
@@ -211,9 +213,7 @@ def test_bybit_bounded_query_refutes_the_seeded_floor(ccxt_wire, utc_clock):
              [candle('2022-01-01T07:00'), candle('2024-02-05T06:00')])
     pool = lti.Indicators('ccxt.bybit', '2022-01-01', '2024-02-29')
     source = pool.source_data.online_source
-    pool.source_data.sql_bars_cache.sl3base.execute(
-        'INSERT INTO history_start VALUES (?, ?, ?, ?, ?)',
-        ('ccxt.bybit', 'M:["BTC/USDT","BTCUSDT"]', Timeframe.t1h, ms(FIRST), ms(utc_clock.value)))
+    seed_start(pool, 'ccxt.bybit', 'BTC/USDT', 'BTCUSDT', Timeframe.t1h, ms(FIRST), ms(utc_clock.value))
 
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
     assert stored_starts(pool) == []
@@ -323,9 +323,25 @@ def stored_starts(pool):
     return db.execute('SELECT first_time FROM history_start ORDER BY first_time').fetchall()
 
 
+def seed_start(pool, source, symbol, market_id, timeframe, first_time, checked_at):
+    cache = pool.source_data.sql_bars_cache
+    series_id = cache._series_id(Instrument(source, symbol, market_id), timeframe, create=True)
+    cache.sl3base.execute('INSERT INTO history_start VALUES (?, ?, ?)', (series_id, first_time, checked_at))
+
+
 def quote_rows(pool):
     db = pool.source_data.sql_bars_cache.sl3base
-    return db.execute('SELECT * FROM quotes ORDER BY source, symbol, timeframe, day').fetchall()
+    # Compare archive bytes independently of where SQLite currently stores the day.
+    return db.execute("""
+        SELECT source,
+               CASE WHEN market_id <> '' THEN 'M:' || json_array(symbol, market_id)
+                    WHEN source LIKE 'ccxt.%' AND symbol = upper(symbol) AND instr(symbol, '/') > 0
+                    THEN lower(symbol) ELSE symbol END,
+               timeframe, day, compression_type, time, open, high, low, close, volume
+        FROM quotes JOIN series USING (series_id)
+        UNION ALL SELECT * FROM quotes_legacy
+        ORDER BY 1, 2, 3, 4
+        """).fetchall()
 
 
 def test_plain_ohlcv_before_known_bybit_start(ccxt_wire, utc_clock, tmp_path):
@@ -458,7 +474,7 @@ def test_bybit_successful_prefix_then_continuation(ccxt_wire, utc_clock, tmp_pat
             fetch_markets, fetch_ohlcv = client.fetch_markets, client.fetch_ohlcv
             conn = reader.source_data.sql_bars_cache.sl3base
             conn.execute(
-                "INSERT INTO quotes VALUES ('ccxt.bybit', 'unrelated/market', 3600000, 19207, 0, ?,?,?,?,?,?)",
+                "INSERT INTO quotes_legacy VALUES ('ccxt.bybit', 'unrelated/market', 3600000, 19207, 0, ?,?,?,?,?,?)",
                 tuple(bytes([field]) for field in range(6)))
             previous = quote_rows(reader)
 

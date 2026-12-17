@@ -23,7 +23,8 @@ def test_small_real_e2e(open_case, tmp_path, record_property):
     assert sd.count_datasource_get == 2
     assert sd.count_datasource_bars_get == 10
     connection = sd.sql_bars_cache.sl3base
-    saved = connection.execute('SELECT source, symbol, timeframe, count(*) FROM quotes GROUP BY source,symbol,timeframe').fetchall()
+    saved = connection.execute('SELECT source, symbol, timeframe, count(*) FROM quotes JOIN series USING (series_id) '
+                               'GROUP BY source, symbol, timeframe').fetchall()
     assert len(saved) == 2
     assert {r[0] for r in saved} == {pool.datasource_id}
     artifact = tmp_path / 'small-output.npz'

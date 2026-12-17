@@ -1052,10 +1052,13 @@ def test_live_symbol_spellings_share_rollover_in_memory_and_sqlite(
     cache = pool.source_data.sql_bars_cache
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as stored:
         assert stored.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert stored.execute("SELECT source, symbol, timeframe, day FROM quotes ORDER BY 1, 2, 3, 4").fetchall() == keys
-        before_repeats = stored.execute("SELECT * FROM quotes ORDER BY source, symbol, timeframe, day").fetchall()
+        stored_keys = stored.execute("SELECT source, symbol, timeframe, day FROM quotes JOIN series USING (series_id) "
+                                     "ORDER BY 1, 2, 3, 4")
+        assert stored_keys.fetchall() == keys
+        sql = "SELECT * FROM quotes JOIN series USING (series_id) ORDER BY source, symbol, timeframe, day"
+        before_repeats = stored.execute(sql).fetchall()
         for spelling, timeframe in sequence:
-            result = cache.load_day(Instrument(SOURCE_ID, spelling), Timeframe.cast(timeframe), day)
+            result = cache.load_day(pool.source_data.instrument(spelling), Timeframe.cast(timeframe), day)
             assert_rows(result, series[spelling.lower(), timeframe][:-1])
 
         # A real SQLite write would fail, even if it attempted to overwrite identical values.
@@ -1065,7 +1068,7 @@ def test_live_symbol_spellings_share_rollover_in_memory_and_sqlite(
                 read_rollover(key, "read-only-repeat", 0)
         finally:
             cache.sl3base.execute("PRAGMA query_only=OFF")
-        assert stored.execute("SELECT * FROM quotes ORDER BY source, symbol, timeframe, day").fetchall() == before_repeats
+        assert stored.execute(sql).fetchall() == before_repeats
 
     for snapshot, expected in snapshots:
         assert_rows(snapshot, expected)
