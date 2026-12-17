@@ -198,14 +198,24 @@ class Sqlite3Cache:
             self._series_ids[instrument, timeframe] = series_id
 
     def read_symbol_alias(self, source, context, alias):
+        pairs, _ = self.read_market_alias(source, context, alias)
+        return pairs
+
+    def read_market_alias(self, source, context, alias):
         row = self.sl3base.execute(
             'SELECT candidates FROM symbol_aliases WHERE (source, context, alias) = (?, ?, ?)',
             (source, context, alias)).fetchone()
-        return None if row is None else tuple(tuple(pair) for pair in json.loads(row[0]))
+        if row is None:
+            return None, False
+        candidates = json.loads(row[0])
+        if isinstance(candidates, dict):
+            return tuple(tuple(pair) for pair in candidates['pairs']), candidates['stock']
+        return tuple(tuple(pair) for pair in candidates), False
 
-    def save_symbol_alias(self, source, context, alias, candidates, *, canonical=False):
+    def save_symbol_alias(self, source, context, alias, candidates, *, canonical=False, stock=False):
         legacy_market_id = candidates[0][1] if canonical else None
-        encoded = json.dumps(candidates)
+        # Bitget's Spot stock route cannot be reconstructed from its symbol.
+        encoded = json.dumps({'pairs': candidates, 'stock': stock} if stock else candidates)
         current = self.sl3base.execute(
             'SELECT candidates, legacy_market_id FROM symbol_aliases WHERE (source, context, alias) = (?, ?, ?)',
             (source, context, alias)).fetchone()
@@ -234,24 +244,24 @@ class Sqlite3Cache:
                 """, (source, context, alias, encoded))
 
     def _discard_superseded_days(self, source, symbol, market_id):
-        # Drive the cleanup from this market's fresh days, using point deletes
-        # in the folded archive and the already transferred neutral series.
-        fresh = """
+        # Exact days can be current writes or transfers from a 4/r1 market key.
+        # A day inherited from a folded name cannot establish supersession.
+        exact_days = """
             SELECT s.timeframe, q.day FROM series s JOIN quotes q USING (series_id)
             WHERE (s.source, s.symbol, s.market_id) = (:source, :symbol, :market_id)
-              AND s.series_params = '{}' AND q.migrated = 0
+              AND s.series_params = '{}' AND q.migrated IN (0, 1)
         """
         params = dict(source=source, symbol=symbol, market_id=market_id, folded=self.quote_symbol(symbol))
         for table in ('quote_origins_legacy', 'quotes_legacy'):
             self.sl3base.execute(f"""
                 DELETE FROM {table} WHERE (source, symbol, timeframe, day) IN (
-                    SELECT :source, :folded, timeframe, day FROM ({fresh})
+                    SELECT :source, :folded, timeframe, day FROM ({exact_days})
                 )
                 """, params)
         self.sl3base.execute(f"""
             DELETE FROM quotes WHERE (series_id, day) IN (
-                SELECT n.series_id, fresh.day FROM ({fresh}) fresh
-                JOIN series n ON n.timeframe = fresh.timeframe
+                SELECT n.series_id, d.day FROM ({exact_days}) d
+                JOIN series n ON n.timeframe = d.timeframe
                 WHERE (n.source, n.symbol, n.market_id, n.series_params) = (:source, :symbol, '', '{{}}')
             )
             """, params)

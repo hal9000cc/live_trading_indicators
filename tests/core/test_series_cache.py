@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 
+import live_trading_indicators as lti
 import numpy as np
 import pytest
 
@@ -231,7 +232,7 @@ def test_provider_and_session_series_reopen(tmp_path, utc_clock, monkeypatch, ex
     assert len(calls) == len(variants) - 1
 
 
-def test_native_right_window_does_not_store_a_truncated_day(tmp_path, ccxt_wire, utc_clock):
+def test_native_right_window_rejected_without_storing_a_day(tmp_path, ccxt_wire, utc_clock):
     from history_bounds.wire import ms
 
     utc_clock.value = '2024-02-20T12:15'
@@ -241,9 +242,9 @@ def test_native_right_window_does_not_store_a_truncated_day(tmp_path, ccxt_wire,
     path = tmp_path / 'window.db'
     with ExitStack() as stack:
         clipped = open_pool(stack, path, day, day, exchange_params={'until': ms(day + 'T12:00')})
-        out = clipped.OHLCV(SWAP, '1h', time_end=day + 'T12:00')
-        assert len(out) == 13
-        assert tape.queries[-1].end == ms(day + 'T12:00')
+        with pytest.raises(lti.LTIExceptionBadParameterValue, match='until.*LTI time_end'):
+            clipped.OHLCV(SWAP, '1h', time_end=day + 'T12:00')
+        assert not tape.queries
         assert not clipped.source_data.sql_bars_cache.sl3base.execute('SELECT day FROM quotes').fetchall()
 
         full = open_pool(stack, path, day, day)
@@ -280,7 +281,7 @@ def test_catalogue_confirmation_replans_same_instrument_with_legacy_day(tmp_path
         assert_bounds(pool.history_bounds(ALIAS, '1h', cache_only=True), 'unknown')
 
 
-def test_native_symbol_override_cannot_seed_another_market(tmp_path, ccxt_wire, utc_clock):
+def test_native_symbol_rejected_before_fetching_another_market(tmp_path, ccxt_wire, utc_clock):
     from history_bounds.test_persistent_ccxt_identity import SPOT
 
     utc_clock.value = '2024-02-20T12:15'
@@ -291,11 +292,13 @@ def test_native_symbol_override_cannot_seed_another_market(tmp_path, ccxt_wire, 
     path = tmp_path / 'override.db'
     with ExitStack() as stack:
         overridden = open_pool(stack, path, day, day, exchange_params={'symbol': 'ETHUSDT'})
-        assert overridden.OHLCV(SPOT, '1h').close.tolist() == [400] * 24
-        assert tape.queries[-1].symbol == 'ETHUSDT'
+        with pytest.raises(lti.LTIExceptionBadParameterValue, match='symbol.*LTI symbol'):
+            overridden.OHLCV(SPOT, '1h')
+        assert not tape.queries
         ordinary = open_pool(stack, path, day, day)
         assert ordinary.OHLCV(SPOT, '1h').close.tolist() == [100] * 24
         assert tape.queries[-1].symbol == ALIAS
         repeated = open_pool(stack, path, day, day, exchange_params={'symbol': 'ETHUSDT'})
-        assert repeated.OHLCV(SPOT, '1h').close.tolist() == [400] * 24
-        assert tape.queries[-1].symbol == 'ETHUSDT'
+        with pytest.raises(lti.LTIExceptionBadParameterValue, match='symbol.*LTI symbol'):
+            repeated.OHLCV(SPOT, '1h')
+        assert len(tape.queries) == 1

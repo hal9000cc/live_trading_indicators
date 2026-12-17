@@ -1,13 +1,12 @@
 import logging
 import sqlite3
-from dataclasses import replace
 from typing import NamedTuple, Optional
 from ..exceptions import *
 from ..exceptions import _ohlcv_request
 from .online_source import _MarketChanged, _SourceRead, _valid_times, strict_times
 from .instrument import Instrument, MarketRead, UNVERIFIED_SERIES, active_market_read
 from .sqlite_cache import Sqlite3Cache
-from .ccxt_capabilities import canonical_market_type, request_matches_series, series_params, stored_market
+from .ccxt_capabilities import request_series_params, stored_market
 from .history_bounds import UNKNOWN, HistoryBounds
 from .history_start import HistoryStart, alias_market, binance_history_symbol, ccxt_unified_symbol, local_bounds
 from ..indicator_data import *
@@ -63,7 +62,7 @@ class SourceData:
     def instrument(self, symbol, timeframe=None):
         read = self._active_market(symbol)
         if read is not None:
-            return self.candle_instrument(read, timeframe)
+            return read.instrument
         adapter = self.online_source
         if not self.ccxt or (adapter is not None and not adapter.uses_market_catalogue):
             folded_cache = not self.ccxt and not self.sql_bars_cache.exact_symbols
@@ -72,31 +71,19 @@ class SourceData:
 
         if adapter is not None and adapter.exchange.markets:
             market = adapter.resolve_catalogue_market(adapter.exchange, symbol, None, local=True, bounds=True)
-            return None if market is None else adapter.market_instrument(market, timeframe)
-
-    def candle_instrument(self, read, timeframe):
-        instrument = read.instrument
-        if timeframe is None or instrument is None or read.market is None:
-            return instrument
-        if timeframe not in read.instruments_by_period:
-            adapter = self.online_source
-            exchange = None if adapter is None else adapter.exchange
-            params = self.exchange_params if adapter is None else adapter.exchange_params
-            exchange_name = instrument.source.removeprefix('ccxt.')
-            if not request_matches_series(exchange_name, read.market, timeframe, params, exchange=exchange):
-                instrument = replace(instrument, series_params=UNVERIFIED_SERIES)
-            read.instruments_by_period[timeframe] = instrument
-        return read.instruments_by_period[timeframe]
+            return None if market is None else adapter.market_instrument(market)
 
     @property
     def _series_params(self):
         return () if self.quote_identity_known and not self.ambiguous_parameters else UNVERIFIED_SERIES
 
-    def _stored_instrument(self, symbol, market_id=None):
-        params = self.online_source.exchange_params if self.online_source is not None else self.exchange_params
-        market_type = canonical_market_type(symbol)
+    def _stored_instrument(self, symbol, market_id=None, *, stock=False):
+        market = stored_market(symbol, market_id)
+        market['stock'] = stock
+        if self.online_source is not None:
+            return self.online_source.market_instrument(market)
         exchange = self.datasource_id.removeprefix('ccxt.')
-        effective = series_params(exchange, market_type, params, symbol=symbol)
+        effective = request_series_params(exchange, market, self.exchange_params)
         return Instrument(self.datasource_id, symbol, market_id, effective)
 
     def market_read(self, symbol, *, local, allow_legacy=False, bounds=False):
@@ -116,20 +103,22 @@ class SourceData:
                     raise
                 # The candle path validates the source window and timeframe before reporting a missing market.
                 return MarketRead(self, symbol, None, catalogue_error=error)
-            instrument = None if market is None else adapter.market_instrument(market)
-            return MarketRead(self, symbol, instrument, market=market)
+            instrument = None if market is None else adapter.market_instrument(market, bounds=bounds and not local)
+            if instrument is not None and (local or not bounds):
+                adapter._save_used_market(adapter.exchange, cache, symbol, market)
+            return MarketRead(self, symbol, instrument)
 
-        stored = cache.read_symbol_alias(self.datasource_id, context, symbol)
+        stored, stock = cache.read_market_alias(self.datasource_id, context, symbol)
         pair = None if stored and len(stored) > 1 and not local else alias_market(symbol, stored, bounds=bounds)
         if pair is not None:
-            return MarketRead(self, symbol, self._stored_instrument(*pair),
-                              market=stored_market(*pair), pending=not local)
+            return MarketRead(self, symbol, self._stored_instrument(*pair, stock=stock), pending=not local)
 
         # The owner's archive rule applies to old canonical days only. An
         # absent binding in the default context cannot authorize a new write.
-        if (allow_legacy and local and stored is None and not context
-                and self._legacy_canonical(symbol)):
-            return MarketRead(self, symbol, self._stored_instrument(symbol), market=stored_market(symbol, None))
+        if local and stored is None and self._legacy_canonical(symbol):
+            instrument = self._stored_instrument(symbol)
+            if allow_legacy and not context:
+                return MarketRead(self, symbol, instrument)
         return MarketRead(self, symbol, None, pending=not local)
 
     @staticmethod

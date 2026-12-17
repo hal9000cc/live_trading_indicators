@@ -1,19 +1,4 @@
-"""Explicit exchange_params conflicts against the requested series (TASK-114).
-
-The caller's own selector parameters are compared with the symbol and the
-timeframe the call asks about, on the generic CCXT path:
-
-* a value that provably selects a different series raises
-  ``LTIExceptionBadParameterValue`` naming the parameter and both values,
-  before any request starts;
-* an equivalent spelling (``ETHUSDT`` for ``ETH/USDT``, ``1h`` for the hourly
-  grid, a page ``limit``) is no error and the probe answers normally;
-* an unrelated parameter is never a contradiction and passes through;
-* a selector that cannot be compared leaves the request ambiguous: the answer
-  stays unknown, still without any candle request.
-
-Ordinary OHLCV loading keeps using the same parameters unchanged.
-"""
+"""Public rejection of native candle selectors and route conflicts."""
 
 import ccxt
 import pytest
@@ -52,93 +37,51 @@ def bitget_gap_pool(params, monkeypatch):
     return pool, log
 
 
-def test_symbol_param_naming_another_pair_raises_without_requests(monkeypatch):
-    pool, log = bitget_gap_pool({'symbol': 'SOLUSDT'}, monkeypatch)
-    with pytest.raises(LTIExceptionBadParameterValue) as error:
-        pool.history_bounds('ETH/USDT', '1h')
-    message = str(error.value)
-    assert 'symbol' in message
-    assert 'SOLUSDT' in message and 'ETH/USDT' in message
-    # The contradiction stops the call before any request of any kind.
-    assert log == []
-
-
-@pytest.mark.parametrize('params', [
-    pytest.param({'symbol': 'ETHUSDT'}, id='pair-equivalence'),
-    pytest.param({'symbol': 'eth/usdt'}, id='case-and-separator-equivalence'),
-    pytest.param({'granularity': '1H'}, id='granularity-equivalence'),
-    pytest.param({'limit': 100}, id='page-limit-is-no-selector'),
-    pytest.param({'locale': 'en-US'}, id='unrelated-parameter-passes-through'),
+@pytest.mark.parametrize('key, value, argument', [
+    ('symbol', 'SOLUSDT', 'symbol'),
+    ('symbol', 'ETHUSDT', 'symbol'),
+    ('symbol', 'eth/usdt', 'symbol'),
+    ('symbol', 'ETH USDT', 'symbol'),
+    ('granularity', '1H', 'timeframe'),
+    ('granularity', 3600, 'timeframe'),
+    ('granularity', '3600s', 'timeframe'),
+    ('granularity', '30min', 'timeframe'),
+    ('granularity', '1d', 'timeframe'),
 ])
-def test_equivalent_and_unrelated_params_are_no_conflict(params, monkeypatch):
+def test_bitget_native_selectors_rejected_even_when_equivalent(monkeypatch, key, value, argument):
+    pool, log = bitget_gap_pool({key: value}, monkeypatch)
+    db = pool.source_data.sql_bars_cache.sl3base
+    before = db.total_changes, list(db.iterdump())
+    with pytest.raises(LTIExceptionBadParameterValue, match=rf'{key}.*LTI {argument}'):
+        pool.history_bounds('ETH/USDT', '1h')
+    assert not log and (db.total_changes, list(db.iterdump())) == before
+
+
+@pytest.mark.parametrize('params', [{'limit': 100}, {'locale': 'en-US'}, {'interval': 'inactive'}])
+def test_bitget_nonselectors_are_passed_through(params, monkeypatch):
     pool, log = bitget_gap_pool(params, monkeypatch)
     day = str(recent_day())
-    assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'known',
-                  f'{day}T00:00', f'{day}T02:00')
-    assert log, params
-
-
-def test_uncomparable_symbol_leaves_unknown_without_probing(monkeypatch):
-    # A spaced value is not a pair spelling, so nothing about the selected
-    # series is proven either way: the answer stays unknown and no candle
-    # request starts.
-    pool, log = bitget_gap_pool({'symbol': 'ETH USDT'}, monkeypatch)
-    assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'unknown')
-    assert log == []
-
-
-def test_duration_param_on_two_unit_grammars_stays_ambiguous(monkeypatch):
-    # A bare number has no forced grammar against a 1h request: it could read
-    # as 3600 seconds or as 3600 minutes, so neither confirmation nor a
-    # contradiction is possible without knowing the endpoint.
-    pool, log = bitget_gap_pool({'granularity': 3600}, monkeypatch)
-    assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'unknown')
-    assert log == []
-
-
-def test_duration_param_reading_the_same_grid_on_one_grammar_is_known(monkeypatch):
-    # '3600s' has exactly one grammar and it equals the hourly request.
-    pool, http = bitget_gap_pool({'granularity': '3600s'}, monkeypatch)
-    day = str(recent_day())
-    assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'known',
-                  f'{day}T00:00', f'{day}T02:00')
-
-
-@pytest.mark.parametrize('value', [pytest.param('30min', id='half-hour'),
-                                   pytest.param('1d', id='daily')])
-def test_granularity_conflict_raises_before_any_request(value, monkeypatch):
-    pool, log = bitget_gap_pool({'granularity': value}, monkeypatch)
-    with pytest.raises(LTIExceptionBadParameterValue) as error:
-        pool.history_bounds('ETH/USDT', '1h')
-    message = str(error.value)
-    assert 'granularity' in message
-    assert value in message and '1h' in message
-    assert log == []
+    assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'known', f'{day}T00:00', f'{day}T02:00')
+    assert log
+    if 'limit' not in params:
+        assert all(query.get(key) == value for _, _, query in log for key, value in params.items())
 
 
 @pytest.mark.parametrize('step', [3600, 7200])
-def test_bitstamp_step_seconds_grammar(step, tmp_path):
-    # Bitstamp interprets 3600 as seconds rather than an ambiguous bare number.
+def test_bitstamp_native_step_rejected(step, tmp_path):
     opening = '2024-02-05T06:00'
     pool = lti.Indicators('ccxt.bitstamp', opening, opening, exchange_params={'step': step},
                           quotation_database=str(tmp_path / 'bitstamp.sqlite'))
-    calls = []
 
     def respond(path, query):
-        calls.append(query)
-        assert path == '/api/v2/ohlc/ethusd/' and query['step'] == '3600'
-        row = dict(timestamp=query['start'], open='100', high='100', low='100', close='100', volume='0')
-        return {'data': {'pair': 'ETH/USD', 'ohlc': [row]}}
+        pytest.fail(f'unexpected candle request: {path}')
 
-    install_market(pool, 'ETH/USD', 'ethusd', 'spot', CandleHTTP(respond, budget=1))
+    http = CandleHTTP(respond, budget=0)
+    install_market(pool, 'ETH/USD', 'ethusd', 'spot', http)
     try:
-        if step == 3600:
-            assert_bounds(pool.history_bounds('ETH/USD', '1h'), 'known', opening, opening)
-            assert len(calls) == 1
-        else:
-            with pytest.raises(LTIExceptionBadParameterValue, match='step=7200.*timeframe 1h'):
-                pool.history_bounds('ETH/USD', '1h')
-            assert not calls
+        with pytest.raises(LTIExceptionBadParameterValue, match='step.*LTI timeframe'):
+            pool.history_bounds('ETH/USD', '1h')
+        assert not http.calls
     finally:
         pool.source_data.sql_bars_cache.sl3base.close()
         pool.source_data.online_source.exchange.close()
@@ -178,37 +121,6 @@ def test_unknown_family_word_stays_unknown(ccxt_wire):
     assert tape.queries == [], tape.queries
 
 
-def test_conflict_never_touches_ordinary_loading(monkeypatch):
-    # The contradiction belongs to the bounds probe only: loading the same
-    # series with the same parameters keeps serving candles as usual.
-    monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
-    day = recent_day()
-    raw = candle_rows(day, range(3))
-    http = CandleHTTP(bitget_spot(raw), budget=16)
-    pool = lti.Indicators('ccxt.bitget', exchange_params={'symbol': 'SOLUSDT'})
-    install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', http)
-    # OHLCV hands the same exchange_params to CCXT on both sides of the probe.
-    args = ('ETH/USDT', '1h', f'{day}T00:00', f'{day}T01:00')
-    before = pool.OHLCV(*args)
-    assert len(before) > 0
-    calls = len(http.calls)
-    connection = pool.source_data.sql_bars_cache.sl3base
-    database = list(connection.iterdump())
-    writes = connection.total_changes
-    with pytest.raises(LTIExceptionBadParameterValue):
-        pool.history_bounds('ETH/USDT', '1h')
-    assert len(http.calls) == calls
-    assert connection.total_changes == writes
-    assert list(connection.iterdump()) == database
-    assert pool.OHLCV(*args) == before
-
-def test_ambiguous_selector_does_not_hide_an_explicit_conflict(monkeypatch):
-    pool, log = bitget_gap_pool({'symbol': False, 'granularity': '30min'}, monkeypatch)
-    with pytest.raises(LTIExceptionBadParameterValue, match='granularity=30min.*1h'):
-        pool.history_bounds('ETH/USDT', '1h')
-    assert log == []
-
-
 def test_bitget_native_candle_type_cannot_override_the_trade_series():
     pool = lti.Indicators('ccxt.bitget', '2024-01-01T00:00', '2024-01-01T02:00',
                           exchange_params={'kLineType': 'mark'})
@@ -224,29 +136,24 @@ def test_bitget_native_candle_type_cannot_override_the_trade_series():
     assert log == []
 
 
-@pytest.mark.parametrize('selector,value,expected,extra', [
-    ('category', 'inverse', 'linear', {}),
-    ('category', 'inverse', 'linear', {'symbol': False}),
-    ('category', 'spot', 'linear', {'symbol': False}),
-    ('interval', '30', '1h', {}),
-    ('category', 'linear', None, {}),
-    ('symbol', 'BTCUSDT', None, {}),
-    ('interval', '60', None, {}),
-    ('symbol', False, None, {}),
+@pytest.mark.parametrize('selector,value,diagnostic', [
+    ('category', 'inverse', 'category=inverse.*linear'),
+    ('category', 'spot', 'category=spot.*linear'),
+    ('category', 'linear', None),
+    ('symbol', 'BTCUSDT', 'symbol.*LTI symbol'),
+    ('symbol', False, 'symbol.*LTI symbol'),
+    ('interval', '60', 'interval.*LTI timeframe'),
+    ('interval', '30', 'interval.*LTI timeframe'),
 ])
-def test_bybit_contract_selectors(ccxt_wire, selector, value, expected, extra):
+def test_bybit_contract_selectors(ccxt_wire, selector, value, diagnostic):
     opening = '2024-02-05T06:00'
     tape = ccxt_wire['bybit']
     tape.put('linear', 'BTCUSDT', '1h', [candle(opening)])
     tape.put('inverse', 'BTCUSDT', '1h', [candle(opening)])
-    params = {**extra, selector: value}
-    pool = lti.Indicators('ccxt.bybit', opening, opening, exchange_params=params)
-    if expected is not None:
-        with pytest.raises(LTIExceptionBadParameterValue, match=f'{selector}={value}.*{expected}'):
+    pool = lti.Indicators('ccxt.bybit', opening, opening, exchange_params={selector: value})
+    if diagnostic:
+        with pytest.raises(LTIExceptionBadParameterValue, match=diagnostic):
             pool.history_bounds('BTC/USDT:USDT', '1h')
-        assert not tape.queries
-    elif value is False:
-        assert_bounds(pool.history_bounds('BTC/USDT:USDT', '1h'), 'unknown')
         assert not tape.queries
     else:
         assert_bounds(pool.history_bounds('BTC/USDT:USDT', '1h'), 'known', opening, opening)
@@ -273,17 +180,20 @@ def test_bybit_native_id_requires_an_unambiguous_market(ccxt_wire, reverse):
     assert [query.market for query in tape.queries] == ['linear', 'inverse']
 
 
-def test_kraken_native_pair_and_interval_are_equivalent(monkeypatch):
+@pytest.mark.parametrize('key,value,argument', [('pair', 'XETHZUSD', 'symbol'), ('interval', '60', 'timeframe')])
+def test_kraken_native_pair_and_interval_are_reserved(monkeypatch, key, value, argument):
     from adapters.test_pagination_http import kraken_ohlc
     import numpy as np
 
     monkeypatch.setattr(ccxt.kraken, 'enableRateLimit', False)
     opening = '2024-02-05T06:00'
     pool = lti.Indicators('ccxt.kraken', opening, opening,
-                          exchange_params={'pair': 'XETHZUSD', 'interval': '60'})
+                          exchange_params={key: value})
     http = CandleHTTP(kraken_ohlc('XETHZUSD', candle_rows(np.datetime64('2024-02-05', 'D'), [6])), budget=1)
     install_market(pool, 'ETH/USD', 'XETHZUSD', 'spot', http)
-    assert_bounds(pool.history_bounds('ETH/USD', '1h'), 'known', opening, opening)
+    with pytest.raises(LTIExceptionBadParameterValue, match=rf'{key}.*LTI {argument}'):
+        pool.history_bounds('ETH/USD', '1h')
+    assert not http.calls
 
 
 @pytest.mark.parametrize('params,conflict', [
@@ -310,7 +220,8 @@ def test_bitget_native_product_period_and_price_selectors(monkeypatch, params, c
     install_market(pool, 'ETH/USDT:USDT', 'ETHUSDT', 'linear', http)
     if conflict:
         key, value, expected = conflict
-        with pytest.raises(LTIExceptionBadParameterValue, match=f'{key}={value}.*{expected}'):
+        diagnostic = f'{key}.*LTI timeframe' if key == 'interval' else f'{key}={value}.*{expected}'
+        with pytest.raises(LTIExceptionBadParameterValue, match=diagnostic):
             pool.history_bounds('ETH/USDT:USDT', '1h')
         assert not log
     else:
@@ -320,51 +231,3 @@ def test_bitget_native_product_period_and_price_selectors(monkeypatch, params, c
             assert (query['category'], query['type']) == ('USDT-FUTURES', 'MARK')
         else:
             assert (query['productType'], query['kLineType']) == ('USDT-FUTURES', 'mark')
-
-
-@pytest.mark.parametrize('key,value,native,timeframe', [
-    ('symbol', 'SOLUSDT', ('SOLUSDT', '1h'), '1h'),
-    ('granularity', '30min', ('ETHUSDT', '30min'), '30m'),
-])
-def test_bitget_bounds_conflict_keeps_ordinary_rows_and_cache(monkeypatch, tmp_path, key, value, native, timeframe):
-    from adapters.test_pagination_http import FIELDS, HOUR, assert_rows, midnight_ms
-    from live_trading_indicators.exceptions import LTIExceptionQuotationDataNotFound
-    from .test_probe_page_bounds import BITGET_HISTORY, recording_transport
-
-    monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
-    day = recent_day()
-    first, last = f'{day}T00:00', f'{day}T01:00'
-    step = HOUR if key == 'symbol' else HOUR // 2
-    raw = [(midnight_ms(day) + i * step, 1200 + i, 1210 + i, 1190 + i, 1205 + i, 15 + i)
-           for i in range(7)]
-
-    def respond(path, query):
-        start = int(query.get('startTime', 0))
-        end = int(query['endTime'])
-        selected = [row for row in raw if (row[0] < end if path == BITGET_HISTORY else start <= row[0] <= end)]
-        return {'code': '00000', 'msg': 'success', 'data': [
-            [*map(str, row), '0', '0'] for row in selected[-int(query['limit']):]]}
-
-    http, log = recording_transport(respond, budget=16)
-    params = {key: value}
-    pool = lti.Indicators('ccxt.bitget', first, f'{day}T02:00', exchange_params=params,
-                          quotation_database=str(tmp_path / 'bitget.sqlite'))
-    install_market(pool, 'ETH/USDT', 'ETHUSDT', 'spot', http)
-    source = pool.source_data.online_source
-    session = source.exchange.session
-    with pytest.raises(LTIExceptionBadParameterValue, match=f'{key}={value}'):
-        pool.history_bounds('ETH/USDT', '1h')
-    assert not log
-    if key == 'granularity':
-        with pytest.raises(LTIExceptionQuotationDataNotFound):
-            pool.OHLCV('ETH/USDT', '1h', first, last)
-    out = pool.OHLCV('ETH/USDT', timeframe, first, last)
-    expected = raw[:HOUR // step + 1]
-    assert_rows(tuple(getattr(out, name) for name in FIELDS), expected)
-    assert log and all(sender == id(http) and (query['symbol'], query['granularity']) == native
-                       for sender, _, _, query in log)
-    count = len(log)
-    reread = pool.OHLCV('ETH/USDT', timeframe, first, last)
-    assert_rows(tuple(getattr(reread, name) for name in FIELDS), expected)
-    assert len(log) == count
-    assert source.exchange.session is session and source.exchange_params == params

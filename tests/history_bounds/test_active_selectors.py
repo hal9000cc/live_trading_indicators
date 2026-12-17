@@ -42,6 +42,14 @@ def assert_conflict(pool, symbol, key, requested, supplied, calls):
     assert (exchange.options, exchange.markets, exchange.timeout) == client
 
 
+def assert_reserved(pool, symbol, key, argument, calls):
+    db = pool.source_data.sql_bars_cache.sl3base
+    before = db.total_changes, list(db.iterdump())
+    with pytest.raises(LTIExceptionBadParameterValue, match=rf'{key}.*LTI {argument}'):
+        pool.history_bounds(symbol, '1h')
+    assert not calls and (db.total_changes, list(db.iterdump())) == before
+
+
 @pytest.mark.parametrize('uta, value, conflict', [
     (True, 'swap', True), (True, 'spot', False),
     (False, '30min', True), (False, '1hour', False),
@@ -72,9 +80,10 @@ def test_kucoin_type_follows_active_mode(tmp_path, uta, value, conflict):
     exchange = pool.source_data.online_source.exchange
     exchange.enableRateLimit = False
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
-        if conflict:
-            requested = 'market type spot' if uta else 'timeframe 1h'
-            assert_conflict(pool, symbol, 'type', requested, value, calls)
+        if not uta:
+            assert_reserved(pool, symbol, 'type', 'timeframe', calls)
+        elif conflict:
+            assert_conflict(pool, symbol, 'type', 'market type spot', value, calls)
         else:
             assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, FIRST)
             assert len(calls) == 1
@@ -136,7 +145,11 @@ def test_kucoin_uta_effective_family(tmp_path, kind, params, wire_family, confli
     exchange.options.update(options)
     exchange.enableRateLimit = False
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
-        if conflict:
+        if 'interval' in params:
+            assert_reserved(pool, symbol, 'interval', 'timeframe', calls)
+        elif 'symbol' in params:
+            assert_reserved(pool, symbol, 'symbol', 'symbol', calls)
+        elif conflict:
             requested = 'spot' if spot else 'swap'
             assert_conflict(pool, symbol, conflict, f'market type {requested}', params[conflict], calls)
         elif wire_family is None:
@@ -195,7 +208,11 @@ def test_kucoin_delivery_active_family(tmp_path, params, conflict):
         assert market['type'] == 'future' and ('kucoin', 'future') not in HISTORY_CAPABILITIES
         assert len(calls) == 1
         calls.clear()
-        if conflict:
+        if 'interval' in params:
+            assert_reserved(pool, market['symbol'], 'interval', 'timeframe', calls)
+        elif 'symbol' in params:
+            assert_reserved(pool, market['symbol'], 'symbol', 'symbol', calls)
+        elif conflict:
             assert_conflict(pool, market['symbol'], conflict, 'market type future', params[conflict], calls)
         else:
             assert_bounds(pool.history_bounds(market['symbol'], '1h'), 'known', FIRST, last)
@@ -235,14 +252,15 @@ def test_kucoin_uta_price_series(tmp_path, price, wire_id, override):
     exchange = pool.source_data.online_source.exchange
     exchange.enableRateLimit = False
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
-        if wire_id is None:
+        if override:
+            assert_reserved(pool, symbol, 'symbol', 'symbol', calls)
+            with pytest.raises(LTIExceptionBadParameterValue, match='symbol.*LTI symbol'):
+                pool.OHLCV(symbol, '1h', FIRST, FIRST)
+            assert not calls
+        elif wire_id is None:
             with pytest.raises(ccxt.NotSupported, match='price parameter'):
                 pool.history_bounds(symbol, '1h')
             assert not calls
-        elif price and override:
-            assert_conflict(pool, symbol, 'symbol', f'price series {price}', native, calls)
-            assert pool.OHLCV(symbol, '1h', FIRST, FIRST).close.tolist() == [802.]
-            assert calls and all(query['symbol'] == native for _, _, _, query in calls)
         else:
             assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, last)
             assert [int(query['startAt']) for _, _, _, query in calls] == [ms(FIRST) // 1000, ms(last) // 1000]
@@ -263,7 +281,8 @@ def test_kucoin_uta_price_series(tmp_path, price, wire_id, override):
     pytest.param('delivery', {'price': 'mark', 'category': 'USDC-FUTURES'}, 'category',
                  id='classic-conflicting-category'),
     ('stock', {'interval': '30m'}, 'interval'),
-    ('stock', {'interval': '1H'}, None),
+    ('stock', {'interval': '1H'}, 'interval'),
+    ('stock', {'granularity': 'unused'}, None),
 ])
 def test_bitget_candle_type_follows_active_method(tmp_path, monkeypatch, kind, params, conflict):
     monkeypatch.setattr(ccxt.Exchange, 'milliseconds', staticmethod(lambda: ms('2024-02-06T06:30')))
@@ -294,10 +313,10 @@ def test_bitget_candle_type_follows_active_method(tmp_path, monkeypatch, kind, p
     transport, calls = recording_transport(respond, budget=2)
     exchange.session.mount('https://', transport)
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
-        if conflict:
-            expected = 'timeframe 1h' if conflict == 'interval' else 'candle type mark'
-            if conflict in ('productType', 'category'):
-                expected = 'market product USDT-FUTURES'
+        if conflict == 'interval':
+            assert_reserved(pool, market['symbol'], 'interval', 'timeframe', calls)
+        elif conflict:
+            expected = 'market product USDT-FUTURES' if conflict in ('productType', 'category') else 'candle type mark'
             assert_conflict(pool, market['symbol'], conflict, expected, params[conflict], calls)
         else:
             assert_bounds(pool.history_bounds(market['symbol'], '1h'), 'known', FIRST, last)
@@ -359,17 +378,17 @@ def test_bybit_category_from_catalog(tmp_path, contract_type, category):
             assert all(call['query']['category'] == 'linear' for call in calls)
 
 
-@pytest.mark.parametrize('params, conflict, ambiguous', [
-    ({}, None, False),
-    ({'locale': 'en-US'}, None, False),
-    ({'product_id': 'ETH-USD'}, None, False),
-    ({'product_id': 'SOL-USD'}, ('product_id', 'symbol ETH/USD', 'SOL-USD'), False),
-    ({'symbol': False, 'product_id': 'SOL-USD'}, ('product_id', 'symbol ETH/USD', 'SOL-USD'), False),
-    ({'granularity': 'ONE_HOUR'}, None, False),
-    ({'granularity': 'THIRTY_MINUTE'}, ('granularity', 'timeframe 1h', 'THIRTY_MINUTE'), False),
-    ({'granularity': 'ONE_HOUR'}, None, True),
+@pytest.mark.parametrize('params, reserved', [
+    ({}, None),
+    ({'locale': 'en-US'}, None),
+    ({'symbol': False}, None),
+    ({'product_id': 'ETH-USD'}, ('product_id', 'symbol')),
+    ({'product_id': 'SOL-USD'}, ('product_id', 'symbol')),
+    ({'symbol': False, 'product_id': 'SOL-USD'}, ('product_id', 'symbol')),
+    ({'granularity': 'ONE_HOUR'}, ('granularity', 'timeframe')),
+    ({'granularity': 'THIRTY_MINUTE'}, ('granularity', 'timeframe')),
 ])
-def test_coinbase_active_selectors(tmp_path, params, conflict, ambiguous):
+def test_coinbase_active_selectors(tmp_path, params, reserved):
     symbol = 'ETH/USD'
     last = '2024-02-05T08:00'
 
@@ -390,14 +409,9 @@ def test_coinbase_active_selectors(tmp_path, params, conflict, ambiguous):
     eth = exchange.market(symbol)
     exchange.set_markets([eth, {**eth, 'id': 'SOL-USD', 'symbol': 'SOL/USD', 'base': 'SOL', 'baseId': 'SOL'}])
     exchange.enableRateLimit = False
-    if ambiguous:
-        exchange.timeframes = {**exchange.timeframes, '30m': 'ONE_HOUR'}
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
-        if conflict:
-            assert_conflict(pool, symbol, *conflict, calls)
-        elif ambiguous:
-            assert_bounds(pool.history_bounds(symbol, '1h'), 'unknown')
-            assert not calls
+        if reserved:
+            assert_reserved(pool, symbol, *reserved, calls)
         else:
             assert_bounds(pool.history_bounds(symbol, '1h'), 'known', FIRST, last)
             assert len(calls) == 2
@@ -463,11 +477,10 @@ def test_unparseable_numeric_selector(tmp_path, exchange_id, key, value):
     transport, calls = recording_transport(respond, budget=0)
     install_market(pool, symbol, native, 'spot', transport)
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(pool.source_data.online_source.exchange):
-        if binance:
+        if binance and key == 'step':
             assert_conflict(pool, symbol, 'price', 'market type spot', 'mark', calls)
         else:
-            assert_bounds(pool.history_bounds(symbol, '1h'), 'unknown')
-            assert not calls
+            assert_reserved(pool, symbol, key, 'timeframe', calls)
 
 
 @pytest.mark.parametrize('witness', [

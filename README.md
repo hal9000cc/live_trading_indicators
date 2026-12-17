@@ -1152,6 +1152,18 @@ Sometimes the **ccxt** source may need additional parameters passed through *par
 ```python
 indicators = lti.Indicators('ccxt.okx', exchange_params={'limit': 300})
 ```
+
+Use the LTI `symbol`, `timeframe`, `time_begin`, and `time_end` arguments to
+select the instrument, candle interval, and date range. If you previously
+set these through `exchange_params`, move them to the LTI arguments and
+remove the corresponding exchange fields. For example, use the LTI date
+arguments in place of Bitget's `startTime`, `endTime`, or `until`, and use
+`timeframe` in place of Binance's `interval`. LTI raises
+`LTIExceptionBadParameterValue` for fields that control these choices on
+the selected market and route, even when the values agree. This also applies
+when reading cached quotes. Other exchange options, such as `limit` and
+the applicable price selector, can still be passed in `exchange_params`.
+
 ### Datasource module
 The *datasource* argument of *Indicators* accepts both a string and a module object.
 A module of a built-in adapter is identified by its registered short name, so passing

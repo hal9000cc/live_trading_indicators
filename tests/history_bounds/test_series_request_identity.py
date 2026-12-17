@@ -38,47 +38,36 @@ def stored_days(path):
             """).fetchall()
 
 
-@pytest.mark.parametrize('venue,override,aligned,foreign_price', [
-    ('bybit', {'category': 'linear'}, {'category': 'spot', 'interval': '60'}, 800),
-    ('binance', {'interval': '2h'}, {'interval': '1h'}, 600),
-    ('binance', {'symbol': 'ETHUSDT'}, {'symbol': ALIAS}, 700),
-])
 @pytest.mark.parametrize('warm', [False, True])
-def test_native_override_isolates_quote_and_derived_outputs(tmp_path, ccxt_wire, venue, override, aligned,
-                                                           foreign_price, warm):
-    tape = ccxt_wire[venue]
+def test_native_route_override_isolates_quote_and_derived_outputs(tmp_path, ccxt_wire, warm):
+    tape = ccxt_wire['bybit']
     tape.put('spot', ALIAS, '1h', full_day(DAY, 100))
     tape.put('linear', ALIAS, '1h', full_day(DAY, 800))
-    tape.put('spot', ALIAS, '2h', full_day(DAY, 600)[::2])
-    tape.put('spot', 'ETHUSDT', '1h', full_day(DAY, 700))
     path = tmp_path / 'series.db'
     with ExitStack() as stack:
-        # Keep the same memory caches while exercising both request orders.
-        pool = pool_for(stack, path, venue, {})
+        pool = pool_for(stack, path, 'bybit', {})
         settings = pool.source_data.online_source.exchange_params
         if warm:
             assert pool.SMA(SPOT, '1h', period=2).sma[-1] == 100
         expected = stored_days(path)
-        settings.update(override)
-        assert pool.SMA(SPOT, '1h', period=2).sma[-1] == foreign_price
+        settings.update(category='linear')
+        assert pool.SMA(SPOT, '1h', period=2).sma[-1] == 800
         query = tape.queries[-1]
-        assert (query.market, query.symbol, query.timeframe) == (
-            override.get('category', 'spot'), override.get('symbol', ALIAS), override.get('interval', '1h'))
+        assert (query.market, query.symbol, query.timeframe) == ('linear', ALIAS, '1h')
         assert stored_days(path) == expected
         assert_bounds(pool.history_bounds(SPOT, '1h', cache_only=True), 'unknown')
-        local = pool_for(stack, path, venue, override, local=True)
+        local = pool_for(stack, path, 'bybit', settings, local=True)
         with pytest.raises(lti.LTIExceptionCacheMiss):
             local.OHLCV(SPOT, '1h')
         settings.clear()
         assert pool.SMA(SPOT, '1h', period=2).sma[-1] == 100
 
-    before = len(tape.queries)
     with ExitStack() as stack:
         for local in (False, True):
-            matching = pool_for(stack, path, venue, aligned, local=local)
+            matching = pool_for(stack, path, 'bybit', {'category': 'spot'}, local=local)
             assert matching.OHLCV(SPOT, '1h').close.tolist() == [100] * 24
             assert_bounds(matching.history_bounds(SPOT, '1h', cache_only=True), 'known', DAY, DAY + 'T23:00')
-    assert len(tape.queries) == before == 2 + int('interval' in override)
+    assert len(tape.queries) == 2
     assert stored_days(path) == [(SPOT, ALIAS, HOUR, '{}', ms(DAY) // (24 * HOUR), 1)]
 
 
@@ -99,7 +88,7 @@ def test_inactive_native_name_still_reuses_binance_spot_series(tmp_path, ccxt_wi
 
 @pytest.mark.parametrize('warm', (False, True))
 @pytest.mark.parametrize('venue', ['kucoin', 'interactivebrokers'])
-def test_native_id_can_override_price_or_market(tmp_path, monkeypatch, venue, warm):
+def test_native_id_cannot_override_price_or_market(tmp_path, monkeypatch, venue, warm):
     path = tmp_path / 'series.db'
     events = []
     if venue == 'kucoin':
@@ -143,15 +132,16 @@ def test_native_id_can_override_price_or_market(tmp_path, monkeypatch, venue, wa
 
     if warm:
         assert read(normal) == [200] * 24
-    assert read(normal | {key: foreign}) == [100] * 24
+    with pytest.raises(lti.LTIExceptionBadParameterValue, match=rf'{key}.*LTI symbol'):
+        read(normal | {key: foreign})
     assert len(stored_days(path)) == int(warm)
     if not warm:
         assert read(normal) == [200] * 24
-    with pytest.raises(lti.LTIExceptionCacheMiss):
-        read(normal | {key: foreign}, local=True)
     for local in (False, True):
-        assert read(normal | {key: aligned}, local=local) == [200] * 24
-    assert events == ([aligned, foreign] if warm else [foreign, aligned])
+        for value in (foreign, aligned):
+            with pytest.raises(lti.LTIExceptionBadParameterValue, match=rf'{key}.*LTI symbol'):
+                read(normal | {key: value}, local=local)
+    assert events == [aligned]
     days = stored_days(path)
     assert len(days) == 1 and days[0][:3] == (symbol, market_id, HOUR) and days[0][-1] == 1
 
@@ -178,7 +168,7 @@ def test_effective_properties_round_trip(tmp_path, utc_clock, monkeypatch, venue
         if venue == 'htx':
             price = 200 if 'mark_price' in path else 100
             return {'status': 'ok', 'data': [
-                dict(id=t // 1000, open=o, high=h, low=l, close=c, vol=v) for t, o, h, l, c, v in full_day(DAY, price)]}
+                dict(id=t // 1000, open=o, high=h, low=l, close=c, vol=v, amount=v) for t, o, h, l, c, v in full_day(DAY, price)]}
         if venue == 'krakenfutures':
             assert '/spot/' in path
             return {'candles': [
@@ -197,6 +187,9 @@ def test_effective_properties_round_trip(tmp_path, utc_clock, monkeypatch, venue
             if not local:
                 install_market(pool, symbol, market_id, kind, transport)
             assert pool.OHLCV(symbol, '1h').close.tolist() == [price] * 24
+            if venue == 'htx':
+                assert pool.SMA(symbol, '1h', period=2).sma[-1] == price
+                assert_bounds(pool.history_bounds(symbol, '1h', cache_only=True), 'known', DAY, DAY + 'T23:00')
             identity = pool.source_data.market_read(symbol, local=local).instrument
             series_id = pool.source_data.sql_bars_cache._series_id(identity, HOUR)
             return identity, series_id
@@ -213,7 +206,7 @@ def test_effective_properties_round_trip(tmp_path, utc_clock, monkeypatch, venue
 
 
 @pytest.mark.parametrize('right', ['until', 'endTime'])
-def test_native_left_and_right_do_not_publish_a_truncated_day(tmp_path, ccxt_wire, right):
+def test_native_left_and_right_are_rejected_before_publication(tmp_path, ccxt_wire, right):
     tape = ccxt_wire['binance']
     rows = full_day(DAY, 100)
     for i, row in enumerate(rows):
@@ -222,12 +215,11 @@ def test_native_left_and_right_do_not_publish_a_truncated_day(tmp_path, ccxt_wir
     path = tmp_path / 'series.db'
     with ExitStack() as stack:
         pool = open_pool(stack, path, DAY, DAY, exchange_params={'startTime': ms(DAY), right: ms(DAY) + 12 * HOUR})
-        assert pool.OHLCV(SPOT, '1h', time_end=DAY + 'T12:00').close.tolist() == list(range(100, 113))
-        assert not stored_days(path)
-        assert_bounds(pool.history_bounds(SPOT, '1h', cache_only=True), 'unknown')
-        # Check both memory and the shared database after the clipped read.
+        with pytest.raises(lti.LTIExceptionBadParameterValue, match='startTime.*LTI time_begin'):
+            pool.OHLCV(SPOT, '1h', time_end=DAY + 'T12:00')
+        assert not stored_days(path) and not tape.queries
         pool.source_data.online_source.exchange_params.clear()
         np.testing.assert_array_equal(pool.OHLCV(SPOT, '1h').close, np.arange(100, 124))
         reopened = open_pool(stack, path, DAY, DAY, cache_only=True)
         np.testing.assert_array_equal(reopened.OHLCV(SPOT, '1h').close, np.arange(100, 124))
-        assert len(tape.queries) >= 2
+        assert len(tape.queries) == 1

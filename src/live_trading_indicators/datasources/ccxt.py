@@ -1,5 +1,4 @@
 import logging
-import re
 import time
 from contextlib import ExitStack, contextmanager
 from copy import copy, deepcopy
@@ -15,8 +14,8 @@ from ..timeframe import Timeframe
 from .online_source import OnlineSource, _MarketChanged
 from .instrument import Instrument, UNVERIFIED_SERIES, active_market_read
 from .history_start import alias_market_context, alias_market, ccxt_unified_symbol, current_history_start
-from .ccxt_capabilities import SelectionOrder, market_properties, request_matches_series, series_params, selector_conflict
-from .ccxt_pagination import PagePlanner
+from .ccxt_capabilities import SelectionOrder, market_properties, request_series_params, series_params
+from .ccxt_pagination import PagePlanner, bitget_uta_mode
 from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN,
                              Probe, binary_global_left, exact_bounds, known)
 
@@ -27,34 +26,6 @@ _MARKET_OPTIONS = ('defaultType', 'defaultSubType', 'defaultSettle', 'uta')
 HISTORY_START = '2010-01-01'
 _DEFAULT_PAGE_SIZE = object()
 
-
-def _normalized_symbol(value):
-    return re.sub(r'[/\-_:]', '', str(value)).upper()
-
-
-def _duration_candidates(text):
-    # Plausible millisecond durations of one selector value. A bare number has
-    # no forced grammar here, so both second and minute readings stay open;
-    # a calendar month never equals a fixed step. None means unparseable.
-    if text.endswith('utc'):
-        text = text[:-3]
-    match = re.fullmatch(r'(\d+)(min|s|m|h|H|d|D|w|W|M)?', text)
-    if match is None:
-        return None
-    try:
-        amount = int(match.group(1))
-    except (ValueError, OverflowError):
-        return None
-    unit = match.group(2)
-    if unit is None:
-        return {amount * 1000, amount * 60_000}
-    if unit == 'M':
-        return 'calendar'
-    return {amount * {'min': 60_000, 's': 1000, 'm': 60_000, 'h': 3_600_000,
-                      'd': 86_400_000, 'w': 604_800_000}[unit.lower()]}
-
-
-_HISTORY_PAIR_PATTERN = re.compile(r'[A-Z][A-Z0-9]{2,}')
 
 if version.parse(ccxt.__version__) < version.parse(CCXT_VERSION_REQUIRED):
     raise LTIException(f'Requires a version of ccxt at least {CCXT_VERSION_REQUIRED}')
@@ -96,6 +67,7 @@ class CCXTSource(OnlineSource):
 
         self.exchange_params = dict(extra_exchange_params or {})
         self._user_page_size = self.exchange_params.pop('limit', _DEFAULT_PAGE_SIZE)
+        self._initial_uta = self._uta_mode(self.exchange)
         self._real_ccxt_client = isinstance(self.exchange, ccxt.Exchange)
 
         self.timeframes = None
@@ -121,9 +93,17 @@ class CCXTSource(OnlineSource):
         options = getattr(self.exchange, 'options', {})
         return tuple(options.get(key) for key in _MARKET_OPTIONS)
 
+    def _uta_mode(self, exchange):
+        if self.exchange_name == 'bitget':
+            return bitget_uta_mode(exchange, self.exchange_params)
+
+    def private_candle_context(self):
+        return self._market_context(), self._uta_mode(self.exchange)
+
     def _alias_context(self):
         context = self._market_context()
-        return alias_market_context(self.exchange_params, () if context == self._default_alias_context else context)
+        return alias_market_context(self.exchange_params, () if context == self._default_alias_context else context,
+                                    source=self.datasource_name())
 
     @property
     def uses_market_catalogue(self):
@@ -163,9 +143,6 @@ class CCXTSource(OnlineSource):
                 return None
             raise
 
-        # Online bounds defer confirmation until the strategy checks the selectors.
-        if cache is not None and (not bounds or local):
-            self._save_used_market(exchange, cache, symbol, market)
         return market
 
     def _save_used_market(self, exchange, cache, symbol, market):
@@ -176,15 +153,16 @@ class CCXTSource(OnlineSource):
         context = self._alias_context()
         source = self.datasource_name()
         canonical = pair[0]
+        stock = self.exchange_name == 'bitget' and bool(market.get('spot') and market.get('stock'))
         if symbol != canonical or context:
-            cache.save_symbol_alias(source, context, symbol, (pair,))
+            cache.save_symbol_alias(source, context, symbol, (pair,), stock=stock)
         if context and canonical != symbol and self._canonical_matches(exchange, market):
-            cache.save_symbol_alias(source, context, canonical, (pair,))
+            cache.save_symbol_alias(source, context, canonical, (pair,), stock=stock)
 
         # Confirm the canonical spelling in the default context before saving
         # a mapping usable by a default cache-only pool.
         if self._default_canonical_matches(exchange, market, symbol):
-            cache.save_symbol_alias(source, '', canonical, (pair,), canonical=True)
+            cache.save_symbol_alias(source, '', canonical, (pair,), canonical=True, stock=stock)
 
     def _default_canonical_matches(self, exchange, market, original):
         if exchange.markets is None:
@@ -215,14 +193,16 @@ class CCXTSource(OnlineSource):
     def _page_size(self, properties):
         return properties.page_size if self._user_page_size is _DEFAULT_PAGE_SIZE else self._user_page_size
 
-    def market_instrument(self, market, timeframe=None, *, exchange=None):
-        symbol, market_id = self._market_pair(market)
-        if timeframe is not None and not request_matches_series(
-                self.exchange_name, market, timeframe, self.exchange_params,
-                exchange=self.exchange if exchange is None else exchange):
-            effective = UNVERIFIED_SERIES
-        else:
-            effective = series_params(self.exchange_name, market.get('type'), self.exchange_params, symbol=symbol)
+    def market_instrument(self, market, *, exchange=None, bounds=False):
+        exchange = self.exchange if exchange is None else exchange
+        symbol, market_id = market['symbol'], market['id']
+        effective = request_series_params(self.exchange_name, market, self.exchange_params,
+                                          exchange=exchange, bounds=bounds)
+        if self.exchange_name == 'bitget' and not (market.get('spot') and market.get('stock')):
+            uta = self._uta_mode(exchange)
+            if uta is None or uta != self._initial_uta:
+                # The shared series has no slot for a changed or undiscovered client mode.
+                effective = UNVERIFIED_SERIES
         return Instrument(self.datasource_name(), symbol, market_id, effective)
 
     def _bind_history_market(self, proof, instrument, timeframe):
@@ -260,8 +240,8 @@ class CCXTSource(OnlineSource):
                 market = None
             selected = self._properties(market['type']) if market is not None else None
             if selected is not None and selected.spot_history is not None and (not self.exchange_params or utc_spot):
+                instrument = self.market_instrument(market, bounds=True)
                 self._save_used_market(self.exchange, proof.cache, symbol, market)
-                instrument = self.market_instrument(market, timeframe)
                 if not self._bind_history_market(proof, instrument, timeframe):
                     return UNKNOWN
                 return self._direct_spot_bounds(self.exchange, instrument, timeframe, time_begin, time_end,
@@ -283,95 +263,6 @@ class CCXTSource(OnlineSource):
 
     def _history_market(self, exchange, symbol, proof=None):
         return self.resolve_catalogue_market(exchange, symbol, None if proof is None else proof.cache, bounds=True)
-
-    def _classify_selector_params(self, symbol, timeframe, exchange, market, rules):
-        params = self.exchange_params
-        ambiguous = False
-        expected = f'{symbol} ({market["id"]})'
-        native_key, native_expected = rules.native_market(market, params)
-        if rules.strict_market_id and native_key in params:
-            key = native_key
-            native_id = params[key]
-            if isinstance(native_id, str) and native_id:
-                if native_id != market['id']:
-                    selector_conflict(key, native_id, expected, 'symbol')
-            else:
-                ambiguous = True
-
-        for key in rules.diagnostic_market_keys(native_key):
-            if key is None or (key == native_key and rules.strict_market_id) or key not in params:
-                continue
-            value = params[key]
-            if isinstance(value, bool) or not isinstance(value, (str, int)):
-                ambiguous = True
-                continue
-            token = str(value)
-            if token in (symbol, market['id'], market['symbol']) or (key == native_key and token == native_expected):
-                continue
-            if token in exchange.markets or token in (exchange.markets_by_id or {}):
-                selector_conflict(key, value, expected, 'symbol')
-            if rules.readable_spot_symbol and key == 'symbol':
-                # Preserve Bitget's readable spot-pair spelling without
-                # stripping settlement suffixes from derivatives.
-                normalized = _normalized_symbol(token)
-                if ':' not in token and normalized == market['id'].upper():
-                    continue
-                if _HISTORY_PAIR_PATTERN.fullmatch(normalized):
-                    selector_conflict(key, value, expected, 'symbol')
-            ambiguous = True
-
-        tf = self.get_timeframe_ccxt(timeframe)
-        period = rules.period(exchange, market, params)
-        codes = period.codes
-        ambiguous |= period.ambiguous
-        duration_keys = (
-            (period.key,) if period.exclusive else ('interval', 'granularity', 'bar', 'timeframe', 'step')
-        )
-
-        for key in duration_keys:
-            if key not in params:
-                continue
-            value = params[key]
-            if key == period.key and rules.native_period_only:
-                if not isinstance(value, str):
-                    ambiguous = True
-                    continue
-                matches = {name for name, code in codes.items() if value == code}
-                if tf in codes and matches and tf not in matches:
-                    selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
-                ambiguous |= matches != {tf}
-                continue
-            try:
-                text = str(value)
-            except (ValueError, OverflowError):
-                ambiguous = True
-                continue
-            if key == period.key and tf in codes:
-                if text == str(codes[tf]):
-                    continue
-                if text in {str(code) for code in codes.values()}:
-                    selector_conflict(key, value, f'{tf} ({codes[tf]})', 'timeframe')
-            parsed = self._step_candidates(text) if key == 'step' else _duration_candidates(text)
-            if parsed is None:
-                ambiguous = True
-            elif timeframe.is_calendar and text in (tf, tf + 'utc'):
-                continue
-            elif timeframe.is_calendar and parsed == 'calendar':
-                ambiguous = True
-            elif not timeframe.is_calendar and parsed != 'calendar' and timeframe.value in parsed:
-                ambiguous |= len(parsed) != 1
-            else:
-                selector_conflict(key, value, tf, 'timeframe')
-        return ambiguous
-
-    @staticmethod
-    def _step_candidates(text):
-        if not text.isdigit():
-            return None
-        try:
-            return {int(text) * 1000}
-        except (ValueError, OverflowError):
-            return None
 
     def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, proof,
                                 *, spent=None, market=None):
@@ -409,7 +300,7 @@ class CCXTSource(OnlineSource):
                 if market is None:
                     return UNKNOWN
             properties = self._properties(market.get('type'))
-            instrument = self.market_instrument(market, timeframe, exchange=exchange)
+            instrument = self.market_instrument(market, exchange=exchange, bounds=True)
             if properties.spot_history is not None and (
                     not self.exchange_params or (properties.utc_spot_history and not instrument.series_params
                                                  and self.exchange_params.keys() == {'timeZone'})):
@@ -418,13 +309,8 @@ class CCXTSource(OnlineSource):
                     return UNKNOWN
                 return self._direct_spot_bounds(exchange, instrument, timeframe, time_begin, time_end,
                                                 proof, budget, properties)
-            if self.exchange_params:
-                rules = properties.selectors
-                ambiguous = self._classify_selector_params(symbol, timeframe, exchange, market, rules)
-                if rules.check_route is not None:
-                    ambiguous |= rules.check_route(exchange, market, self.exchange_params)
-                if ambiguous:
-                    return UNKNOWN
+            if instrument.series_params == UNVERIFIED_SERIES:
+                return UNKNOWN
             self._save_used_market(exchange, proof.cache, symbol, market)
             if not self._bind_history_market(proof, instrument, timeframe):
                 return UNKNOWN
@@ -592,7 +478,7 @@ class CCXTSource(OnlineSource):
         logging.info(f'Repeat request after {self.request_retry_delay} sec...')
         time.sleep(self.request_retry_delay)
 
-    def _prepare_candle_market(self, market_read, timeframe):
+    def _prepare_candle_market(self, market_read):
         if market_read.catalogue_error is not None:
             raise market_read.catalogue_error
 
@@ -605,13 +491,12 @@ class CCXTSource(OnlineSource):
                     self._retry_candle_read(error, attempt)
             source = market_read.source_data
             cache = source.sql_bars_cache
-            previous = source.candle_instrument(market_read, timeframe)
+            previous = market_read.instrument
             owned_legacy = (previous is not None and not previous.series_params and cache.owns_legacy_symbol(previous))
             market = self.resolve_catalogue_market(self.exchange, market_read.original, cache)
-            market_read.instrument = self.market_instrument(market)
-            market_read.market = market
-            market_read.instruments_by_period.clear()
-            instrument = source.candle_instrument(market_read, timeframe)
+            instrument = self.market_instrument(market)
+            self._save_used_market(self.exchange, cache, market_read.original, market)
+            market_read.instrument = instrument
             market_read.pending = False
             # Only catalogue failures use first-page attempts. Carry them through
             # local replanning if discovery selects a different series.
@@ -657,7 +542,7 @@ class CCXTSource(OnlineSource):
                     return self._ohlcv_arrays(ohlcv)
                 if market_read is not None:
                     was_pending = market_read.pending
-                    first_attempt = self._prepare_candle_market(market_read, timeframe)
+                    first_attempt = self._prepare_candle_market(market_read)
                     if was_pending:
                         # Replan with the resolved market before the first candle request.
                         market = self._page_market(market_read, argument)

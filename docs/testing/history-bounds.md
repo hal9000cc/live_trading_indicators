@@ -143,33 +143,24 @@ and no prior measurement still appears as `NEW`.
 
 ### Conflicting exchange parameters
 
-Custom `exchange_params` may select a different series or grid. The probe
-resolves the market within its budget, prioritizing an exact unified symbol
-over an ambiguous native ID. It raises `LTIExceptionBadParameterValue` before
-requesting candles when an active selector conflicts with the resolved
-instrument, timeframe, market family or requested price series. The error
-names the parameter and both values. Native market IDs and CCXT timeframe
-codes can identify the same series. For Bitget Classic Mix, CCXT selects
-`productType` before `category` and LTI checks the resulting product. KuCoin
-Spot uses `type` as a period in Classic mode. In UTA mode, KuCoin's active
-market selector is checked for Spot, perpetual swaps and delivery futures.
-For UTA `price='mark'`, `'index'` or `'premiumIndex'`, supplying the
-ordinary market ID as `symbol` conflicts with the requested price series.
-Coinbase checks `product_id` against the resolved market ID and `granularity`
-against the client's timeframe map. CCXT Binance Spot rejects `mark`, `index`, and
-`premiumIndex` as `price` values for the Spot series. An ambiguous market
-or selector yields `unknown` when no conflict can be established. These
-checks apply to `history_bounds()` and cover known active selectors. The
-probe relies on CCXT for other low-level parameter combinations.
+LTI reserves instrument, timeframe, and window selectors for the public
+`symbol`, `timeframe`, `time_begin`, and `time_end` arguments. Remove native
+overrides for these choices from `exchange_params` when upgrading, even if
+their values match. Public quote and history bounds reads raise
+`LTIExceptionBadParameterValue` with the reserved key and its LTI argument
+before serving cached data or requesting candles.
 
-Ordinary OHLCV forwards native overrides. For shared cache reads, writes and
-provenance it checks the actual selector for the selected route. For example,
-Binance Spot uses `symbol`, Interactive Brokers uses `conid`, and KuCoin
-UTA builds a price-specific market ID for mark and index candles. An override
-that changes the market, source interval or price route cannot supply evidence
-for the requested series. An unrelated field such as `instId` on Binance Spot
-still goes to CCXT on a cache miss. A clipped request window cannot certify a
-complete day even when OHLCV fills its missing openings for display.
+The active market and route determine which keys are reserved. KuCoin Spot
+uses `type` as a period in Classic mode and a market family selector in UTA
+mode. Coinbase uses `product_id` and `granularity`. An unrelated field
+such as `instId` on Binance Spot still goes to CCXT on a cache miss. LTI's
+own page boundaries remain part of its exchange requests.
+
+Bitget checks the effective product against the resolved market on routes
+that use it. Classic Spot ignores the product selector and can reuse its
+cached data. KuCoin and kucoinfutures UTA resolve `defaultPrice` and
+`price` through the same client rules before choosing a cached series.
+An ambiguous market or route can produce `unknown` bounds.
 
 ## Candle rules
 

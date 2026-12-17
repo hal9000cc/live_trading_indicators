@@ -729,8 +729,10 @@ def test_observed_dates_survive_first_transfer_between_connections(tmp_path):
 
 
 @pytest.mark.parametrize('transfer_neutral', (False, True))
-@pytest.mark.parametrize('fresh_first', (False, True))
-def test_late_legacy_owner_discards_only_days_superseded_by_its_market(tmp_path, transfer_neutral, fresh_first):
+@pytest.mark.parametrize('exact_r1', (False, True))
+@pytest.mark.parametrize('exact_first', (False, True))
+def test_late_legacy_owner_discards_only_days_superseded_by_its_market(
+        tmp_path, transfer_neutral, exact_first, exact_r1):
     from live_trading_indicators.indicator_data import OHLCV_day
 
     path = tmp_path / 'legacy-owner.db'
@@ -744,15 +746,23 @@ def test_late_legacy_owner_discards_only_days_superseded_by_its_market(tmp_path,
             db.execute('INSERT INTO quotes VALUES (?,?,?,?,0,?,?,?,?,?,?)',
                        (*archived, *(field.tobytes() for field in columns(day, 300))))
             db.execute('INSERT INTO quote_origins VALUES (?,?,?,?)', archived)
+        if exact_r1:
+            exact = source, 'M:["PUMP/USDC","@20"]', timeframe, int(DAY.astype(int))
+            db.execute('INSERT INTO quotes VALUES (?,?,?,?,0,?,?,?,?,?,?)',
+                       (*exact, *(field.tobytes() for field in columns(DAY, 1))))
+            db.execute('INSERT INTO quote_origins VALUES (?,?,?,?)', exact)
 
     cache = Sqlite3Cache(settings(path))
     cache.ccxt_symbols = True
     candidates = ((symbol, owner.market_id),)
 
-    def fresh(instrument, day, marker):
-        bars = OHLCV_day(dict(zip(FIELDS, columns(day, marker))) |
-                         {'symbol': symbol, 'timeframe': timeframe, 'source': source, 'is_incomplete_day': False})
-        cache.save_day(instrument, timeframe, day, bars, source_observed=True)
+    def fresh(instrument, day, marker, period=timeframe):
+        fields = columns(day, marker)
+        if period == Timeframe.t2h:
+            fields = tuple(field[::2] for field in fields)
+        bars = OHLCV_day(dict(zip(FIELDS, fields)) |
+                         {'symbol': symbol, 'timeframe': period, 'source': source, 'is_incomplete_day': False})
+        cache.save_day(instrument, period, day, bars, source_observed=True)
 
     def bind():
         cache.save_symbol_alias(source, '', symbol, candidates, canonical=True)
@@ -760,11 +770,17 @@ def test_late_legacy_owner_discards_only_days_superseded_by_its_market(tmp_path,
     with closing(cache.sl3base) as db:
         if transfer_neutral:
             assert cache.load_day(neutral, timeframe, DAY).close[0] == 401
-        assert cache.load_day(owner, timeframe, DAY) is None
+        mark = Instrument(source, symbol, '@20', (('price', 'mark'),))
         fresh(other, DAY, 600)
+        fresh(mark, DAY, 100)
+        fresh(owner, DAY, 200, period=Timeframe.t2h)
         assert cache.load_day(neutral, timeframe, neighbor).close[0] == 401
-        if fresh_first:
-            fresh(owner, DAY, 1)
+        if exact_first:
+            if exact_r1:
+                assert cache.load_day(owner, timeframe, DAY, observed=True).close[0] == 102
+            else:
+                assert cache.load_day(owner, timeframe, DAY) is None
+                fresh(owner, DAY, 1)
             target = 'quotes' if transfer_neutral else 'quotes_legacy'
 
             def deny_cleanup(action, table, *_):
@@ -779,7 +795,7 @@ def test_late_legacy_owner_discards_only_days_superseded_by_its_market(tmp_path,
             db.set_authorizer(None)
             assert not db.in_transaction and list(db.iterdump()) == before
         bind()
-        if not fresh_first:
+        if not exact_first and not exact_r1:
             fresh(owner, DAY, 1)
 
         assert cache.load_day(owner, timeframe, DAY).close[0] == 102
@@ -787,7 +803,7 @@ def test_late_legacy_owner_discards_only_days_superseded_by_its_market(tmp_path,
         assert db.execute('SELECT day FROM quote_origins_legacy WHERE source = ?', (source,)).fetchall() == []
         assert db.execute("""
             SELECT market_id, day FROM quote_origins JOIN series USING (series_id)
-            WHERE source = ? ORDER BY day, market_id
+            WHERE source = ? AND timeframe = 3600000 AND series_params = '{}' ORDER BY day, market_id
             """, (source,)).fetchall() == [
                 ('@188', int(DAY.astype(int))), ('@20', int(DAY.astype(int))), ('', int(neighbor.astype(int)))]
         db.execute('DELETE FROM quotes WHERE series_id = ? AND day = ?',
@@ -798,7 +814,10 @@ def test_late_legacy_owner_discards_only_days_superseded_by_its_market(tmp_path,
     with closing(local.source_data.sql_bars_cache.sl3base):
         with pytest.raises(LTIExceptionCacheMiss):
             local.OHLCV(symbol, '1h')
-        assert local.source_data.sql_bars_cache.load_day(other, timeframe, DAY).close[0] == 701
+        cache = local.source_data.sql_bars_cache
+        assert cache.load_day(other, timeframe, DAY, observed=True).close[0] == 701
+        assert cache.load_day(mark, timeframe, DAY, observed=True).close[0] == 201
+        assert cache.load_day(owner, Timeframe.t2h, DAY, observed=True).close[0] == 301
     local_neighbor = lti.Indicators(source, neighbor, neighbor, cache_only=True, **settings(path))
     with closing(local_neighbor.source_data.sql_bars_cache.sl3base):
         assert local_neighbor.OHLCV(symbol, '1h').close[0] == 401

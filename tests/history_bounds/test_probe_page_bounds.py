@@ -444,21 +444,26 @@ def test_stock_price_rejection_survives_the_excluded_edge(monkeypatch):
 
     with pytest.raises(ccxt.BadRequest) as direct:
         exchange.fetch_ohlcv('ETH/USDT', '1h', start, 1, params)
+    from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
+
+    with pytest.raises(LTIExceptionBadParameterValue, match='until.*LTI time_end'):
+        pool.history_bounds('ETH/USDT', '1h')
+    assert source.exchange_params == params
+    del source.exchange_params['until']
     for _ in range(2):
         with pytest.raises(ccxt.BadRequest) as bounded:
             pool.history_bounds('ETH/USDT', '1h')
         assert str(bounded.value) == str(direct.value)
-        assert log == []
+        assert not log
     assert exchange.session is session_before
     assert exchange.options == options_before
-    assert source.exchange_params == params
     rows = exchange.fetch_ohlcv('ETH/USDT', '1h', start, 1)
     assert [row[0] for row in rows] == [start]
     assert len(log) == 1 and log[0][0] == id(transport)
 
 
 @pytest.mark.parametrize('credentials', [False, True])
-def test_valid_excluding_until_preserves_client_state(monkeypatch, credentials):
+def test_reserved_until_preserves_client_state(monkeypatch, credentials):
     monkeypatch.setattr(ccxt.bitget, 'enableRateLimit', False)
     day = recent_day()
     start = midnight_ms(day)
@@ -485,13 +490,16 @@ def test_valid_excluding_until_preserves_client_state(monkeypatch, credentials):
     options = copy.deepcopy(exchange.options)
     session = exchange.session
 
+    from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
+
     for _ in range(2):
-        assert_bounds(pool.history_bounds('ETH/USDT', '1h'), 'unknown')
+        with pytest.raises(LTIExceptionBadParameterValue, match='until.*LTI time_end'):
+            pool.history_bounds('ETH/USDT', '1h')
         assert exchange.options == options and exchange.session is session
         assert session.get_adapter('https://api.bitget.com') is transport
         assert source.exchange_params == params
         assert (exchange.apiKey, exchange.secret, exchange.password) == saved_credentials
-    assert len([query for _, _, path, query in log if 'candles' in path]) == 4
+    assert not log
 
 
 @pytest.mark.parametrize('params,default_paginate', [
@@ -564,7 +572,7 @@ def test_generic_bybit_error_and_price_candle_volume(monkeypatch, price, columns
 
 
 @pytest.mark.parametrize('params,status', [
-    ({}, 'known'), ({'type': '1hour'}, 'known'), ({'type': '30min'}, 'conflict'),
+    ({}, 'known'), ({'type': '1hour'}, 'conflict'), ({'type': '30min'}, 'conflict'),
 ])
 def test_real_kucoin_bounded_edges_and_timeframe_selector(monkeypatch, params, status):
     monkeypatch.setattr(ccxt.kucoin, 'enableRateLimit', False)
@@ -580,7 +588,7 @@ def test_real_kucoin_bounded_edges_and_timeframe_selector(monkeypatch, params, s
     install_market(pool, 'BTC/USDT', 'BTC-USDT', 'spot', transport)
     if status == 'conflict':
         from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
-        with pytest.raises(LTIExceptionBadParameterValue, match='type=30min.*1h'):
+        with pytest.raises(LTIExceptionBadParameterValue, match='type.*LTI timeframe'):
             pool.history_bounds('BTC/USDT', '1h')
         assert not log
     else:

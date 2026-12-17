@@ -236,7 +236,7 @@ class Indicators:
         ccxt_source = builtin and datasource_id.startswith('ccxt.')
         self.source_data.ccxt = ccxt_source
         if ccxt_source:
-            self.source_data.alias_context = alias_market_context(exchange_params or {})
+            self.source_data.alias_context = alias_market_context(exchange_params or {}, source=datasource_id)
             self.source_data.exchange_params = dict(exchange_params or {})
         self.source_data.sql_bars_cache.exact_symbols = not builtin
         self.source_data.sql_bars_cache.ccxt_symbols = ccxt_source
@@ -634,7 +634,7 @@ class Indicators:
             # the request settings and keep raw parameter values out of keys.
             adapter = self.source_data.online_source
             if self.source_data.ccxt and adapter.uses_market_catalogue:
-                settings = repr((adapter.exchange_params, adapter._market_context())).encode()
+                settings = repr((adapter.exchange_params, adapter.private_candle_context())).encode()
                 return instrument, sha256(settings).digest()
             return instrument
 
@@ -673,15 +673,21 @@ class Indicators:
             if not len(out):
                 return None, None
             # A closed label can still change when its quote arrives late.
-            return None, out
+            return None, self._cached_growth_input(out, indicator_name, symbols, timeframe, indicator_kwargs)
 
         if out.first_bar_time > timeframe.begin_of_tf(self.time_begin):
             return None, None
 
         if timeframe.next_bar_time(out.end_bar_time) <= time_end:
-            return None, out
+            return None, self._cached_growth_input(out, indicator_name, symbols, timeframe, indicator_kwargs)
 
         return out, None
+
+    def _cached_growth_input(self, out, indicator, symbols, timeframe, kwargs):
+        # Unverified requests can reuse an answer within its window. Incremental
+        # growth needs a verified page boundary on the requested time grid.
+        if not isinstance(self._out_identity(indicator, symbols, timeframe, kwargs), tuple):
+            return out
 
     def get_indicator_out_cached(self, indicator_name, indicator_module, symbols, timeframe, indicator_kwargs,
                                  time_begin, time_end):

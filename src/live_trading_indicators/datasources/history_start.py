@@ -40,9 +40,14 @@ def ccxt_unified_symbol(symbol):
     return isinstance(symbol, str) and '/' in symbol
 
 
-def alias_market_context(params, options=()):
+def alias_market_context(params, options=(), *, source=None):
     names = ('type', 'subType', 'category', 'marketType', 'contractType', 'productType',
              'defaultType', 'defaultSubType', 'settle', 'defaultSettle', 'uta')
+    if source in ('ccxt.kucoin', 'ccxt.kucoinfutures'):
+        names = tuple(key for key in names if key != 'uta')
+    if source == 'ccxt.bitget':
+        # These fields select the candle product after the catalogue resolves the market.
+        names = tuple(key for key in names if key not in ('category', 'productType'))
     selectors = [(key, params[key]) for key in names if key in params]
     if not selectors and not options:
         return ''
