@@ -89,7 +89,9 @@ class SourceData:
         context = self.alias_context if adapter is None else adapter._alias_context()
         cache = self.sql_bars_cache
         if adapter is not None and adapter.exchange.markets is not None:
-            market = adapter.resolve_catalogue_market(adapter.exchange, symbol, cache, local=local, bounds=bounds)
+            request = None if bounds else _ohlcv_request(self, symbol)
+            market = adapter.resolve_catalogue_market(adapter.exchange, symbol, cache, local=local, bounds=bounds,
+                                                      request=request)
             instrument = None if market is None else self.market_instrument(market)
             legacy = instrument is not None and cache.owns_legacy_symbol(instrument)
             return MarketRead(self, symbol, instrument, legacy=legacy)

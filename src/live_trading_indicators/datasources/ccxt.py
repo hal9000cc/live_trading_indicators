@@ -189,7 +189,7 @@ class CCXTSource(OnlineSource):
         assert isinstance(symbol, str) and isinstance(market_id, str)
         return symbol, market_id
 
-    def resolve_catalogue_market(self, exchange, symbol, cache, *, local=False, bounds=False):
+    def resolve_catalogue_market(self, exchange, symbol, cache, *, local=False, bounds=False, request=None):
         alias_key = self.datasource_name(), self._alias_context(), symbol
         if symbol not in exchange.markets:
             candidates = self._market_candidates(exchange, symbol)
@@ -201,14 +201,18 @@ class CCXTSource(OnlineSource):
 
         try:
             market = exchange.market(symbol)
-        except ccxt.BadSymbol:
+        except ccxt.BadSymbol as error:
             if cache is not None:
                 cache.save_symbol_alias(*alias_key, ())
             if local:
                 return None
+            if request is not None:
+                request.annotate(error, 'read_failed')
             raise
 
-        if cache is not None and not bounds:
+        # Local bounds can only use the default series. Online bounds still
+        # defer confirmation until the strategy has checked the selectors.
+        if cache is not None and (not bounds or (local and self._default_history_series(market))):
             self._save_used_market(exchange, cache, symbol, market)
         return market
 
