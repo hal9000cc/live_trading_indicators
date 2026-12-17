@@ -14,7 +14,7 @@ from ..timeframe import Timeframe
 from .online_source import OnlineSource, _MarketChanged
 from .instrument import Instrument, UNVERIFIED_SERIES, active_market_read
 from .history_start import alias_market_context, alias_market, ccxt_unified_symbol, current_history_start
-from .ccxt_capabilities import SelectionOrder, market_properties, request_series_params, series_params
+from .ccxt_capabilities import SelectionOrder, market_properties, request_series_params
 from .ccxt_pagination import PagePlanner, bitget_uta_mode
 from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN,
                              Probe, binary_global_left, exact_bounds, known)
@@ -36,9 +36,9 @@ def get_source(config, datasource_id, exchange_params):
 
 
 @contextmanager
-def _replace_client_method(exchange, name, callback):
+def _replace_client_attribute(exchange, name, value):
     original = vars(exchange).get(name)
-    setattr(exchange, name, callback)
+    setattr(exchange, name, value)
     try:
         yield
     finally:
@@ -216,13 +216,9 @@ class CCXTSource(OnlineSource):
         if self.timeframes and timeframe not in self.timeframes:
             raise LTIExceptionBadParameterValue(f'Timeframe {timeframe!s} not support by source {self.datasource_name()}')
 
-        # Custom parameters can change the series or time grid.
         proof = current_history_start(self, symbol, timeframe, observed_at)
-        # With an explicit UTC selector, verify Spot before taking the native route.
         spot = self._properties('spot')
-        utc_spot = (spot.utc_spot_history and self.exchange_params.keys() == {'timeZone'}
-                    and not series_params(self.exchange_name, 'spot', self.exchange_params))
-        if spot.spot_history is None or (self.exchange_params and not utc_spot):
+        if spot.spot_history is None or self.exchange_params:
             return self._generic_history_bounds(symbol, timeframe, time_begin, time_end, proof)
 
         # Keep lookup, pages and retries on the same budget when a native ID
@@ -239,7 +235,7 @@ class CCXTSource(OnlineSource):
             else:
                 market = None
             selected = self._properties(market['type']) if market is not None else None
-            if selected is not None and selected.spot_history is not None and (not self.exchange_params or utc_spot):
+            if selected is not None and selected.spot_history is not None:
                 instrument = self.market_instrument(market, bounds=True)
                 self._save_used_market(self.exchange, proof.cache, symbol, market)
                 if not self._bind_history_market(proof, instrument, timeframe):
@@ -301,9 +297,7 @@ class CCXTSource(OnlineSource):
                     return UNKNOWN
             properties = self._properties(market.get('type'))
             instrument = self.market_instrument(market, exchange=exchange, bounds=True)
-            if properties.spot_history is not None and (
-                    not self.exchange_params or (properties.utc_spot_history and not instrument.series_params
-                                                 and self.exchange_params.keys() == {'timeZone'})):
+            if properties.spot_history is not None and not self.exchange_params:
                 self._save_used_market(exchange, proof.cache, symbol, market)
                 if not self._bind_history_market(proof, instrument, timeframe):
                     return UNKNOWN
@@ -316,11 +310,9 @@ class CCXTSource(OnlineSource):
                 return UNKNOWN
 
             def request(tf, start, end, limit):
-                # CCXT builds the wire window itself from since, limit and the
-                # caller's own untouched params; the probe answers only for
-                # the candles this normalized call actually returned.
-                return exchange.fetch_ohlcv(symbol, self.get_timeframe_ccxt(tf), start, limit,
-                                            params=dict(self.exchange_params))
+                # CCXT builds the probe window from since and limit.
+                return self._fetch_candles(exchange, properties, symbol, self.get_timeframe_ccxt(tf),
+                                           start, limit, self.exchange_params)
 
             if time_begin is not None:
                 return exact_bounds(Probe(request, budget=budget, witness=proof.witness_page), timeframe, time_begin, time_end)
@@ -332,8 +324,8 @@ class CCXTSource(OnlineSource):
                 return UNKNOWN
 
             def window(tf, start, end, limit):
-                return exchange.fetch_ohlcv(symbol, self.get_timeframe_ccxt(tf), start, limit,
-                                            params={'until': end})
+                return self._fetch_candles(exchange, properties, symbol, self.get_timeframe_ccxt(tf),
+                                           start, limit, {'until': end})
 
             probe = Probe(window, budget=budget, witness=proof.witness_page)
             if capability.order is SelectionOrder.FORWARD:
@@ -395,7 +387,20 @@ class CCXTSource(OnlineSource):
         # Fake clients do not run the CCXT request machinery.
         window = properties.window if self._real_ccxt_client else None
         planner = PagePlanner(self.exchange, market, window, self._page_size(properties), params)
-        return planner, properties.candle_response
+        return planner, properties
+
+    @staticmethod
+    def _fetch_candles(exchange, properties, symbol, interval, since, limit, params):
+        params = dict(params)
+        if properties.candle_timezone is not None:
+            params['timeZone'] = properties.candle_timezone
+        if properties.candle_options:
+            # OKX derives its UTC wire interval from method options.
+            options = exchange.options
+            method_options = exchange.safe_dict(options, 'fetchOHLCV', {}) | dict(properties.candle_options)
+            with _replace_client_attribute(exchange, 'options', options | {'fetchOHLCV': method_options}):
+                return exchange.fetch_ohlcv(symbol, interval, since, limit, params=params)
+        return exchange.fetch_ohlcv(symbol, interval, since, limit, params=params)
 
     @staticmethod
     def _page_end(time_end, planner):
@@ -433,12 +438,13 @@ class CCXTSource(OnlineSource):
                np.array(bar_data[4], dtype=PRICE_TYPE), \
                np.array(bar_data[5], dtype=VOLUME_TYPE)
 
-    def _fetch_source_page(self, symbol, interval, since, limit, params, read, response_check):
+    def _fetch_source_page(self, symbol, interval, since, limit, params, read, properties):
         exchange = self.exchange
         if read is None or not self._real_ccxt_client:
-            rows = exchange.fetch_ohlcv(symbol, interval, since, limit, params=dict(params))
+            rows = self._fetch_candles(exchange, properties, symbol, interval, since, limit, params)
             return rows, rows
 
+        response_check = properties.candle_response
         decoded = []
         verified = True
         parse = exchange.parse_ohlcv
@@ -460,12 +466,12 @@ class CCXTSource(OnlineSource):
             return request
 
         with ExitStack() as stack:
-            stack.enter_context(_replace_client_method(exchange, 'parse_ohlcv', observe_decode))
+            stack.enter_context(_replace_client_attribute(exchange, 'parse_ohlcv', observe_decode))
             if response_check is not None:
                 for method in response_check.methods:
                     if hasattr(exchange, method):
-                        stack.enter_context(_replace_client_method(exchange, method, validate_envelope(method)))
-            rows = exchange.fetch_ohlcv(symbol, interval, since, limit, params=dict(params))
+                        stack.enter_context(_replace_client_attribute(exchange, method, validate_envelope(method)))
+            rows = self._fetch_candles(exchange, properties, symbol, interval, since, limit, params)
 
         if not verified and response_check.require_for_cache:
             read.cacheable = False
@@ -519,15 +525,14 @@ class CCXTSource(OnlineSource):
         timeframe_ccxt = self.get_timeframe_ccxt(timeframe)
         read = self._current_read(symbol, timeframe)
 
-        params = dict(self.exchange_params)
-
         market_read = active_market_read.get()
         if (market_read is not None and
                 (market_read.source_data.online_source is not self or market_read.symbol != symbol)):
             market_read = None
         argument = symbol if market_read is None else market_read.argument
         market = self._page_market(market_read, argument)
-        planner, response_check = self._page_planner(market, params)
+        params = dict(self.exchange_params)
+        planner, properties = self._page_planner(market, params)
         request_end = self._page_end(time_end, planner)
         self._cache_window(read, planner)
         first_attempt = 0
@@ -546,7 +551,7 @@ class CCXTSource(OnlineSource):
                     if was_pending:
                         # Replan with the resolved market before the first candle request.
                         market = self._page_market(market_read, argument)
-                        planner, response_check = self._page_planner(market, params)
+                        planner, properties = self._page_planner(market, params)
                         request_end = self._page_end(time_end, planner)
                         self._cache_window(read, planner)
                         window_limit = int((request_end - since_time).astype(np.int64) // timeframe.value + 1)
@@ -568,7 +573,7 @@ class CCXTSource(OnlineSource):
                 for i_try in range(first_attempt, self.request_trys):
                     try:
                         downloaded_ohlcv, source_rows = self._fetch_source_page(
-                            argument, timeframe_ccxt, since, limit, page_params, read, response_check)
+                            argument, timeframe_ccxt, since, limit, page_params, read, properties)
                         break
                     except _REQUEST_ERRORS as error:
                         self._retry_candle_read(error, i_try)

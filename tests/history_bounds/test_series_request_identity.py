@@ -71,17 +71,20 @@ def test_native_route_override_isolates_quote_and_derived_outputs(tmp_path, ccxt
     assert stored_days(path) == [(SPOT, ALIAS, HOUR, '{}', ms(DAY) // (24 * HOUR), 1)]
 
 
-def test_inactive_native_name_still_reuses_binance_spot_series(tmp_path, ccxt_wire):
+def test_binance_rejects_reserved_inactive_name_and_forwards_unknown_field(tmp_path, ccxt_wire):
     tape = ccxt_wire['binance']
     tape.put('spot', ALIAS, '1h', full_day(DAY, 100))
     path = tmp_path / 'series.db'
-    extra = {'instId': 'inactive', 'unrelated': 'fixture-only'}
+    extra = {'unrelated': 'fixture-only'}
     with ExitStack() as stack:
         for settings, local in ((extra, False), ({}, False), (extra, True)):
+            bad = open_pool(stack, path, DAY, DAY, exchange_params={'instId': 'inactive'}, cache_only=local)
+            with pytest.raises(lti.LTIExceptionBadParameterValue, match='instId.*LTI symbol'):
+                bad.OHLCV(SPOT, '1h')
             pool = open_pool(stack, path, DAY, DAY, exchange_params=settings, cache_only=local)
             assert pool.OHLCV(SPOT, '1h').close.tolist() == [100] * 24
     assert len(tape.queries) == 1
-    assert 'instId=inactive' in tape.transport_attempts[-1]
+    assert 'unrelated=fixture-only' in tape.transport_attempts[-1]
     assert len(stored_days(path)) == 1
     assert b'fixture-only' not in path.read_bytes()
 
@@ -147,7 +150,6 @@ def test_native_id_cannot_override_price_or_market(tmp_path, monkeypatch, venue,
 
 
 @pytest.mark.parametrize('venue,market_id,params,prices,json_keys', [
-    ('bingx', 'BTC-USDT', ({'timeZone': 8}, {'timeZone': 0}), (800, 100), ('{"timeZone":480}', '{}')),
     ('htx', 'BTC-USDT', ({'priceType': 'Mark'}, {'priceType': 'mark'}), (100, 200),
      ('{"price":"Mark"}', '{"price":"mark"}')),
     ('krakenfutures', 'PF_XBTUSD', ({'price': 'spot'}, {'price': 'index'}), (300, 300),
@@ -157,14 +159,10 @@ def test_native_id_cannot_override_price_or_market(tmp_path, monkeypatch, venue,
 @pytest.mark.parametrize('reverse', (False, True))
 def test_effective_properties_round_trip(tmp_path, utc_clock, monkeypatch, venue, market_id, params, prices,
                                          json_keys, reverse):
-    symbol, kind = (SPOT, 'spot') if venue == 'bingx' else (SWAP, 'linear')
+    symbol, kind = SWAP, 'linear'
     monkeypatch.setattr(ccxt.Exchange, 'seconds', staticmethod(lambda: ms(utc_clock.value) // 1000))
 
     def respond(path, query):
-        if venue == 'bingx':
-            price = {0: 100, 8: 800}[int(query['timeZone'])]
-            return {'code': 0, 'msg': '', 'data': [
-                dict(time=t, open=o, high=h, low=l, close=c, volume=v) for t, o, h, l, c, v in full_day(DAY, price)]}
         if venue == 'htx':
             price = 200 if 'mark_price' in path else 100
             return {'status': 'ok', 'data': [
@@ -198,8 +196,6 @@ def test_effective_properties_round_trip(tmp_path, utc_clock, monkeypatch, venue
     online = {i: read(params[i], prices[i], False) for i in order}
     reopened = {i: read(params[i], prices[i], True) for i in reversed(order)}
     assert online == reopened
-    if venue == 'bingx':
-        assert read({}, 100, True) == online[1]
     assert (online[0] == online[1]) == (len(json_keys) == 1)
     assert len(log) == len(json_keys)
     assert [row[3] for row in stored_days(path)] == list(reversed(json_keys) if reverse else json_keys)

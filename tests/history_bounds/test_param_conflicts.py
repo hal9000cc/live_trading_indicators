@@ -57,7 +57,7 @@ def test_bitget_native_selectors_rejected_even_when_equivalent(monkeypatch, key,
     assert not log and (db.total_changes, list(db.iterdump())) == before
 
 
-@pytest.mark.parametrize('params', [{'limit': 100}, {'locale': 'en-US'}, {'interval': 'inactive'}])
+@pytest.mark.parametrize('params', [{'limit': 100}, {'locale': 'en-US'}])
 def test_bitget_nonselectors_are_passed_through(params, monkeypatch):
     pool, log = bitget_gap_pool(params, monkeypatch)
     day = str(recent_day())
@@ -65,6 +65,13 @@ def test_bitget_nonselectors_are_passed_through(params, monkeypatch):
     assert log
     if 'limit' not in params:
         assert all(query.get(key) == value for _, _, query in log for key, value in params.items())
+
+
+def test_bitget_classic_spot_rejects_inactive_interval(monkeypatch):
+    pool, log = bitget_gap_pool({'interval': 'inactive'}, monkeypatch)
+    with pytest.raises(LTIExceptionBadParameterValue, match='interval.*LTI timeframe'):
+        pool.history_bounds('ETH/USDT', '1h')
+    assert not log
 
 
 @pytest.mark.parametrize('step', [3600, 7200])

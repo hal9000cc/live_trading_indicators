@@ -248,6 +248,6 @@ def test_bitget_stock_uses_uta_period_role_after_reopen(tmp_path):
     with ExitStack() as stack:
         bad = pool_for(stack, path, 'bitget', {'interval': '1H'}, local=True, day=day)
         assert_reserved(bad, SPOT, 'interval', 'timeframe', log)
-        allowed = pool_for(stack, path, 'bitget', {'granularity': 'unused'}, local=True, day=day)
-        assert allowed.OHLCV(SPOT, '1h').close.tolist() == [100] * 24
+        bad = pool_for(stack, path, 'bitget', {'granularity': 'unused'}, local=True, day=day)
+        assert_reserved(bad, SPOT, 'granularity', 'timeframe', log)
     assert len(log) == 1

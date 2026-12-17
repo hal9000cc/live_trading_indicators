@@ -282,7 +282,7 @@ def test_kucoin_uta_price_series(tmp_path, price, wire_id, override):
                  id='classic-conflicting-category'),
     ('stock', {'interval': '30m'}, 'interval'),
     ('stock', {'interval': '1H'}, 'interval'),
-    ('stock', {'granularity': 'unused'}, None),
+    ('stock', {'granularity': 'unused'}, 'granularity'),
 ])
 def test_bitget_candle_type_follows_active_method(tmp_path, monkeypatch, kind, params, conflict):
     monkeypatch.setattr(ccxt.Exchange, 'milliseconds', staticmethod(lambda: ms('2024-02-06T06:30')))
@@ -313,8 +313,8 @@ def test_bitget_candle_type_follows_active_method(tmp_path, monkeypatch, kind, p
     transport, calls = recording_transport(respond, budget=2)
     exchange.session.mount('https://', transport)
     with closing(pool.source_data.sql_bars_cache.sl3base), closing(exchange):
-        if conflict == 'interval':
-            assert_reserved(pool, market['symbol'], 'interval', 'timeframe', calls)
+        if conflict in ('interval', 'granularity'):
+            assert_reserved(pool, market['symbol'], conflict, 'timeframe', calls)
         elif conflict:
             expected = 'market product USDT-FUTURES' if conflict in ('productType', 'category') else 'candle type mark'
             assert_conflict(pool, market['symbol'], conflict, expected, params[conflict], calls)
@@ -381,10 +381,10 @@ def test_bybit_category_from_catalog(tmp_path, contract_type, category):
 @pytest.mark.parametrize('params, reserved', [
     ({}, None),
     ({'locale': 'en-US'}, None),
-    ({'symbol': False}, None),
+    ({'symbol': False}, ('symbol', 'symbol')),
     ({'product_id': 'ETH-USD'}, ('product_id', 'symbol')),
     ({'product_id': 'SOL-USD'}, ('product_id', 'symbol')),
-    ({'symbol': False, 'product_id': 'SOL-USD'}, ('product_id', 'symbol')),
+    ({'symbol': False, 'product_id': 'SOL-USD'}, ('symbol', 'symbol')),
     ({'granularity': 'ONE_HOUR'}, ('granularity', 'timeframe')),
     ({'granularity': 'THIRTY_MINUTE'}, ('granularity', 'timeframe')),
 ])

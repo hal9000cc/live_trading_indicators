@@ -276,8 +276,6 @@ def test_ccxt_http_day(clear_data, name, symbol, market_id, market_type, host, p
     respond = bybit_klines(raw) if name == 'bybit' else binance_klines(raw, inverse=inverse)
     http = CandleHTTP(respond, budget=8)
     params = {'limit': limit}
-    if name == 'binance':
-        params['timeZone'] = '0'
     indicators = strict_indicators(f'ccxt.{name}', PAST_DAY, clear_data, params=params)
     install_market(indicators, symbol, market_id, market_type, http)
 
@@ -292,8 +290,7 @@ def test_ccxt_http_day(clear_data, name, symbol, market_id, market_type, host, p
     if name == 'bybit':
         bounds = ('start', 'end')
         market_params.update(interval='60', category='linear')
-    if name == 'binance':
-        market_params['timeZone'] = '0'
+    assert all('timeZone' not in query for _, _, query in http.calls)
     check_pages(http, [(midnight + first * HOUR, midnight + last * HOUR, size)
                        for first, last, size in windows],
                 host=host, path=path, market_params=market_params, bounds=bounds)

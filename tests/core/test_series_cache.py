@@ -109,30 +109,48 @@ def test_alias_params_and_bounds_reuse_only_the_effective_series(tmp_path, ccxt_
     assert len(tape.transport_attempts) == before
 
 
-def test_spot_utc_and_nondefault_zone(tmp_path, ccxt_wire, utc_clock):
+def test_known_shifted_spot_series_stays_isolated(tmp_path, ccxt_wire, utc_clock):
+    from history_bounds.assertions import assert_bounds
     from history_bounds.test_persistent_ccxt_identity import SPOT
 
     utc_clock.value = '2024-02-20T12:15'
     day = '2024-01-05'
     tape = ccxt_wire['binance']
-    tape.put('spot', ALIAS, '1h', full_day(day, 100))
+    tape.put('spot', ALIAS, '1h', full_day(day, 400))
     path = tmp_path / 'zones.db'
     with ExitStack() as stack:
-        assert open_pool(stack, path, day, day).OHLCV(SPOT, '1h').close.tolist() == [100] * 24
-        before = len(tape.queries)
-        explicit = open_pool(stack, path, day, day, exchange_params={'timeZone': 0, 'paginate': False})
-        assert explicit.OHLCV(SPOT, '1h').close.tolist() == [100] * 24
-        assert len(tape.queries) == before
-        tape.put('spot', ALIAS, '1h', full_day(day, 400))
-        shifted = open_pool(stack, path, day, day, exchange_params={'timeZone': '+01:00'})
+        shifted = open_pool(stack, path, day, day)
         assert shifted.OHLCV(SPOT, '1h').close.tolist() == [400] * 24
-        assert len(tape.queries) == before + 1
         db = shifted.source_data.sql_bars_cache.sl3base
+        # A previous build stored the offset, in minutes, in the series key.
+        db.execute("""UPDATE series SET series_params = '{"timeZone":60}'""")
+        db.commit()
+        archived = {name: db.execute(f'SELECT * FROM {name}').fetchall()
+                    for name in ('series', 'quotes', 'quote_origins')}
+
+    before = len(tape.queries)
+    with ExitStack() as stack:
+        local = open_pool(stack, path, day, day, cache_only=True)
+        with pytest.raises(lti.LTIExceptionCacheMiss):
+            local.OHLCV(SPOT, '1h')
+        assert_bounds(local.history_bounds(SPOT, '1h'), 'unknown')
+    assert len(tape.queries) == before
+
+    tape.put('spot', ALIAS, '1h', full_day(day, 100))
+    with ExitStack() as stack:
+        utc = open_pool(stack, path, day, day)
+        assert utc.OHLCV(SPOT, '1h').close.tolist() == [100] * 24
+        db = utc.source_data.sql_bars_cache.sl3base
         assert db.execute('SELECT series_params FROM series ORDER BY series_id').fetchall() == [
-            ('{}',), ('{"timeZone":60}',)]
-        equivalent = open_pool(stack, path, day, day, cache_only=True, exchange_params={'timeZone': 1})
-        assert equivalent.OHLCV(SPOT, '1h').close.tolist() == [400] * 24
-        assert len(tape.queries) == before + 1
+            ('{"timeZone":60}',), ('{}',)]
+        shifted_id = archived['series'][0][0]
+        for name, rows in archived.items():
+            assert db.execute(f'SELECT * FROM {name} WHERE series_id=?', (shifted_id,)).fetchall() == rows
+    with ExitStack() as stack:
+        local = open_pool(stack, path, day, day, cache_only=True)
+        assert local.OHLCV(SPOT, '1h').close.tolist() == [100] * 24
+        assert_bounds(local.history_bounds(SPOT, '1h'), 'known', day, day + 'T23:00')
+    assert len(tape.queries) == before + 1
 
 
 @pytest.mark.parametrize('exchange, market, params, expected', [

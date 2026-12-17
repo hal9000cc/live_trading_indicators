@@ -133,18 +133,16 @@ def test_catalogue_ambiguity_survives_reopen(tmp_path, ccxt_wire, monkeypatch):
         assert not quote_rows(online)
 
 
-@pytest.mark.parametrize('zone,fail_at', [(zone, fault) for zone in (None, '0') for fault in (None, 1, 2)]
-                         + [('1', None), ('1', 1)])
-def test_binance_utc_reconciles_source_evidence_on_refresh(tmp_path, ccxt_wire, utc_clock, zone, fail_at):
+@pytest.mark.parametrize('fail_at', [None, 1, 2])
+def test_binance_utc_reconciles_source_evidence_on_refresh(tmp_path, ccxt_wire, utc_clock, fail_at):
     tape = ccxt_wire['binance']
     db = tmp_path / 'floor.sqlite'
     early, late = '2024-02-01T00:00', '2024-02-03T00:00'
     tape.put('spot', ALIAS, '1h', [candle(late)])
-    params = {} if zone is None else {'timeZone': zone}
     with ExitStack() as stack:
         writer = open_pool(stack, db)
         assert_bounds(writer.history_bounds(SPOT, '1h'), 'known', late, late)
-        reader = open_pool(stack, db, early, early, exchange_params=params)
+        reader = open_pool(stack, db, early, early)
         tape.put('spot', ALIAS, '1h', [candle(early, 0)])
         previous = len(tape.queries)
         unavailable = ccxt.RequestTimeout('right edge offline')
@@ -163,7 +161,7 @@ def test_binance_utc_reconciles_source_evidence_on_refresh(tmp_path, ccxt_wire, 
                 assert failure.value is unavailable
         finally:
             tape.response_override = None
-        keep = fail_at == 1 or zone == '1'
+        keep = fail_at == 1
         assert stored_starts(reader) == ([(ms(late),)] if keep else [])
         assert not quote_rows(reader)
         reopened = open_pool(stack, db, cache_only=True)

@@ -1,4 +1,4 @@
-"""CCXT history search capabilities and active request selectors by market.
+"""CCXT history search capabilities and public request selectors by market.
 
 The checker measures only the history capabilities. Selector rules come
 from the CCXT request semantics and apply even to markets without measured
@@ -7,8 +7,7 @@ history capabilities.
 
 from collections.abc import MutableMapping
 from contextlib import closing
-from dataclasses import dataclass, replace
-import re
+from dataclasses import dataclass
 from typing import Callable
 
 from ..exceptions import LTIExceptionBadParameterValue
@@ -27,29 +26,36 @@ class HistoryCapabilities:
     order: SelectionOrder
 
 
+_RESERVED_SELECTORS = (
+    ('symbol', ('symbol', 'symbols', 'pair', 'contract', 'instId', 'currency_pair', 'contract_code')),
+    ('timeframe', ('timeframe', 'interval', 'granularity', 'period', 'resolution')),
+    ('time_begin', ('since', 'startTime', 'start', 'from', 'startAt')),
+    ('time_end', ('until', 'endTime', 'end', 'to', 'endAt')),
+)
+
+
+def _reject_selectors(params, selectors):
+    for argument, keys in selectors:
+        for key in keys:
+            if key is not None and key in params:
+                raise LTIExceptionBadParameterValue(
+                    f'exchange_params {key} is reserved for the LTI {argument} argument')
+
+
 @dataclass(frozen=True)
 class SelectorRules:
     period_key: str | Callable | None = None
-    symbol_id_key: str | Callable | None = None
-    bounds_keys: tuple | Callable = ((), ())
+    symbol_id_key: str | None = None
+    envelope_key: str | None = None
     check_route: Callable | None = None
 
     def validate(self, exchange, market, params, window):
         period = self.period_key
-        periods = period(exchange, market, params) if callable(period) else (period,)
-        symbol = self.symbol_id_key
-        native_symbol = symbol(market, params) if callable(symbol) else symbol
-        left, right = self.bounds_keys(exchange, market, params) if callable(self.bounds_keys) else self.bounds_keys
+        period = period(exchange, market, params) if callable(period) else period
+        _reject_selectors(params, (('symbol', (self.symbol_id_key,)), ('timeframe', (period,))))
         if window is not None:
-            left += (window.left_key,)
-            right += (window.native_right, window.unified_right, window.right_alias)
-
-        for argument, keys in (('symbol', (native_symbol,)), ('timeframe', periods),
-                               ('time_begin', left), ('time_end', right)):
-            for key in keys:
-                if key is not None and key in params:
-                    raise LTIExceptionBadParameterValue(
-                        f'exchange_params {key} is reserved for the LTI {argument} argument')
+            _reject_selectors(params, (('time_begin', (window.left_key,)),
+                                       ('time_end', (window.native_right, window.unified_right, window.right_alias))))
 
 
 @dataclass(frozen=True)
@@ -60,7 +66,8 @@ class MarketProperties:
     page_size: int = 500
     window: PageWindow | None = None
     spot_history: SpotHistory | None = None
-    utc_spot_history: bool = False
+    candle_timezone: int | None = None
+    candle_options: tuple = ()
     alias_market_type: Callable | None = None
     candle_response: CandleResponseCheck | None = None
     series: tuple = ()
@@ -106,13 +113,6 @@ def _bitget_family(exchange, market, params):
     return 'uta' if uta else ('spot' if market.get('spot') else 'swap')
 
 
-def _bitget_period(exchange, market, params):
-    family = _bitget_family(exchange, market, params)
-    if family is None:
-        return 'interval', 'granularity'
-    return ('interval',) if family == 'uta' else ('granularity',)
-
-
 def _bitget_product_is_ambiguous(exchange, market, params):
     if not ('category' in params or 'productType' in params):
         return False
@@ -150,15 +150,8 @@ def _kucoin_uta_params(exchange, params):
 
 
 def _kucoin_period(exchange, market, params):
-    if _kucoin_uta_params(exchange, params) is not None:
-        return ('interval',)
-    return ('type',) if market['spot'] else ('granularity',)
-
-
-def _kucoin_bounds(exchange, market, params):
-    if _kucoin_uta_params(exchange, params) is not None or market['spot']:
-        return ('startAt',), ('endAt',)
-    return ('from',), ('to',)
+    if market['spot'] and 'type' in params and _kucoin_uta_params(exchange, params) is None:
+        return 'type'
 
 
 def _kucoin_route(exchange, market, params):
@@ -184,24 +177,10 @@ def _kucoin_route(exchange, market, params):
     return ambiguous
 
 
-def _binance_market(market, params):
-    return 'pair' if params.get('price') == 'index' and market.get('contract') else 'symbol'
-
-
 def _binance_spot_route(exchange, market, params):
     if exchange.safe_string(params, 'price') in ('mark', 'index', 'premiumIndex'):
         selector_conflict('price', params['price'], market['type'], 'market type')
     return False
-
-
-def _htx_market(market, params):
-    return 'contract_code' if market.get('swap') or market.get('linear') else 'symbol'
-
-
-def _mexc_bounds(exchange, market, params):
-    if market['spot']:
-        return ('startTime',), ('endTime', 'until')
-    return ('start',), ('end', 'until', 'endTime')
 
 
 def _kraken_futures_route(exchange, market, params):
@@ -211,14 +190,8 @@ def _kraken_futures_route(exchange, market, params):
     return params['price_type'] != expected
 
 
-_INTERVAL = SelectorRules(period_key='interval', symbol_id_key='symbol')
-_BINANCE = replace(_INTERVAL, symbol_id_key=_binance_market)
-_BYBIT = replace(_INTERVAL, check_route=_bybit_route)
-_BITGET = SelectorRules(period_key=_bitget_period, check_route=_bitget_route, symbol_id_key='symbol')
-_KUCOIN = SelectorRules(period_key=_kucoin_period, check_route=_kucoin_route, symbol_id_key='symbol',
-                        bounds_keys=_kucoin_bounds)
-_COINBASE = SelectorRules(period_key='granularity', symbol_id_key='product_id',
-                          bounds_keys=(('start',), ('end', 'until')))
+_BINANCE_SPOT = SelectorRules(check_route=_binance_spot_route)
+_KUCOIN = SelectorRules(period_key=_kucoin_period, check_route=_kucoin_route)
 _MARKET_TYPES = ('spot', 'margin', 'swap', 'future', 'option')
 
 _BINANCE_WINDOW = PageWindow('startTime', 'endTime', ('until',), 1000)
@@ -229,47 +202,38 @@ _BYBIT_WINDOW = PageWindow('start', 'end', ('end',), 1000, right_alias='till')
 _MARKETS = {
     ('bequant', None): dict(page_size=1000),
     ('bibox', None): dict(page_size=1000),
-    ('binance', None): dict(selectors=_BINANCE, page_size=1000, window=_BINANCE_WINDOW,
+    ('binance', None): dict(page_size=1000, window=_BINANCE_WINDOW,
                             alias_market_type=binance_market_type),
-    ('binance', 'spot'): dict(selectors=replace(_BINANCE, check_route=_binance_spot_route),
+    ('binance', 'spot'): dict(selectors=_BINANCE_SPOT,
                               history=HistoryCapabilities(full_range=True, order=SelectionOrder.FORWARD),
-                              spot_history=SpotHistory(binance_spot_lookup, binance_bounds), utc_spot_history=True),
+                              spot_history=SpotHistory(binance_spot_lookup, binance_bounds)),
     ('binance', 'option'): dict(candle_response=CandleResponseCheck(('eapiPublicGetKlines',), binance_option_candles)),
-    ('binancecoinm', None): dict(selectors=_BINANCE, page_size=500, window=_BINANCE_WINDOW,
+    ('binancecoinm', None): dict(page_size=500, window=_BINANCE_WINDOW,
                                  alias_market_type=binance_market_type),
-    ('binanceusdm', None): dict(selectors=_BINANCE, page_size=1500, window=_BINANCE_WINDOW,
+    ('binanceusdm', None): dict(page_size=1500, window=_BINANCE_WINDOW,
                                 alias_market_type=binance_market_type),
-    ('binanceus', None): dict(selectors=replace(_BINANCE, bounds_keys=(('startTime',), ('endTime', 'until'))),
-                              alias_market_type=binance_market_type),
-    ('binanceus', 'spot'): dict(selectors=replace(_BINANCE, check_route=_binance_spot_route,
-                                                bounds_keys=(('startTime',), ('endTime', 'until')))),
-    ('bybit', None): dict(selectors=_BYBIT, window=_BYBIT_WINDOW, candle_response=CandleResponseCheck(
+    ('binanceus', None): dict(alias_market_type=binance_market_type),
+    ('binanceus', 'spot'): dict(selectors=_BINANCE_SPOT),
+    ('bybit', None): dict(selectors=SelectorRules(check_route=_bybit_route), window=_BYBIT_WINDOW,
+                         candle_response=CandleResponseCheck(
         ('publicGetV5MarketKline', 'publicGetV5MarketMarkPriceKline',
          'publicGetV5MarketIndexPriceKline', 'publicGetV5MarketPremiumIndexPriceKline'),
         bybit_candles, require_for_cache=True)),
     ('bybit', 'spot'): dict(history=HistoryCapabilities(full_range=True, order=SelectionOrder.BACKWARD),
                             spot_history=SpotHistory(bybit_spot_lookup, bybit_bounds)),
-    ('bitget', None): dict(selectors=_BITGET, window=PageWindow('startTime', 'endTime', ('until',), 1000,
-                                                              adjust=bitget_window)),
+    ('bitget', None): dict(selectors=SelectorRules(check_route=_bitget_route),
+                            window=PageWindow('startTime', 'endTime', ('until',), 1000, adjust=bitget_window)),
     ('kucoin', None): dict(selectors=_KUCOIN),
     ('kucoinfutures', None): dict(selectors=_KUCOIN),
-    ('coinbase', None): dict(selectors=_COINBASE),
-    ('kraken', None): dict(selectors=replace(_INTERVAL, symbol_id_key='pair', bounds_keys=(('since',), ()))),
-    ('okx', None): dict(selectors=SelectorRules(period_key='bar', symbol_id_key='instId'),
+    ('coinbase', None): dict(selectors=SelectorRules(symbol_id_key='product_id')),
+    ('okx', None): dict(selectors=SelectorRules(period_key='bar'), candle_options=(('timezone', 'UTC'),),
                        window=PageWindow('before', 'after', (), okx_capacity, inclusive=False, forward_unified=False)),
-    ('bitstamp', None): dict(selectors=SelectorRules(period_key='step', symbol_id_key='pair',
-                                                   bounds_keys=(('start',), ('end', 'until'))),
+    ('bitstamp', None): dict(selectors=SelectorRules(period_key='step'),
                              candle_response=CandleResponseCheck(('publicGetOhlcPair',), bitstamp_candles)),
-    ('interactivebrokers', None): dict(selectors=SelectorRules(period_key='bar', symbol_id_key='conid',
-                                                             bounds_keys=(('startTime',), ('period',)))),
-    ('bingx', None): dict(selectors=replace(_INTERVAL, bounds_keys=(('startTime',), ('endTime', 'until')))),
-    ('gate', 'spot'): dict(selectors=replace(_INTERVAL, symbol_id_key='currency_pair',
-                                           bounds_keys=(('from',), ('to', 'until')))),
-    ('krakenfutures', None): dict(selectors=replace(_INTERVAL, check_route=_kraken_futures_route,
-                                                  bounds_keys=(('from',), ('to',)))),
-    ('mexc', None): dict(selectors=replace(_INTERVAL, bounds_keys=_mexc_bounds)),
-    ('htx', None): dict(selectors=SelectorRules(period_key='period', symbol_id_key=_htx_market,
-                                               bounds_keys=(('from',), ('to', 'until')))),
+    ('interactivebrokers', None): dict(selectors=SelectorRules(period_key='bar', symbol_id_key='conid')),
+    ('bingx', 'spot'): dict(candle_timezone=0),
+    ('hyperliquid', None): dict(selectors=SelectorRules(envelope_key='req')),
+    ('krakenfutures', None): dict(selectors=SelectorRules(check_route=_kraken_futures_route)),
 }
 
 
@@ -277,6 +241,21 @@ def market_properties(key):
     exchange, market = key
     common = _MARKETS.get((exchange, None), {})
     return MarketProperties(**(common if market is None else common | _MARKETS.get(key, {})))
+
+
+def validate_common_ccxt_params(exchange_name, params):
+    """Reject reserved public fields before discovery or any cached result."""
+    if not params:
+        return
+    _reject_selectors(params, _RESERVED_SELECTORS)
+    for key in ('timeZone', 'defaultTimeZone'):
+        if key in params:
+            raise LTIExceptionBadParameterValue(
+                f'exchange_params {key} is reserved because CCXT candles use UTC. Please remove {key}')
+    envelope = market_properties((exchange_name, None)).selectors.envelope_key
+    if envelope is not None and envelope in params:
+        raise LTIExceptionBadParameterValue(
+            f'exchange_params {envelope} is reserved. Use the LTI symbol, timeframe, time_begin and time_end arguments')
 
 
 class _HistoryCapabilitiesView(MutableMapping):
@@ -302,17 +281,6 @@ class _HistoryCapabilitiesView(MutableMapping):
 
 
 HISTORY_CAPABILITIES = _HistoryCapabilitiesView()
-
-
-def _candle_timezone(value):
-    if type(value) not in (int, str):
-        raise LTIExceptionBadParameterValue('Invalid candle timeZone')
-    match = re.fullmatch(r'([+-]?)(\d{1,2})(?::([0-5]\d))?', str(value))
-    if not match:
-        raise LTIExceptionBadParameterValue('Invalid candle timeZone')
-    sign, hours, minutes = match.groups()
-    offset = int(hours) * 60 + int(minutes or 0)
-    return -offset if sign == '-' else offset
 
 
 def _session_flag(value):
@@ -347,7 +315,6 @@ def _text(value):
 
 _TRADE_PRICE = SeriesProperty('price', ('price',), 'trade', _text)
 _KUCOIN_PRICE = SeriesProperty('price', ('price',), None, _text)
-_CANDLE_TIMEZONE = SeriesProperty('timeZone', ('timeZone',), 0, _candle_timezone)
 _CONTRACT_PRICE = {
     'aster', 'backpack', 'bequant', 'bingx', 'binance', 'binancecoinm', 'binanceusdm', 'bitget',
     'btse', 'bybit', 'cryptocom', 'deepcoin', 'delta', 'gate', 'gateio', 'hitbtc', 'kraken',
@@ -356,9 +323,6 @@ _CONTRACT_PRICE = {
 for _exchange in _CONTRACT_PRICE:
     for _market in ('swap', 'future'):
         _MARKETS.setdefault((_exchange, _market), {})['series'] = (_TRADE_PRICE,)
-
-for _exchange in ('binance', 'binanceus', 'bingx'):
-    _MARKETS.setdefault((_exchange, 'spot'), {})['series'] = (_CANDLE_TIMEZONE,)
 
 for _market in ('swap', 'future'):
     _MARKETS[('mexc', _market)]['series'] = (SeriesProperty('price', ('price',), 'default', _text),)
@@ -422,7 +386,7 @@ def request_series_params(exchange_name, market, params, *, exchange=None, bound
     properties = market_properties((exchange_name, market['type']))
     rules = properties.selectors
     kucoin = exchange_name in ('kucoin', 'kucoinfutures')
-    needs_client = (callable(rules.period_key) or callable(rules.bounds_keys) or rules.check_route is not None)
+    needs_client = callable(rules.period_key) or rules.check_route is not None
     if exchange is None and params and needs_client:
         import ccxt
 

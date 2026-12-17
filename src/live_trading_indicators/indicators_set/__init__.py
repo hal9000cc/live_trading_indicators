@@ -301,6 +301,8 @@ class Indicators:
         adapter = self.source_data.online_source
         if local or not self.source_data.ccxt or (adapter.uses_market_catalogue and adapter.exchange.markets):
             read = self.source_data.market_read(symbol, local=local, bounds=True)
+        else:
+            self.source_data.validate_exchange_params()
         if local and read.instrument is None:
             return UNKNOWN
 

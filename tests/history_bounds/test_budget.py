@@ -298,7 +298,7 @@ def test_warm_kraken_pagination_shares_budget(monkeypatch, pages, status):
     instant = ms(opening)
     hour = 3_600_000
     monkeypatch.setattr(ccxt.kraken, 'enableRateLimit', False)
-    monkeypatch.setattr(ccxt.kraken, 'milliseconds', staticmethod(lambda: instant + 100 * hour))
+    monkeypatch.setattr(ccxt.kraken, 'milliseconds', staticmethod(lambda: instant + pages * hour))
 
     def respond(path, query):
         assert path == '/0/public/OHLC'
@@ -310,7 +310,7 @@ def test_warm_kraken_pagination_shares_budget(monkeypatch, pages, status):
     transport = make_tape(lambda path, query: (200, None, respond(path, query)), events.append)
     pool = lti.Indicators('ccxt.kraken', opening, opening,
                           exchange_params={'paginate': True, 'paginationCalls': pages,
-                                           'until': instant + pages * hour, 'maxEntriesPerRequest': 1})
+                                           'maxEntriesPerRequest': 1})
     install_market(pool, 'ETH/USD', 'XETHZUSD', 'spot', transport)
     assert_bounds(pool.history_bounds('ETH/USD', '1h'), status,
                   opening if status == 'known' else None, opening if status == 'known' else None)

@@ -150,11 +150,14 @@ their values match. Public quote and history bounds reads raise
 `LTIExceptionBadParameterValue` with the reserved key and its LTI argument
 before serving cached data or requesting candles.
 
-The active market and route determine which keys are reserved. KuCoin Spot
-uses `type` as a period in Classic mode and a market family selector in UTA
-mode. Coinbase uses `product_id` and `granularity`. An unrelated field
-such as `instId` on Binance Spot still goes to CCXT on a cache miss. LTI's
-own page boundaries remain part of its exchange requests.
+The common list applies to all CCXT exchanges, including routes that ignore
+a reserved field and exchanges without market-specific rules. For example,
+Binance Spot rejects `instId` and Bitget Classic Spot rejects `interval`.
+The adapter properties also reserve fields with route-specific roles. KuCoin
+Spot reserves `type` as a period in Classic mode and checks it as a market
+family selector in UTA mode. Coinbase reserves `product_id`. Hyperliquid
+reserves the entire `req` object. Unreserved fields still go to CCXT on a
+cache miss. LTI supplies its own page boundaries to the exchange.
 
 Bitget checks the effective product against the resolved market on routes
 that use it. Classic Spot ignores the product selector and can reuse its
@@ -169,7 +172,7 @@ alignment. Zero volume is valid. Rows with NaN, missing fields, nonpositive
 prices, negative volume or broken OHLC invariants do not confirm a candle.
 A shortened Bybit page alone does not end the search; an empty or stalled page
 breaks the proof. Sources with custom CCXT parameters use the general strategy,
-since parameters can change the series or time grid.
+since parameters can change the effective candle series.
 
 Monthly, quarterly, yearly and weekly results are based on daily observations.
 For a closed period with fixed dates, real first and last daily candles are
@@ -220,8 +223,12 @@ argument remains available for candle requests. A loaded catalogue takes
 precedence over saved name mappings. When a cache miss requires market
 discovery, the read resolves the original argument again and checks the chosen
 series' cache before requesting candles. Market discovery and the first candle
-page share the read's retry budget. Binance Spot through CCXT treats
-`timeZone='0'` as the default UTC series.
+page share the read's retry budget. CCXT candle boundaries use UTC.
+Remove `timeZone` and `defaultTimeZone` from `exchange_params`, including
+`timeZone='0'` on Binance Spot. Both names raise an error in ordinary and
+cache-only reads. LTI supplies UTC through the applicable adapter settings,
+such as the BingX Spot request and the OKX candle interval. The current
+series key excludes the time zone.
 
 Older canonical quote days remain available to the matching canonical
 request, including `BTC/USDT` for Binance Spot and `BTC/USDT:USDT` for the
@@ -232,7 +239,8 @@ legacy Binance `BTCUSDT` key, remain isolated. These old days cannot
 supply candle provenance or prove a history edge by themselves.
 During upgrade, old quote blobs stay in `quotes_legacy` until accessed.
 Previously recorded provenance and confirmed starts remain available for the
-same series. Missing parameters are treated as defaults. Old candles may
+same series. Missing parameters are treated as defaults. Saved rows with a
+known candle offset remain isolated from current UTC reads. Old candles may
 already contain a mixture of prices, which the previous cache key cannot
 identify.
 

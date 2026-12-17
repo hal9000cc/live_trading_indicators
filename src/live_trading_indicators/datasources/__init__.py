@@ -6,7 +6,7 @@ from ..exceptions import _ohlcv_request
 from .online_source import _MarketChanged, _SourceRead, _valid_times, strict_times
 from .instrument import Instrument, MarketRead, UNVERIFIED_SERIES, active_market_read
 from .sqlite_cache import Sqlite3Cache
-from .ccxt_capabilities import request_series_params, stored_market
+from .ccxt_capabilities import request_series_params, stored_market, validate_common_ccxt_params
 from .history_bounds import UNKNOWN, HistoryBounds
 from .history_start import HistoryStart, alias_market, binance_history_symbol, ccxt_unified_symbol, local_bounds
 from ..indicator_data import *
@@ -63,6 +63,7 @@ class SourceData:
         read = self._active_market(symbol)
         if read is not None:
             return read.instrument
+        self.validate_exchange_params()
         adapter = self.online_source
         if not self.ccxt or (adapter is not None and not adapter.uses_market_catalogue):
             folded_cache = not self.ccxt and not self.sql_bars_cache.exact_symbols
@@ -86,7 +87,14 @@ class SourceData:
         effective = request_series_params(exchange, market, self.exchange_params)
         return Instrument(self.datasource_id, symbol, market_id, effective)
 
+    def validate_exchange_params(self):
+        if self.ccxt:
+            adapter = self.online_source
+            params = adapter.exchange_params if adapter is not None else self.exchange_params
+            validate_common_ccxt_params(self.datasource_id.removeprefix('ccxt.'), params)
+
     def market_read(self, symbol, *, local, allow_legacy=False, bounds=False):
+        self.validate_exchange_params()
         adapter = self.online_source
         if not self.ccxt or (adapter is not None and not adapter.uses_market_catalogue):
             return MarketRead(self, symbol, self.instrument(symbol))

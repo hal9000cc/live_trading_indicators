@@ -62,13 +62,15 @@ present on disk are left untouched and may be removed by the user.
   Bybit Spot ties the empty full-prefix proof to the effective request and verifies the right
   edge separately. Ordinary loading revokes a disproved in-memory start as soon as it accepts
   an earlier valid candle from the same series, before filling any missing prefix.
-  Active selectors that conflict with the requested market, instrument, timeframe or price series raise
-  `LTIExceptionBadParameterValue` before the candle request. Bitget Classic Mix follows CCXT's
+  Bitget Classic Mix follows CCXT's
   product selection. KuCoin UTA checks delivery futures and detects when the ordinary market ID
   overrides a requested mark, index or premium-index series.
 - **Package metadata.** The package declares `MIT` using SPDX and includes the license file.
   PyPI links to notebooks and guides now point directly to GitHub.
 - **Breaking changes since 2.0.0**
+  - **CCXT candles use UTC.** Remove `timeZone` and `defaultTimeZone` from `exchange_params`,
+    including explicit zero values. Use the LTI arguments for the instrument, timeframe, and
+    date range. Reserved exchange fields raise `LTIExceptionBadParameterValue` even on cached reads.
   - [OBV](#obv-renamed-output-series) renames the series and drawing field from `OBV` to `obv` without an alias.
   - [MA and Awesome](#ma-and-awesome-result-names) change `out.name` and chart titles from `SMA` to `MA`
     and from `awesome` to `Awesome`. The oscillator panel also reads `Awesome`.
@@ -206,9 +208,9 @@ The method leaves the OHLCV window and quote rows untouched.
 
 Generic CCXT bounds use normalized `fetch_ohlcv` results and count
 `exchange.fetch` calls against the strategy budget. Source errors remain
-visible. An explicit selector that conflicts with the requested instrument,
-timeframe, market family or price series raises `LTIExceptionBadParameterValue`.
-The probe checks known active selectors. CCXT handles other low-level parameter combinations.
+visible. The same reserved CCXT keys apply to `history_bounds()`, OHLCV,
+and indicators, including cache-only reads. Market and price selectors
+also follow the rules for the exchange and route.
 The capabilities checker reports measurements for its tested control windows,
 instrument, timeframe and CCXT version. Review evidence for wider ranges before
 updating the table.
@@ -220,13 +222,11 @@ pool, including OHLCV, indicators and market metadata. A method-level
 conflicts with `refresh=True`. A missing local quotation day raises
 `LTIExceptionCacheMiss`. For OHLCV, `exc.details.reason` is `cache_miss`.
 CCXT quotations and history bounds have separate cache entries for each
-effective price, candle time zone, data provider or trading session where the
-adapter supports that setting. Explicit defaults reuse the default series.
+effective price, data provider or trading session where the adapter supports
+that setting. The default series uses the empty settings key `{}`.
 Technical and unknown exchange parameters leave the series key unchanged.
-An active native override must agree with the market, source timeframe and
-price route before OHLCV can use the requested series in the shared cache.
-Ordinary OHLCV still sends the override to CCXT. A request window that clips
-a UTC day cannot publish that day as a complete cache entry.
+A request window that clips a UTC day cannot publish that day as a complete
+cache entry.
 Third-party adapters with
 `exchange_params` bypass shared quotes because the adapter defines the meaning
 of those parameters.
@@ -244,7 +244,8 @@ Unresolved old rows keyed by the raw ID `BTCUSDT` remain isolated.
 The SQLite upgrade to version 4, revision 2 moves old quote days on access.
 Old days without series settings are assigned to the default series. They may
 already contain mixed prices because earlier releases did not distinguish those
-settings in the cache.
+settings in the cache. Saved rows with a known candle offset remain separate
+from the UTC series.
 
 ### Export in pandas dataframe
 
@@ -1154,15 +1155,24 @@ indicators = lti.Indicators('ccxt.okx', exchange_params={'limit': 300})
 ```
 
 Use the LTI `symbol`, `timeframe`, `time_begin`, and `time_end` arguments to
-select the instrument, candle interval, and date range. If you previously
-set these through `exchange_params`, move them to the LTI arguments and
-remove the corresponding exchange fields. For example, use the LTI date
-arguments in place of Bitget's `startTime`, `endTime`, or `until`, and use
-`timeframe` in place of Binance's `interval`. LTI raises
-`LTIExceptionBadParameterValue` for fields that control these choices on
-the selected market and route, even when the values agree. This also applies
-when reading cached quotes. Other exchange options, such as `limit` and
-the applicable price selector, can still be passed in `exchange_params`.
+select the instrument, candle interval, and date range. Remove the corresponding
+fields from `exchange_params` when upgrading. LTI reserves these exact names
+on every CCXT exchange, even when the value matches or the route ignores the field.
+
+| LTI argument or rule | Reserved `exchange_params` keys |
+| --- | --- |
+| `symbol` | `symbol`, `symbols`, `pair`, `contract`, `instId`, `currency_pair`, `contract_code` |
+| `timeframe` | `timeframe`, `interval`, `granularity`, `period`, `resolution` |
+| `time_begin` | `since`, `startTime`, `start`, `from`, `startAt` |
+| `time_end` | `until`, `endTime`, `end`, `to`, `endAt` |
+| UTC candle boundaries | `timeZone`, `defaultTimeZone` |
+
+Exchange-specific checks also apply, including `req` on Hyperliquid and `type`
+when it selects the timeframe on KuCoin Spot. Reserved fields raise
+`LTIExceptionBadParameterValue` before serving cached data or requesting candles.
+CCXT candles use UTC, so remove both time zone fields even if you previously
+specified UTC explicitly. You can still pass options such as `limit`,
+`paginate`, and the applicable price selector in `exchange_params`.
 
 ### Datasource module
 The *datasource* argument of *Indicators* accepts both a string and a module object.

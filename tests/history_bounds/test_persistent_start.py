@@ -141,8 +141,6 @@ def test_ccxt_limit_shares_proof_but_routes_and_custom_parameters_do_not(ccxt_wi
     before = sum(map(attempts, [tape, binance_wire, ccxt_wire['bybit']]))
     for source, params, symbol, timeframe, expected in (
         ('ccxt.binance', {'limit': 3}, 'BTC/USDT', '1h', ('partial', first)),
-        ('ccxt.binance', {'timeZone': '0'}, 'BTC/USDT', '1h', ('partial', first)),
-        ('ccxt.binance', {'timeZone': '1'}, 'BTC/USDT', '1h', ('unknown', None)),
         ('ccxt.binance', {'price': 'mark'}, 'BTC/USDT', '1h', ('unknown', None)),
         ('ccxt.binance', {}, 'btcusdt', '1h', ('unknown', None)),
         ('ccxt.binance', {}, 'ETH/USDT', '1h', ('unknown', None)),

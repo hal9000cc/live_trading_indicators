@@ -181,12 +181,12 @@ def test_market_overrides_use_exchange_defaults_without_a_catalogue(monkeypatch)
         assert common.spot_history is swap.spot_history is None
         assert common.history is swap.history is None
 
-        # A market can disable an inherited flag without losing other properties.
-        monkeypatch.setitem(properties._MARKETS[client.id, None], 'utc_spot_history', True)
-        monkeypatch.setitem(properties._MARKETS, (client.id, 'swap'), {'utc_spot_history': False})
-        assert properties.market_properties((client.id, 'future')).utc_spot_history is True
+        # A market can disable an inherited property without losing other properties.
+        monkeypatch.setitem(properties._MARKETS[client.id, None], 'candle_timezone', 0)
+        monkeypatch.setitem(properties._MARKETS, (client.id, 'swap'), {'candle_timezone': None})
+        assert properties.market_properties((client.id, 'future')).candle_timezone == 0
         override = properties.market_properties((client.id, 'swap'))
-        assert override.utc_spot_history is False
+        assert override.candle_timezone is None
         assert override.window is common.window
 
     unknown = properties.market_properties(('mexc', 'spot'))
