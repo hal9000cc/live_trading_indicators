@@ -147,8 +147,13 @@ def test_binance_global_left_reused_right_is_live_and_left_refreshes(
     fresh_first, fresh_right = '2024-02-05T07:00', '2026-02-06T06:00'
     tape.put('spot', 'BTCUSDT', '1h', [candle(fresh_first), candle(fresh_right)])
     utc_clock.value = '2026-02-06T07:15'
-    assert_bounds(pool.history_bounds(symbol, '1h'), 'known', fresh_first, fresh_right)
-    assert len(tape.queries) - cold - warm > warm
+    before = len(tape.queries)
+    assert_bounds(pool.history_bounds(symbol, '1h'), 'known', first, fresh_right)
+    assert 0 < len(tape.queries) - before <= warm
+
+    before = len(tape.queries)
+    assert_bounds(pool.history_bounds(symbol, '1h', refresh=True), 'known', fresh_first, fresh_right)
+    assert len(tape.queries) - before > warm
 
 
 @pytest.mark.parametrize('source,symbol,derivative', [
@@ -287,7 +292,7 @@ def test_bybit_declared_window_cap_cannot_prove_the_global_prefix(ccxt_wire, utc
     pool = lti.Indicators('ccxt.bybit')
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
     assert tape.queries == []
-    assert pool.source_data.online_source._history_left._entries == {}
+    assert pool.source_data.sql_bars_cache.sl3base.execute('SELECT * FROM history_start').fetchall() == []
 
     monkeypatch.setitem(HISTORY_CAPABILITIES, ('bybit', 'spot'), HistoryCapabilities(True, SelectionOrder.BACKWARD))
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'known', first, last)

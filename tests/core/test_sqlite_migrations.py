@@ -1,0 +1,449 @@
+"""ADR-0004 quotation migration contract for version 4, revision 1."""
+
+import bz2
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import time
+import zlib
+
+import lz4.frame
+import numpy as np
+import pytest
+
+import live_trading_indicators as lti
+from live_trading_indicators.constants import PRICE_TYPE, TIME_TYPE, VOLUME_TYPE
+from live_trading_indicators.datasources.sqlite_cache import Sqlite3Cache
+from live_trading_indicators.exceptions import LTIException, LTIExceptionCacheMiss
+from live_trading_indicators.timeframe import Timeframe
+
+
+# Released v1 layout (638539039690cf7b5fd6e56530e9e90af1d9e9db).
+V1_QUOTES = """
+CREATE TABLE quotes (
+    source TEXT, symbol TEXT, timeframe INT, day INT,
+    compression_type INT, time BLOB, open BLOB, high BLOB, low BLOB, close BLOB, volume BLOB,
+    PRIMARY KEY (source, symbol, timeframe, day)
+) WITHOUT ROWID
+"""
+LEGACY_QUOTES = """
+CREATE TABLE quotes (
+    source TEXT NOT NULL, symbol TEXT NOT NULL, timeframe INTEGER NOT NULL, day INTEGER NOT NULL,
+    compression_type INT, time BLOB, open BLOB, high BLOB, low BLOB, close BLOB, volume BLOB,
+    PRIMARY KEY (source, symbol, timeframe, day)
+)
+"""
+CODECS = (bytes, zlib.compress, bz2.compress, lz4.frame.compress)
+FIELDS = ('time', 'open', 'high', 'low', 'close', 'volume')
+DAY = np.datetime64('2024-01-03', 'D')
+TARGET = {'version': '4', 'revision': '1'}
+
+
+def settings(path, compression='auto'):
+    return {'quotation_database': str(path), 'compression_type': compression}
+
+
+def columns(day, seed):
+    times = day.astype(TIME_TYPE) + np.arange(24) * np.timedelta64(1, 'h')
+    prices = np.arange(24, dtype=PRICE_TYPE) + 100 + seed
+    prices[4] = np.nan
+    volumes = np.arange(24, dtype=VOLUME_TYPE)
+    volumes[4] = 0
+    return (times, prices, prices + 2, prices - 2, prices + 1, volumes)
+
+
+def fixture_database(path, version, revision=None):
+    rows, expected = [], {}
+    for codec, encode in enumerate(CODECS):
+        day = DAY + codec * np.timedelta64(1, 'D')
+        fields = columns(day, codec)
+        symbol = 'BTCUSDT' if version in (1, 2) else 'btcusdt'
+        key = ('binance', symbol, 3600000, int(day.astype(np.int64)), codec)
+        rows.append((*key, *(encode(field.tobytes()) for field in fields)))
+        expected[day] = fields
+    # Distinct primary keys with the same day. Preserve explicitly empty
+    # records separately from days absent from the table.
+    for source, symbol, frame in [('binance', 'ethusdt', 3600000), ('binance', 'btcusdt', 86400000),
+                                  ('ccxt.binance', 'btcusdt', 3600000)]:
+        rows.append((source, symbol, frame, int(DAY.astype(np.int64)), 3, *([b''] * 6)))
+    if version in (1, 2):
+        fields = columns(DAY, 99)
+        rows.append(('binance', 'DUPUSDT', 3600000, rows[0][3], 0, *[field.tobytes() for field in fields]))
+        rows.append(('binance', 'dupusdt', 3600000, rows[0][3], 0, *[field.tobytes() for field in expected[DAY]]))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(V1_QUOTES if version == 1 else LEGACY_QUOTES)
+        if version != 1:
+            db.execute('CREATE TABLE config (name TEXT NOT NULL, value)')
+            db.execute("INSERT INTO config VALUES ('version', ?)", (str(version),))
+            if revision is not None:
+                db.execute("INSERT INTO config VALUES ('revision', ?)", (str(revision),))
+        db.executemany('INSERT INTO quotes VALUES (?,?,?,?,?,?,?,?,?,?,?)', rows)
+    return rows, expected
+
+
+def schema(db):
+    result = {}
+    for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"):
+        table = db.execute(f'PRAGMA table_info({name})').fetchall()
+        indexes = {index[1]: (index[2:], db.execute(f'PRAGMA index_xinfo({index[1]})').fetchall())
+                   for index in db.execute(f'PRAGMA index_list({name})')}
+        result[name] = table, indexes
+    return result
+
+
+def contents(path):
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+        tables = schema(db)
+        return tables, {
+            table: db.execute(f'SELECT * FROM {table} ORDER BY ' +
+                              ', '.join(map(str, range(1, len(columns) + 1)))).fetchall()
+            for table, (columns, _) in tables.items()
+        }
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize('version', [1, 2, 3])
+def test_direct_upgrade_matches_fresh_schema_and_public_readback(tmp_path, version):
+    path = tmp_path / 'upgrade.db'
+    fresh = tmp_path / 'fresh.db'
+    original, expected = fixture_database(path, version)
+    before = digest(path)
+    with closing(Sqlite3Cache(settings(fresh)).sl3base) as db:
+        fresh_schema = schema(db)
+        assert dict(db.execute('SELECT * FROM config')) == TARGET
+        assert db.execute('SELECT * FROM history_start').fetchall() == []
+    with closing(Sqlite3Cache(settings(path)).sl3base) as db:
+        assert schema(db) == fresh_schema
+        assert dict(db.execute('SELECT * FROM config')) == TARGET
+        assert db.execute('SELECT * FROM history_start').fetchall() == []
+        stored = {row[:4]: row[4:] for row in db.execute('SELECT * FROM quotes')}
+        expected_rows = {row[:4]: row[4:] for row in original if row[1].islower()}
+        for source, symbol, tf, day, *blobs in original:
+            expected_rows.setdefault((source, symbol.lower(), tf, day), tuple(blobs))
+        assert stored == expected_rows
+
+    pool = lti.Indicators('binance', DAY, max(expected), cache_only=True,
+                          restore_empty_bars=False, **settings(path))
+    with closing(pool.source_data.sql_bars_cache.sl3base):
+        out = pool.OHLCV('BTCUSDT', '1h')
+        for field, chunks in zip(FIELDS, zip(*expected.values())):
+            np.testing.assert_array_equal(out.data[field], np.concatenate(chunks))
+        for source, symbol, tf in [('binance', 'ethusdt', Timeframe.t1h),
+                                   ('binance', 'btcusdt', Timeframe.t1d),
+                                   ('ccxt.binance', 'btcusdt', Timeframe.t1h)]:
+            row = pool.source_data.sql_bars_cache.load_day(source, symbol, tf, DAY)
+            assert row.is_empty() and np.isnan(row.close).all()
+        assert pool.source_data.sql_bars_cache.load_day('binance', 'ethusdt', Timeframe.t1h,
+                                                        DAY + np.timedelta64(1, 'D')) is None
+        with pytest.raises(LTIExceptionCacheMiss):
+            pool.OHLCV('missing', '1h')
+
+    after = digest(path)
+    prior = contents(path)
+    with closing(Sqlite3Cache(settings(path)).sl3base) as db:
+        assert dict(db.execute('SELECT * FROM config')) == TARGET
+    assert (digest(path), contents(path)) == (after, prior)
+    print(f'TASK113_MIGRATION v{version} -> 4.1 input={before} output={after} integrity=ok codecs=0,1,2,3')
+
+
+@pytest.mark.parametrize('codec,output', [('no', 0), ('gzip', 1), ('bz2', 2), ('lz4', 3), ('auto', 2)])
+@pytest.mark.parametrize('version', [None, 1, 2, 3])
+def test_cold_writer_and_reopened_reader_share_the_same_schema(tmp_path, monkeypatch, version, codec, output):
+    import datetime as dt
+    from live_trading_indicators import datasources
+    from live_trading_indicators import indicators_set
+
+    path = tmp_path / 'writer.db'
+    if version is not None:
+        fixture_database(path, version)
+    now = np.datetime64('2024-02-01T10:00', 'ms')
+    monkeypatch.setattr(datasources, '_utc_now', lambda: now)
+    monkeypatch.setattr(indicators_set, '_history_bounds_now', lambda: now)
+    stamp = dt.datetime(2024, 1, 15, tzinfo=dt.timezone.utc)
+    instant = int(stamp.timestamp() * 1000)
+    attempts = []
+
+    def candles(url, timeout):
+        from io import BytesIO
+
+        attempts.append(url)
+        assert 'symbol=ETHUSDT&interval=1d' in url
+        result = BytesIO(json.dumps([[instant, 5, 6, 3, 4, 0]]).encode())
+        result.headers = {'X-MBX-USED-WEIGHT-1M': '1'}
+        return result
+
+    monkeypatch.setattr('urllib.request.urlopen', candles)
+    sigma = dict(settings(path, codec), restore_empty_bars=False)
+    writer = lti.Indicators('binance', '2024-01-15', '2024-01-15', **sigma)
+    with closing(writer.source_data.sql_bars_cache.sl3base):
+        fresh = writer.OHLCV('ethusdt', '1d')
+        assert len(attempts) == 1
+    reader = lti.Indicators('binance', '2024-01-15', '2024-01-15', cache_only=True, **sigma)
+    with closing(reader.source_data.sql_bars_cache.sl3base) as db:
+        assert reader.OHLCV('ethusdt', '1d') == fresh
+        assert db.execute("SELECT compression_type FROM quotes WHERE symbol = 'ethusdt' AND timeframe = 86400000"
+                          ).fetchall() == [(output,)]
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize('version, revision', [(5, 0), (4, 2), (3, 1), (0, 0), ('bad', None)])
+def test_unsupported_format_preserves_every_byte(tmp_path, version, revision):
+    path = tmp_path / 'future.db'
+    fixture_database(path, version, revision)
+    before, previous = digest(path), contents(path)
+    with pytest.raises(LTIException, match='Unsupported'):
+        Sqlite3Cache(settings(path))
+    assert (digest(path), contents(path)) == (before, previous)
+    print(f'TASK113_UNSUPPORTED version={version} revision={revision} sha256={before}')
+
+
+@pytest.mark.parametrize('case', ['extension', 'foreign', 'duplicate', 'fractional', 'unknown-config', 'missing-table'])
+def test_unrecognized_databases_are_untouched(tmp_path, case):
+    path = tmp_path / 'unknown.db'
+    with closing(sqlite3.connect(path)) as db, db:
+        if case == 'extension':
+            db.execute(V1_QUOTES)
+            db.execute('ALTER TABLE quotes ADD COLUMN other_data TEXT')
+            db.execute("INSERT INTO quotes(source, symbol, timeframe, day, other_data) VALUES ('s','a',1,0,'keep')")
+        elif case == 'foreign':
+            db.execute('CREATE TABLE unrelated(value)')
+            db.execute("INSERT INTO unrelated VALUES ('keep')")
+        else:
+            db.execute(LEGACY_QUOTES)
+            db.execute('CREATE TABLE config(name TEXT NOT NULL, value)')
+            entries = {
+                'duplicate': [('version', '5'), ('version', '3')],
+                'fractional': [('version', 3.5)],
+                'unknown-config': [('version', '3'), ('future-option', 'keep')],
+                'missing-table': [('version', '4'), ('revision', '1')],
+            }
+            db.executemany('INSERT INTO config VALUES (?, ?)', entries[case])
+
+    before = digest(path), contents(path)
+    with pytest.raises(LTIException, match='Unsupported'):
+        Sqlite3Cache(settings(path))
+    assert (digest(path), contents(path)) == before
+
+
+def test_format_is_rechecked_after_acquiring_the_writer_lock(tmp_path):
+    from live_trading_indicators.datasources.sqlite_migrations import prepare_database
+
+    path = tmp_path / 'changed.db'
+    fixture_database(path, 3)
+    unknown = []
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        def intervene(statement):
+            if statement == 'BEGIN IMMEDIATE':
+                with closing(sqlite3.connect(path, isolation_level=None)) as peer:
+                    peer.execute("INSERT INTO config VALUES ('version', '5')")
+                unknown.append((digest(path), contents(path)))
+
+        db.set_trace_callback(intervene)
+        with pytest.raises(LTIException, match='duplicate'):
+            prepare_database(db)
+    assert unknown == [(digest(path), contents(path))]
+
+
+def test_legacy_repaired_rows_keep_values_without_proving_local_edges(tmp_path, monkeypatch):
+    from live_trading_indicators import indicators_set
+
+    path = tmp_path / 'restored.db'
+    now = np.datetime64('2024-02-20T12:15', 'ms')
+    monkeypatch.setattr(indicators_set, '_history_bounds_now', lambda: now)
+    times, *fields = columns(DAY, 0)
+    for prices in fields[:4]:
+        prices[22:] = fields[3][21]
+    fields[4][22:] = 0
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(LEGACY_QUOTES)
+        db.execute('CREATE TABLE config (name TEXT NOT NULL, value)')
+        db.execute("INSERT INTO config VALUES ('version', '3')")
+        db.execute('INSERT INTO quotes VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                   ('ccxt.binance', 'btc/usdt', 3600000, int(DAY.astype(np.int64)), 0,
+                    *(field.tobytes() for field in (times, *fields))))
+
+    local = lti.Indicators('ccxt.binance', times[22], times[23], cache_only=True, **settings(path))
+    with closing(local.source_data.sql_bars_cache.sl3base) as db:
+        before = digest(path), contents(path)
+        result = local.history_bounds('BTC/USDT', '1h')
+        assert (result.status, result.first_available_time, result.last_available_time) == ('unknown', None, None)
+        quotes = local.OHLCV('BTC/USDT', '1h')
+        for field, column in zip(FIELDS, (times, *fields)):
+            np.testing.assert_array_equal(quotes.data[field], column[22:])
+        assert db.execute('SELECT * FROM quote_origins').fetchall() == []
+        assert (digest(path), contents(path)) == before
+
+
+@pytest.mark.parametrize('version', [1, 2, 3])
+def test_migration_rolls_back_all_steps_when_config_write_fails(tmp_path, monkeypatch, version):
+    from live_trading_indicators.datasources import sqlite_migrations
+
+    path = tmp_path / 'rollback.db'
+    fixture_database(path, version)
+    before, previous = digest(path), contents(path)
+    prepare = sqlite_migrations._format
+
+    def stop_final_write(connection):
+        current = prepare(connection)
+        connection.set_authorizer(
+            lambda action, table, *_: sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_INSERT and table == 'config' else sqlite3.SQLITE_OK)
+        return current
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite_migrations, '_format', stop_final_write)
+        with pytest.raises(sqlite3.DatabaseError, match='not authorized'):
+            Sqlite3Cache(settings(path))
+    assert (digest(path), contents(path)) == (before, previous)
+    with closing(Sqlite3Cache(settings(path)).sl3base) as db:
+        assert dict(db.execute('SELECT * FROM config')) == TARGET
+    print(f'TASK113_ROLLBACK version={version} restored={before} retry={digest(path)}')
+
+
+WORKER = """
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+from support.network import NetworkGuard
+NetworkGuard().install()
+from live_trading_indicators.datasources.sqlite_cache import Sqlite3Cache
+import live_trading_indicators as lti
+
+assert Path(lti.__file__).resolve().is_relative_to(Path.cwd() / 'src')
+
+db, start, write, release, mode = map(Path, sys.argv[1:])
+connect = sqlite3.connect
+
+def instrumented(*args, **kwargs):
+    connection = connect(*args, **kwargs)
+    def trace(statement):
+        if statement == 'BEGIN IMMEDIATE':
+            start.write_text(str(os.getpid()))
+        if statement.lstrip().startswith('CREATE TABLE history_start'):
+            write.write_text(str(os.getpid()))
+        if statement.startswith("DELETE FROM config") and mode.name in ('interrupt', 'hold'):
+            write.with_suffix('.ready').write_text(str(os.getpid()))
+            deadline = time.monotonic() + 10
+            while not release.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+    connection.set_trace_callback(trace)
+    return connection
+
+sqlite3.connect = instrumented
+cache = Sqlite3Cache({'quotation_database': str(db), 'compression_type': 'auto'})
+print(os.getpid(), cache.get_config(), cache.sl3base.execute('PRAGMA integrity_check').fetchone(), flush=True)
+cache.sl3base.close()
+"""
+
+
+def start_worker(path, mode):
+    start, write, release = [path.with_name(f'{mode}.{kind}') for kind in ('start', 'write', 'release')]
+    argv = [sys.executable, '-u', '-c', WORKER, str(path), str(start), str(write), str(release), mode]
+    # Keep the tester's private environment and source path. Do not rely on an editable installation.
+    base = Path(__file__).resolve().parents[2]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (base / 'src', base / 'tests'))))
+    worker = subprocess.Popen(argv, cwd=base, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print('TASK113_CHILD ' + json.dumps({'pid': worker.pid, 'argv': argv}))
+    return worker, start, write, release
+
+
+def wait_file(path, worker):
+    deadline = time.monotonic() + 10
+    while not path.exists() and worker.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert path.exists(), (path, worker.poll())
+
+
+@pytest.mark.parametrize('version', [1, 2, 3])
+def test_interrupted_transaction_recovers_on_a_new_process(tmp_path, version):
+    path = tmp_path / 'interrupted.db'
+    fixture_database(path, version)
+    before, previous = digest(path), contents(path)
+    worker, start, write, _ = start_worker(path, 'interrupt')
+    try:
+        wait_file(write.with_suffix('.ready'), worker)
+        assert int(start.read_text()) == int(write.read_text()) == worker.pid
+        assert contents(path) == previous
+    finally:
+        worker.kill()
+        output, _ = worker.communicate(timeout=10)
+        if output:
+            print(output, end='')
+    assert worker.returncode != 0, output
+    assert contents(path) == previous
+    assert digest(path) == before
+
+    retry, _, retry_write, _ = start_worker(path, 'retry')
+    try:
+        output, _ = retry.communicate(timeout=10)
+    finally:
+        if retry.poll() is None:
+            retry.kill()
+            retry.communicate()
+    assert retry.returncode == 0 and retry_write.exists(), output
+    assert str(TARGET) in output and "('ok',)" in output
+    direct = tmp_path / 'direct.db'
+    fixture_database(direct, version)
+    with closing(Sqlite3Cache(settings(direct)).sl3base):
+        assert contents(path) == contents(direct)
+    print(f'TASK113_INTERRUPT version={version} killed={worker.pid}:{worker.returncode} '
+          f'old={before} retried={retry.pid}:{retry.returncode} new={digest(path)}')
+
+
+@pytest.mark.parametrize('version', [None, 1, 2, 3])
+def test_two_processes_serialize_creation_or_upgrade(tmp_path, version):
+    path = tmp_path / 'race.db'
+    if version is not None:
+        fixture_database(path, version)
+    first, first_start, first_write, release = start_worker(path, 'hold')
+    second = None
+    try:
+        wait_file(first_write.with_suffix('.ready'), first)
+        second, second_start, second_write, _ = start_worker(path, 'contender')
+        wait_file(second_start, second)
+        assert first.poll() is None and second.poll() is None
+        release.touch()
+        observed = []
+        for worker in (first, second):
+            output, _ = worker.communicate(timeout=10)
+            assert worker.returncode == 0 and str(TARGET) in output and "('ok',)" in output, output
+            observed.append(output.strip())
+        assert first_start.exists() and first_write.exists() and not second_write.exists()
+    finally:
+        for worker in (first, second):
+            if worker is not None and worker.poll() is None:
+                worker.kill()
+                worker.communicate()
+    print(f'TASK113_CONCURRENT from={version} writers=1 reports={observed} hash={digest(path)}')
+
+
+def test_v3_revision_step_does_not_read_or_rewrite_quotes(tmp_path):
+    from live_trading_indicators.datasources.sqlite_migrations import prepare_database
+
+    path = tmp_path / 'metadata-only.db'
+    fixture_database(path, 3)
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        initial = db.execute('PRAGMA page_count').fetchone()[0]
+        db.set_authorizer(
+            lambda action, table, *_: sqlite3.SQLITE_DENY
+            if table == 'quotes' and action in (sqlite3.SQLITE_READ, sqlite3.SQLITE_INSERT,
+                                                sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
+            else sqlite3.SQLITE_OK)
+        statements = []
+        db.set_trace_callback(statements.append)
+        prepare_database(db)
+        assert not any('VACUUM' in statement.upper() for statement in statements)
+        final = db.execute('PRAGMA page_count').fetchone()[0]
+        assert final - initial <= 4  # Three tables plus the history_start primary-key index.
+        print(f'TASK113_METADATA_ONLY initial_pages={initial} final_pages={final} quote_access=denied')

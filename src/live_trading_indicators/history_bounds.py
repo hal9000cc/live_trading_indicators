@@ -21,5 +21,10 @@ class HistoryBounds:
             if any(not isinstance(t, np.datetime64) or t.dtype != TIME_TYPE or np.isnat(t)
                    for t in (first, last)) or first > last:
                 raise ValueError('known history bounds require two ordered LTI timestamps')
+        elif self.status == 'partial':
+            label = first if last is None else last
+            if ((first is not None and last is not None) or not isinstance(label, np.datetime64)
+                    or label.dtype != TIME_TYPE or np.isnat(label)):
+                raise ValueError('partial history bounds require exactly one LTI timestamp')
         elif self.status not in ('unknown', 'empty') or first is not None or last is not None:
             raise ValueError('unknown or empty history bounds require two None values')

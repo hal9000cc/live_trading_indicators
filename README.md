@@ -178,16 +178,32 @@ Now *ohlcv* contains quotes in *numpy array* (*ohlcv.time*, *ohlcv.open*, *ohlcv
 ```python
 pool = lti.Indicators('ccxt.binance', '2024-02-01', '2024-02-29')
 bounds = pool.history_bounds('BTC/USDT', '1h')
-if bounds.status == 'known':
-    print(bounds.first_available_time, bounds.last_available_time)
+cached = pool.history_bounds('BTC/USDT', '1h', cache_only=True)
+fresh = pool.history_bounds('BTC/USDT', '1h', refresh=True)
+
+local = lti.Indicators('ccxt.binance', '2024-02-01', '2024-02-29', cache_only=True)
+# Requires quotes for the requested days in this pool's quotation_database.
+bars = local.OHLCV('BTC/USDT', '1h')
 ```
 
-`history_bounds` returns the first and last proven candle openings as UTC
-`numpy.datetime64[ms]` values. Both values are `None` for `empty` (proven
-absence) and `unknown` (insufficient evidence). The method uses the original
-pool dates, with an inclusive end. With no dates it probes all available
-history. Set `with_incomplete_bar=True` to include the current candle when
-observed. The method leaves the OHLCV window and quote cache untouched.
+`history_bounds` uses the constructor's original interval, including the end,
+and reports candle opening times as UTC `numpy.datetime64[ms]` values.
+With no dates, the interval is the entire history available at the time of
+the call. Set `with_incomplete_bar=True` to include an observed current candle.
+
+| Status | Opening times |
+| --- | --- |
+| `known` | Both proven. They coincide for a single candle. |
+| `partial` (cache only) | One proven opening. The other is `None`. |
+| `empty` | Both `None`. The entire interval is proven empty. |
+| `unknown` | Both `None`. The available evidence is insufficient. |
+
+A verified global start is shared by pools using the same quotation database
+and source series. It has no expiration. Use `refresh=True` to check against
+the source again. A transport failure still raises, and reliable contradictory
+evidence invalidates a saved start. The right edge is checked independently.
+The method leaves the OHLCV window and quote rows untouched.
+
 Generic CCXT bounds use normalized `fetch_ohlcv` results and count
 `exchange.fetch` calls against the strategy budget. Source errors remain
 visible. An explicit selector that conflicts with the requested instrument,
@@ -197,6 +213,16 @@ The capabilities checker reports measurements for its tested control windows,
 instrument, timeframe and CCXT version. Review evidence for wider ranges before
 updating the table.
 See the [proof rules and smoke checks](https://github.com/hal9000cc/live_trading_indicators/blob/main/docs/testing/history-bounds.md).
+
+Use `cache_only=True` at construction to disable exchange access for the entire
+pool, including OHLCV, indicators and market metadata. A method-level
+`cache_only=True` applies only to that bounds call. Either local setting
+conflicts with `refresh=True`. A missing local quotation day raises
+`LTIExceptionCacheMiss`. For OHLCV, `exc.details.reason` is `cache_miss`.
+CCXT parameters that can change the series or time grid prevent sharing the
+default quotation cache for those requests. Third-party adapters with
+`exchange_params` bypass shared quotes because the adapter defines the meaning
+of those parameters.
 
 ### Export in pandas dataframe
 
@@ -1031,7 +1057,7 @@ For manually constructed LTI exceptions, `details` defaults to `None`.
 
 | Attribute | Meaning |
 | --- | --- |
-| `reason` | One of `outside_work_period`, `before_source_limit`, `after_current_time`, `no_data`, `incomplete_coverage`, `read_failed`, or `unknown`. |
+| `reason` | One of `outside_work_period`, `before_source_limit`, `after_current_time`, `no_data`, `incomplete_coverage`, `cache_miss`, `read_failed`, or `unknown`. |
 | `side` | `left`, `right`, or `both` when the failure has an identified side. |
 | `requested_start`, `requested_end` | The parsed interval of this call, including mode defaults, before load expansion, clipping, or combining flex windows. |
 | `boundary_kind` | `work_period`, `source_limit`, `current_time`, or `available_history` when confirmed. |
@@ -1039,7 +1065,9 @@ For manually constructed LTI exceptions, `details` defaults to `None`.
 | `observed_first`, `observed_last` | Opening times of the first and last confirmed bars in the request window for the requested timeframe. |
 
 Dates are UTC `numpy.datetime64[ms]` values. Unknown fields are `None`.
-`no_data` means the source confirmed the entire requested window was empty.
+`no_data` means the entire requested window was proven empty. For a window
+before a verified start, `known_start` gives that opening and `boundary_kind`
+is `available_history`. `cache_miss` signals missing data in a cache-only pool.
 An ambiguous empty page can give `unknown`. Observed edges can include
 genuine zero-volume bars and can have gaps between them. They exclude
 filled rows and cache entries whose origin cannot be verified. Providing
@@ -1109,6 +1137,9 @@ the binance module is equivalent to the 'binance' string: the same configuration
 datasource id and quote cache are used. A third-party module must provide
 *get_source(config, datasource_id, exchange_params)* and is identified by its full import
 name, so same-named modules from different packages keep separate persistent cache keys.
+Symbols for third-party modules are case-sensitive in the cache. Existing cache rows
+with folded symbol names cannot identify the original spelling, so the exact series
+may need to be loaded again before cache-only use.
 The built-in ccxt adapter is parametrized by the exchange, so it is addressed only by a
 string such as *ccxt.bybit*; passing the bare ccxt module raises *LTIExceptionBadDatasource*
 with this hint.
@@ -1152,6 +1183,8 @@ indicators = lti.Indicators(
 )
 ```
 ### Settings
+#### cache_only
+Read from the local quotation database without contacting the source. Default: False.
 #### cache_folder
 Directory for additional quotation data. Legacy per-day block files that used to be stored here are no longer read or written; quotes are stored only in the database set by `quotation_database`.
 #### log_folder

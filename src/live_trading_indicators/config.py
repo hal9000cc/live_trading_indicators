@@ -15,6 +15,7 @@ def config_get_default():
     home_folder = get_home_folder()
 
     return {
+        'cache_only': False,
         'cache_folder': path.join(home_folder, 'data', 'timeframe_data'),
         'sources_folder': path.join(home_folder, 'data', 'sources'),
         'log_folder': path.join(home_folder, 'logs'),

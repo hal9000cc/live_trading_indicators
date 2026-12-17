@@ -1,31 +1,17 @@
 # Available history bounds
 
-`Indicators.history_bounds(symbol, timeframe)` uses the pool's original dates
-and a single UTC timestamp for the call. `known` contains two opening times as
-`numpy.datetime64[ms]`. `empty` means proven absence, and `unknown` means
-insufficient evidence. Both time fields are `None` for the latter two states.
+`Indicators.history_bounds(symbol, timeframe, *, cache_only=False, refresh=False)`
+uses the pool's original dates and a single UTC timestamp. The end is inclusive.
+Opening times are `numpy.datetime64[ms]`.
+
+| Status | Evidence | Returned openings |
+| --- | --- | --- |
+| `known` | Both edges | First and last, equal for a single candle |
+| `partial` | One edge in cache-only mode | The proven opening and `None` for the other edge |
+| `empty` | Proven absence across the interval | Two `None` values |
+| `unknown` | Insufficient evidence | Two `None` values |
+
 Source exceptions and argument errors remain exceptions.
-
-## Trust model
-
-The library proves bounds only from what a public API answered for the exact
-series being asked about. It never infers availability from route names,
-documented retention pages or internal knowledge of an endpoint.
-
-For generic CCXT sources an unambiguous request trusts the normalized
-`fetch_ohlcv` result of the concrete exchange. The probe hands CCXT the symbol,
-timeframe, left edge, page size and the caller's own untouched parameters; the
-exchange builds its wire window itself. Generic probes work across exchanges
-with `fetch_ohlcv` and judge the normalized candles. Each returned row must pass the candle rules below,
-and only openings inside the examined window witness an edge.
-
-This trust has one visible consequence: on a right-aligned route whose page
-anchor is derived from `since + limit`, a single-candle probe of a dense series
-can be answered by the neighbouring opening outside the window. Such a row is
-rejected, so a bounded point probe on a dense right-aligned endpoint stays
-`unknown` even though the candle exists. A window whose edges are separated by
-a gap, or a route whose page includes the examined opening, proves normally.
-Ordinary `OHLCV` loading is unaffected.
 
 ## Establishing bounds
 
@@ -173,14 +159,45 @@ complete endpoint periods.
 
 ## Caching
 
-The in-memory cache of a proven global left boundary lasts one UTC hour
-and is bound to the source instance, market, instrument, source timeframe
-and requested timeframe. The right boundary requires a fresh response.
-On direct Bybit Spot, a valid earlier trade candle from the same source
-series revokes the cached boundary, including through ordinary OHLCV loading.
-An accepted source row revokes the boundary before any request to fill a
-missing prefix, including when that request times out. The next bounds
-call must prove the start and right edge independently.
+A proven global start is stored in the quotation database and has no TTL.
+The key includes the source, market, instrument and native candle timeframe.
+Weekly and calendar results share the daily proof. The first daily opening is
+a candidate for an aggregate opening. Fixed and global flex bounds still
+require the period's first and final daily candles. Custom or ambiguous CCXT
+series do not share the stored Spot proof. A refresh bypasses the saved start.
+Reliable contrary evidence invalidates the record and a failed refresh
+propagates the source error. The right edge requires independent evidence on
+every call.
+
+In cache-only mode, a verified start can prove the left edge or that the
+selected interval predates all quotes. Local raw candles can prove edges by
+matching the requested openings. Filled OHLCV rows and candles outside the
+interval give no evidence of an edge in that interval. An earlier valid source
+candle can invalidate a stored global start without proving a replacement.
+Older cached days with unknown provenance remain readable as OHLCV and
+cannot establish edges or contradict a global start. A cache-only pool skips
+adapter initialization and uses local quotes for OHLCV and nested indicator
+reads. A cache miss raises
+`LTIExceptionCacheMiss` and leaves the quotation table unchanged. A method-level
+local flag applies only to that history call. An effective local flag and
+`refresh=True` are incompatible.
+
+Quotes are shared only when the cache key identifies the series. In particular,
+third-party modules with parameters bypass the shared quotation cache. For a
+third-party module without parameters, the cache uses the qualified module name
+and exact symbol spelling. Legacy folded symbol keys remain in SQLite and cannot
+supply data for an exact external symbol.
+
+An OHLCV window ending strictly before a verified start completes without
+source requests. An earlier valid opening received during an in-flight read
+revokes a contradictory start, including one saved by another pool. This
+happens before any follow-up request for the missing page prefix.
+
+CCXT quote keys distinguish unified Spot and derivative symbols. Requested
+native IDs are resolved in their market context and saved lazily in
+`symbol_aliases`. A loaded catalogue takes precedence. Unresolved old native-ID
+quote rows remain in the database with their keys and values intact.
+Binance Spot through CCXT treats `timeZone='0'` as the default UTC series.
 
 Bybit's backward traversal stops searching left once the exact lower timestamp
 has been confirmed in the current call. The remaining budget checks the tail.
@@ -192,6 +209,34 @@ first broad page returns candles 47 and 46. If the tail response does not confir
 Official protocols: [Binance Spot](https://developers.binance.com/en/docs/products/spot/rest-api),
 [Bybit Kline](https://bybit-exchange.github.io/docs/v5/market/kline) and
 [Bybit Instruments](https://bybit-exchange.github.io/docs/v5/market/instrument).
+
+## SQLite version 4, revision 1
+
+The quotation database stores `version=4` and `revision=1` in `config`.
+The `history_start` table has the composite key `(source, symbol, timeframe)`.
+`timeframe` is the native duration in milliseconds, and `first_time` and
+`checked_at` are UTC integer milliseconds. An absent row means the start has
+yet to be proven. The `quote_origins` table uses the quotation day key
+`(source, symbol, timeframe, day)` and records which newly inserted raw days
+can supply source observations. The marker is committed with the winning
+quotation insert. Both tables start empty and the v3 upgrade neither reads
+nor rewrites `quotes`. They occupy three initial SQLite pages including the
+history-start primary-key index. The v3 writer lock covers the schema and
+format metadata updates. Upgrades from v1 and v2 also perform the existing quote
+transformations. All required steps and the final format pair commit together
+under one writer lock.
+
+Run the local API and migration checks with temporary databases and the default
+network guard.
+
+```bash
+python -m pytest -q tests/history_bounds tests/core/test_cache_only.py
+python -m pytest -q tests/core/test_sqlite_migrations.py
+```
+
+The migration suite checks fresh creation, v1/v2/v3 upgrades, codec and key
+preservation, current-format reopening, rollback, process interruption and
+retry, simultaneous opens, and rejection of future formats.
 
 ## Commands
 

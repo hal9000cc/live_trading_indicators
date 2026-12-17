@@ -143,6 +143,11 @@ class LTIExceptionEmptyBarData(LTIException):
         super().__init__('Empty bar data')
 
 
+class LTIExceptionCacheMiss(LTIException):
+    def __init__(self, symbol, timeframe, day):
+        super().__init__(f'Local quotation cache is missing {symbol} {timeframe} data for {day} UTC')
+
+
 class LTIExceptionBadTimeframeValue(LTIException):
     def __init__(self, value):
         self.value = value

@@ -287,7 +287,7 @@ def test_bybit_binary_search_refuses_one_past_the_formula_limit(utc_clock, monke
     assert state['revealed']
     # The last allowed fetch completed and one past the limit never started.
     assert len(klines) == limit, klines
-    assert pool.source_data.online_source._history_left._entries == {}
+    assert pool.source_data.sql_bars_cache.sl3base.execute('SELECT * FROM history_start').fetchall() == []
 
 
 @pytest.mark.parametrize('pages,status', [(16, 'known'), (17, 'unknown')])
@@ -353,4 +353,4 @@ def test_bybit_global_shares_binary_budget_from_first_page(ccxt_wire, utc_clock,
     edges = (first, right) if status == 'known' else ()
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), status, *edges)
     assert seen[0] == 'lookup' and len(seen) == count
-    assert bool(source._history_left._entries) == (status == 'known')
+    assert bool(pool.source_data.sql_bars_cache.sl3base.execute('SELECT * FROM history_start').fetchall()) == (status == 'known')

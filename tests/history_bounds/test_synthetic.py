@@ -51,15 +51,18 @@ def test_filled_final_bucket_is_not_evidence(
     assert_bounds(pool.history_bounds('btcusdt', timeframe), 'known', first, first)
 
 
-def test_weekly_and_monthly_bounds_keep_distinct_series_keys(binance_wire, utc_clock):
+def test_weekly_and_monthly_bounds_share_native_daily_proof(binance_wire, utc_clock):
     utc_clock.value = '2024-03-05T12:30'
     binance_wire.put('spot', 'BTCUSDT', '1d', [candle(day) for day in np.arange(
         np.datetime64('2024-01-01'), np.datetime64('2024-03-04'))])
     pool = lti.Indicators('binance')
     assert_bounds(pool.history_bounds('btcusdt', '1w'), 'known', '2024-01-01', '2024-02-26')
+    # The next synthetic query may inspect its own edge periods, but the
+    # native daily start must not be discovered again.
     before = len(binance_wire.queries)
     assert_bounds(pool.history_bounds('btcusdt', '1M'), 'known', '2024-01-01', '2024-02-01')
-    monthly_cold = len(binance_wire.queries) - before
-    before = len(binance_wire.queries)
-    assert_bounds(pool.history_bounds('btcusdt', '1M'), 'known', '2024-01-01', '2024-02-01')
-    assert 0 < len(binance_wire.queries) - before < monthly_cold
+    fresh = binance_wire.queries[before:]
+    assert fresh and all(query.timeframe == '1d' and query.start != 0 for query in fresh)
+    with pool.source_data.sql_bars_cache.sl3base as db:
+        assert db.execute('SELECT timeframe, count(*) FROM history_start GROUP BY timeframe').fetchall() == [
+            (86400000, 1)]

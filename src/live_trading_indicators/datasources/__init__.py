@@ -1,10 +1,12 @@
 import logging
+import sqlite3
 from typing import NamedTuple, Optional
 from ..exceptions import *
 from ..exceptions import _ohlcv_request
-from .online_source import _SourceRead, _valid_times
+from .online_source import _SourceRead, _valid_times, strict_times
 from .sqlite_cache import Sqlite3Cache
 from .history_bounds import UNKNOWN, HistoryBounds
+from .history_start import HistoryStart, alias_symbol, binance_history_symbol, ccxt_unified_symbol, local_bounds
 from ..indicator_data import *
 from ..constants import PRICE_TYPE, VOLUME_TYPE, ONE_DAY, ONE_MILLISECOND
 
@@ -36,6 +38,13 @@ class SourceData:
         #self.request_trys = int(self.config['request_trys'])
 
         self.online_source = online_source
+        self.local_source_limit = None
+        self.cache_only = config.get('cache_only', False)
+        self.ambiguous_parameters = False
+        self.quote_identity_known = True
+        self.ccxt = False
+        self.alias_context = ''
+        self.explicit_binance_utc = False
         self.datasource_id = datasource_id
 
         self.count_datasource_get = 0
@@ -43,6 +52,81 @@ class SourceData:
         self.count_file_load = 0
 
         self.sql_bars_cache = Sqlite3Cache(self.config)
+
+    def resolve_symbol(self, symbol, *, local, bounds=False):
+        if not self.ccxt or ccxt_unified_symbol(symbol) or not isinstance(symbol, str):
+            return symbol
+        adapter = self.online_source
+        if adapter is not None:
+            return adapter.resolve_alias(symbol, self.sql_bars_cache, local=local, bounds=bounds)
+        candidates = self.sql_bars_cache.read_symbol_alias(self.datasource_id, self.alias_context, symbol)
+        return alias_symbol(symbol, candidates, bounds=bounds)
+
+    def history_key(self, symbol, timeframe):
+        if not self.can_read_local_quotes(symbol):
+            return None
+        if self.datasource_id == 'binance':
+            symbol = binance_history_symbol(symbol)
+        elif self.ccxt and not ccxt_unified_symbol(symbol):
+            return None
+        return None if symbol is None else (self.datasource_id, symbol, timeframe)
+
+    def history_proof(self, symbol, timeframe, observed_at, refresh=False):
+        return HistoryStart(self.sql_bars_cache, self.history_key(symbol, timeframe), observed_at, refresh)
+
+    def can_read_local_quotes(self, symbol):
+        if self.explicit_binance_utc and (not ccxt_unified_symbol(symbol) or ':' in symbol):
+            return False
+        return self.quote_identity_known and not self.ambiguous_parameters
+
+    @property
+    def source_limit(self):
+        return self.local_source_limit if self.online_source is None else self.online_source.history_start
+
+    def observed_day_times(self, symbol, timeframe, date):
+        return self.sql_bars_cache.observed_times(self.datasource_id, symbol, timeframe, date)
+
+    def check_source_limit(self, symbol, begin):
+        limit = self.source_limit
+        if limit is not None and begin < limit:
+            error = LTIExceptionBadTimeParameter(f'A very early date for {self.datasource_id}: {begin}')
+            request = _ohlcv_request(self, symbol)
+            if request is not None:
+                request.annotate(error, 'before_source_limit', 'left', 'source_limit', known_start=limit)
+            raise error
+
+    def reject_before_history_start(self, proof, symbol, end):
+        floor = proof.first
+        if floor is not None and end < floor:
+            error = LTIExceptionEmptyBarData()
+            request = _ohlcv_request(self, symbol)
+            if request is not None:
+                request.annotate(error, 'no_data', boundary_kind='available_history', known_start=floor)
+            raise error
+
+    def validate_local_symbol(self, symbol):
+        if self.datasource_id == 'binance':
+            from .binance import BinanceSource
+            BinanceSource.symbol_decode(symbol)
+
+    def local_history_bounds(self, proof, symbol, timeframe, begin, end, *, days, retained):
+        self.validate_local_symbol(symbol)
+        if not self.can_read_local_quotes(symbol):
+            return UNKNOWN
+
+        def has_bar(label):
+            for labels in retained:
+                index = np.searchsorted(labels, label)
+                if index < len(labels) and labels[index] == label:
+                    return True
+            date = label.astype('datetime64[D]')
+            if date not in days:
+                days[date] = self.observed_day_times(symbol, timeframe, date)
+            labels = days[date]
+            index = np.searchsorted(labels, label)
+            return index < len(labels) and labels[index] == label
+
+        return local_bounds(proof.first, begin, end, has_bar)
 
     def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
         operation = getattr(self.online_source, 'history_bounds', None)
@@ -54,14 +138,14 @@ class SourceData:
         except (AttributeError, TypeError, ValueError):
             return UNKNOWN
         if result.status != 'known':
-            return result
+            return result if result.status != 'partial' else UNKNOWN
         first, last = result.first_available_time, result.last_available_time
         if (timeframe.begin_of_tf(first) != first or timeframe.begin_of_tf(last) != last
                 or (time_begin is not None and first < time_begin) or last > time_end):
             return UNKNOWN
         return result
 
-    def save_to_cache_verified(self, symbol, timeframe, bar_data, day_date, now=None):
+    def save_to_cache_verified(self, symbol, timeframe, bar_data, day_date, now=None, *, proof=None):
 
         if bar_data.is_incomplete_day:
             return False
@@ -76,17 +160,29 @@ class SourceData:
             if (np.datetime64(now, 'D') - day_date).astype(np.int64) < DAYS_WAIT_FOR_ENTIRE:
                 return False
 
-        self.sql_bars_cache.save_day(self.datasource_id, symbol, timeframe, day_date, bar_data)
+        if self.can_read_local_quotes(symbol) and vars(bar_data).get('cacheable', True):
+            labels = vars(bar_data).get('source_labels', ())
+            source_observed = len(labels) > 0 and np.array_equal(
+                labels, strict_times(timeframe, bar_data.time, bar_data.open, bar_data.high,
+                                     bar_data.low, bar_data.close, bar_data.volume))
+            self.sql_bars_cache.save_day(self.datasource_id, symbol, timeframe, day_date, bar_data,
+                                         source_observed=source_observed, proof=proof)
         return True
 
-    def save_live_day(self, date, day, now, live_days, retry_days):
-        if self.save_to_cache_verified(day.symbol, day.timeframe, day, date, now):
+    def save_live_day(self, date, day, now, live_days, retry_days, proof=None):
+        if proof is None:
+            proof = self.history_proof(day.symbol, day.timeframe, now)
+            proof.check((day,))
+        if self.save_to_cache_verified(day.symbol, day.timeframe, day, date, now, proof=proof):
             live_days[date] = day
             retry_days.pop(date)
+            return True
+        return False
 
     def bars_of_day_from_cache(self, symbol, timeframe, day_date):
 
-        bar_data = self.sql_bars_cache.load_day(self.datasource_id, symbol, timeframe, day_date)
+        bar_data = (self.sql_bars_cache.load_day(self.datasource_id, symbol, timeframe, day_date)
+                    if self.can_read_local_quotes(symbol) else None)
 
         if bar_data is not None:
             self.count_file_load += 1
@@ -94,31 +190,28 @@ class SourceData:
         return bar_data
 
     def bars_online_request_with_grow(self, symbol, timeframe, query_time_start, query_time_end, day_for_grow,
-                                      source_read=None):
+                                      source_read):
 
         logging.debug(f'bars_online_request_with_grow {symbol} {timeframe!s} {query_time_start} {query_time_end}')
         grow = day_for_grow is not None and day_for_grow.time[0] == query_time_start
         if grow:
             query_time_start = day_for_grow.time[-1]
 
-        if source_read is None:
-            bars_data = self.online_source.bars_online_request(symbol, timeframe, query_time_start, query_time_end)
-        else:
-            bars_data = source_read.run(query_time_start, query_time_end)
-
+        bars_data = source_read.run(query_time_start, query_time_end)
         if bars_data is not None:
             self.count_datasource_bars_get += len(bars_data[0])
+        source_labels = source_read.observed_times(bars_data, query_time_end)
         if grow:
             old = (day_for_grow.time, day_for_grow.open, day_for_grow.high,
                    day_for_grow.low, day_for_grow.close, day_for_grow.volume)
             if bars_data is None:
-                return old
+                return old, source_labels
             assert day_for_grow.time[-1] == bars_data[0][0]
-            return tuple(np.hstack((previous[:-1], bars_data[i])) for i, previous in enumerate(old))
-        return bars_data
+            return tuple(np.hstack((previous[:-1], bars_data[i])) for i, previous in enumerate(old)), source_labels
+        return bars_data, source_labels
 
     def download_days(self, symbol, timeframe, date_start, date_end, day_for_grow, live_now=None, time_end=None,
-                      *, live_days=None, retry_days=None, day_updates=None):
+                      *, live_days=None, retry_days=None, day_updates=None, proof=None):
         assert date_start.dtype.name == 'datetime64[D]'
         assert date_end.dtype.name == 'datetime64[D]'
 
@@ -147,6 +240,15 @@ class SourceData:
             else:
                 grid_start = None
 
+        if proof is None:
+            proof = self.history_proof(symbol, timeframe, now if live_now is None else live_now)
+            proof.check()
+        floor = proof.first
+        if floor is not None:
+            query_time_start = max(query_time_start, floor)
+            if grid_start is not None and grid_start < floor:
+                grid_start = None
+
         if query_time_start > query_time_end:
             return []
 
@@ -157,12 +259,27 @@ class SourceData:
             next_tick = query_time_end + ONE_MILLISECOND
             if time_end < live_now or timeframe.begin_of_tf(next_tick) != next_tick:
                 request_end = next_tick
-        source_read = None if request is None else _SourceRead(self.online_source, request, symbol, timeframe)
-        bars_data = self.bars_online_request_with_grow(symbol, timeframe, query_time_start, request_end,
-                                                      day_for_grow, source_read)
+        source_read = _SourceRead(self.online_source, request, symbol, timeframe, proof, query_time_end)
+        try:
+            bars_data, labels = self.bars_online_request_with_grow(symbol, timeframe, query_time_start, request_end,
+                                                          day_for_grow, source_read)
+        except Exception as error:
+            labels = source_read.observed_times(None, min(query_time_end, proof.observed_at))
+            if len(labels):
+                proof.observe(labels[0])
+                try:
+                    proof.save(publish=False)
+                except sqlite3.Error as cache_error:
+                    error.add_note(f'Could not invalidate the cached history start: {cache_error}')
+            raise
+
+        labels = labels[labels <= min(query_time_end, proof.observed_at)]
+        if len(labels):
+            proof.observe(labels[0])
 
         downloaded_days = []
         ready_to_save = []
+        saved = False
         day_date = date_start
         while day_date <= date_end:
 
@@ -208,19 +325,33 @@ class SourceData:
                 if live_now is not None:
                     self.discard_invalid_live_rows(day_data)
                 day_data.check_day_data(symbol, timeframe, day_date, grid_start=day_grid_start)
-                if source_read is not None:
-                    source_read.accept_day(day_data, query_time_end)
+                source_read.accept_day(day_data, query_time_end)
+
+            left, right = np.searchsorted(labels, (time_start_day, time_end_day))
+            day_data.source_labels = np.intersect1d(
+                labels[left:right], strict_times(timeframe, day_data.time, day_data.open, day_data.high,
+                                     day_data.low, day_data.close, day_data.volume))
+            day_data.cacheable = source_read.cacheable
 
             accepted = live_days.get(day_date) if live_days is not None else None
             retry = retry_days.get(day_date) if retry_days is not None else None
             previous = accepted if retry is None else retry.day
             if previous is not None:
-                day_data = day_data.merge_live_day(previous)
+                day_data = self.merge_live_observations(day_data, previous)
                 if request is not None:
                     self.observe_live_day(request, day_data)
 
             if retry_days is None:
-                self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now)
+                saved |= self.save_to_cache_verified(symbol, timeframe, day_data, day_date, live_now,
+                                                     proof=proof) and day_data.cacheable
+                if day_for_grow is not None and day_for_grow.time[0] == query_time_start and day_date == date_start:
+                    # Only new observations can certify the mixed day for SQLite.
+                    retained = vars(day_for_grow).get('source_labels')
+                    if retained is not None:
+                        if source_read.has_rows:
+                            retained = retained[retained < source_read.start]
+                        day_data.source_labels = np.union1d(
+                            np.intersect1d(retained, day_data.time), day_data.source_labels)
             else:
                 self.stage_live_day(day_date, day_data, accepted, live_now, retry_days, day_updates)
                 if not is_incomplete_day and day_data.is_entire():
@@ -235,7 +366,10 @@ class SourceData:
         # A write can fail on any day. Keep the acquired closed rows of the whole
         # portion available for retry before attempting the first write.
         for date, day in ready_to_save:
-            self.save_live_day(date, day, live_now, live_days, retry_days)
+            saved |= self.save_live_day(date, day, live_now, live_days, retry_days, proof) and day.cacheable
+
+        if not saved and len(labels):
+            proof.save(publish=False)
 
         self.count_datasource_get += 1
         return downloaded_days
@@ -254,6 +388,26 @@ class SourceData:
     def observe_live_day(request, day):
         request.observe(day.timeframe, _valid_times(day.time, day.open, day.high, day.low, day.close, day.volume))
 
+    @staticmethod
+    def merge_live_observations(day, previous):
+        merged = day.merge_live_day(previous)
+        replaced = day.time[~np.isnan(day.close)]
+        previous_labels = vars(previous).get('source_labels')
+        merged.source_labels = day.source_labels
+        if previous_labels is not None:
+            retained = np.setdiff1d(previous_labels, replaced, assume_unique=True)
+            merged.source_labels = np.union1d(day.source_labels, np.intersect1d(merged.time, retained))
+        merged.cacheable = day.cacheable and vars(previous).get('cacheable', True)
+        return merged
+
+    @staticmethod
+    def closed_live_prefix(day, now):
+        prefix = day.closed_prefix(now)
+        if prefix is not None:
+            prefix.source_labels = day.source_labels[day.source_labels <= prefix.end_bar_time]
+            prefix.cacheable = day.cacheable
+        return prefix
+
     def stage_live_day(self, date, day, accepted, now, retry_days, day_updates):
         # Accepted gaps before the overlap stay fixed. Gaps introduced by this
         # read remain eligible for retry even when valid quotes follow them.
@@ -261,7 +415,7 @@ class SourceData:
         start = np.searchsorted(day.time, first)
         missing = day.time[start:][np.isnan(day.close[start:])]
         retry_start = missing[0] if len(missing) else None
-        closed = day.closed_prefix(now) if day.is_incomplete_day else day
+        closed = self.closed_live_prefix(day, now) if day.is_incomplete_day else day
         if retry_start is None and day.is_incomplete_day and closed is not None:
             retry_start = closed.end_bar_time
 
@@ -272,7 +426,7 @@ class SourceData:
             retry_start = day.end_bar_time
         if closed is not None:
             retry_days[date] = _LiveRetry(closed, retry_start)
-        day_updates[date] = day.closed_prefix(now) if missing_overlap and not day.is_incomplete_day else closed
+        day_updates[date] = self.closed_live_prefix(day, now) if missing_overlap and not day.is_incomplete_day else closed
 
     @staticmethod
     def append_series_from_day_data(day_data, series):
@@ -285,7 +439,8 @@ class SourceData:
         td_volume.append(day_data.volume)
 
     def download_days_to_series(self, symbol, timeframe, date_start, date_end, day_for_grow, series,
-                                live_now=None, time_end=None, *, live_days=None, retry_days=None, day_updates=None):
+                                live_now=None, time_end=None, *, live_days=None, retry_days=None,
+                                day_updates=None, proof=None, observed_chunks=None):
         assert date_start.dtype == 'datetime64[D]'
         assert date_end.dtype == 'datetime64[D]'
 
@@ -297,7 +452,7 @@ class SourceData:
             try:
                 downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
                                                      live_now, time_end, live_days=live_days, retry_days=retry_days,
-                                                     day_updates=day_updates)
+                                                     day_updates=day_updates, proof=proof)
             except (LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
                 raise
             except Exception as error:
@@ -307,30 +462,40 @@ class SourceData:
             date_from = date_to + ONE_DAY
             for downloaded_day_data in downloaded_days:
                 self.append_series_from_day_data(downloaded_day_data, series)
+                if observed_chunks is not None and len(downloaded_day_data.source_labels):
+                    observed_chunks.append(downloaded_day_data.source_labels)
                 if downloaded_day_data.is_incomplete_day:
                     return True
 
         return False
 
     def get_bar_data(self, symbol, timeframe, time_begin, time_end, day_for_grow=None, live_now=None,
-                     *, live_days=None, retry_days=None, day_updates=None):
+                     *, live_days=None, retry_days=None, day_updates=None, retained=()):
         assert time_begin is not None
         assert time_end is not None
         assert live_now is not None or time_begin <= time_end
 
+        if time_begin > time_end:
+            return self.assemble_series(symbol, timeframe, ([], [], [], [], [], []), True)
+
         request = _ohlcv_request(self, symbol)
-        if time_begin < self.online_source.history_start:
-            error = LTIExceptionBadTimeParameter(f'A very early date for {self.datasource_id}: {time_begin}')
-            if request is not None:
-                request.annotate(error, 'before_source_limit', 'left', 'source_limit',
-                                 known_start=self.online_source.history_start)
-            raise error
+        self.check_source_limit(symbol, time_begin)
+        proof = self.history_proof(symbol, timeframe, live_now if live_now is not None else _utc_now())
+        proof.check(() if live_days is None else live_days.values(),
+                    () if retry_days is None else (retry.day for retry in retry_days.values()), retained=retained)
+        floor = proof.first
+
+        self.reject_before_history_start(proof, symbol, time_end)
+
+        if self.cache_only:
+            return self.get_local_bar_data(symbol, timeframe, time_begin, time_end, live_now, floor)
 
         series = [], [], [], [], [], []
         date_end = time_end.astype('datetime64[D]')
-        day_date = time_begin.astype('datetime64[D]')
+        day_date = self.append_proven_prefix(series, timeframe, time_begin, floor)
 
         is_live = live_now is not None
+        observed_chunks = None if is_live else []
         live_day = live_now.astype('datetime64[D]') if is_live else None
         start_day_for_download = None
         while day_date <= date_end:
@@ -343,7 +508,7 @@ class SourceData:
                         if retry.start is None:
                             day_data = retry.day
                             if day_data.is_entire():
-                                self.save_live_day(day_date, day_data, live_now, live_days, retry_days)
+                                self.save_live_day(day_date, day_data, live_now, live_days, retry_days, proof)
                             day_updates[day_date] = day_data
                             if request is not None:
                                 self.observe_live_day(request, day_data)
@@ -369,7 +534,9 @@ class SourceData:
                 last_day_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
                                                                       day_date - ONE_DAY, day_for_grow, series,
                                                                       live_now, time_end, live_days=live_days,
-                                                                      retry_days=retry_days, day_updates=day_updates)
+                                                                      retry_days=retry_days,
+                                                                      day_updates=day_updates, proof=proof,
+                                                                      observed_chunks=observed_chunks)
                 assert not last_day_is_incomplete
                 start_day_for_download = None
 
@@ -380,7 +547,8 @@ class SourceData:
             tail_is_incomplete = self.download_days_to_series(symbol, timeframe, start_day_for_download,
                                                               day_date - ONE_DAY, day_for_grow, series,
                                                               live_now, time_end, live_days=live_days,
-                                                              retry_days=retry_days, day_updates=day_updates)
+                                                              retry_days=retry_days, day_updates=day_updates,
+                                                              proof=proof, observed_chunks=observed_chunks)
             is_live = is_live or tail_is_incomplete
 
         if not series[0] and not is_live:
@@ -391,6 +559,45 @@ class SourceData:
                                  known_end=request.clock_time)
             raise error
 
+        out = self.assemble_series(symbol, timeframe, series, is_live)
+        if observed_chunks:
+            out.source_labels = np.concatenate(observed_chunks)
+        return out
+
+    def get_local_bar_data(self, symbol, timeframe, begin, end, live_now, floor):
+        series = [], [], [], [], [], []
+        day = self.append_proven_prefix(series, timeframe, begin, floor)
+        last_day = end.astype('datetime64[D]')
+        while day <= last_day:
+            data = self.bars_of_day_from_cache(symbol, timeframe, day)
+            if data is None:
+                error = LTIExceptionCacheMiss(symbol, timeframe, day)
+                request = _ohlcv_request(self, symbol)
+                if request is not None:
+                    request.annotate(error, 'cache_miss')
+                raise error
+            self.append_series_from_day_data(data, series)
+            day += ONE_DAY
+
+        return self.assemble_series(symbol, timeframe, series, live_now is not None)
+
+    @staticmethod
+    def append_proven_prefix(series, timeframe, begin, floor):
+        start = begin.astype('datetime64[D]')
+        if floor is None or floor <= begin:
+            return start
+
+        first_data_day = floor.astype('datetime64[D]')
+        if first_data_day > start:
+            # Preserve the requested grid and gap policy without reading or writing absent days.
+            times = np.arange(start.astype(TIME_TYPE), first_data_day.astype(TIME_TYPE), timeframe.timedelta64())
+            series[0].append(times)
+            for column in series[1:5]:
+                column.append(np.full(len(times), UNKNOWN_PRICE, dtype=PRICE_TYPE))
+            series[5].append(np.zeros(len(times), dtype=VOLUME_TYPE))
+        return first_data_day
+
+    def assemble_series(self, symbol, timeframe, series, is_live):
         fields = ('time', 'open', 'high', 'low', 'close', 'volume')
         types = (TIME_TYPE, PRICE_TYPE, PRICE_TYPE, PRICE_TYPE, PRICE_TYPE, VOLUME_TYPE)
         columns = {

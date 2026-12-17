@@ -130,7 +130,7 @@ def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch, utc_cl
         assert reader.execute('SELECT source, symbol, day FROM quotes').fetchall() == [
             ('ccxt.bitget', 'eth/usdt', int(day.astype('int64'))),
         ]
-    readback = cache.load_day('ccxt.bitget', 'eth/usdt', lti.Timeframe.t1h, day)
+    readback = cache.load_day('ccxt.bitget', 'ETH/USDT', lti.Timeframe.t1h, day)
     slots = np.searchsorted(readback.time, bounds.first_available_time), np.searchsorted(
         readback.time, bounds.last_available_time)
     assert list(readback.close[list(slots)]) == [float(raw[0][4]), float(raw[-1][4])]

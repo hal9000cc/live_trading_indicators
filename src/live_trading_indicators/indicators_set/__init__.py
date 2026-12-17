@@ -1,6 +1,7 @@
 import logging
 import logging.config
 import importlib
+import sqlite3
 from types import ModuleType
 from enum import Enum
 from abc import ABC, abstractmethod
@@ -14,6 +15,8 @@ from ..indicator_data import OHLCV_data
 from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE, TIME_UNITS_IN_ONE_SECOND, ONE_DAY, ONE_MILLISECOND
 from ..period_validation import check_declared_windows
 from ..datasources.history_bounds import EMPTY, MILLISECOND, UNKNOWN, known
+from ..datasources.history_start import active_history_start, alias_market_context, quote_parameters_are_ambiguous
+from ..history_bounds import HistoryBounds
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +71,12 @@ class Indicators:
 
         self.config = config_load()
         self.config.update(config_mod)
+        self._cache_only = self.config['cache_only']
 
         self.indicators = {}
         self.cache = {}
         self._live_days = {}
+        self._exact_symbols = False
 
         self.with_incomplete_bar = with_incomplete_bar
 
@@ -220,9 +225,28 @@ class Indicators:
     def init_online_source(self, datasource_module, datasource_id, exchange_params, time_begin, time_end):
 
         self.datasource_id = datasource_id
-        online_source = datasource_module.get_source(self.config, datasource_id, exchange_params)
-        self.datasource_name = online_source.datasource_name()
+        local = self._cache_only
+        builtin = datasource_module.__name__.startswith(f'{datasources.__name__}.')
+        ambiguous = quote_parameters_are_ambiguous(datasource_id, exchange_params, builtin=builtin)
+        online_source = None if local else datasource_module.get_source(self.config, datasource_id, exchange_params)
+        self.datasource_name = datasource_id if local else online_source.datasource_name()
         self.source_data = datasources.SourceData(online_source, datasource_id, self.config)
+        ccxt_source = builtin and datasource_id.startswith('ccxt.')
+        self._exact_symbols = not builtin or ccxt_source
+        self.source_data.ccxt = ccxt_source
+        if ccxt_source:
+            self.source_data.alias_context = alias_market_context(exchange_params or {})
+        self.source_data.explicit_binance_utc = (
+            ccxt_source and datasource_id == 'ccxt.binance' and (exchange_params or {}).get('timeZone') == '0')
+        self.source_data.sql_bars_cache.exact_symbols = not builtin
+        self.source_data.sql_bars_cache.ccxt_symbols = ccxt_source
+        self.source_data.ambiguous_parameters = ambiguous
+        self.source_data.quote_identity_known = builtin or not (
+            datasource_id == 'binance' or datasource_id.startswith('ccxt.'))
+        if local and builtin:
+            source_limit = getattr(datasource_module, 'HISTORY_START', None)
+            if source_limit is not None:
+                self.source_data.local_source_limit = np.datetime64(source_limit, TIME_TYPE_UNIT)
 
         self.time_begin = cast_time(time_begin)
         self.time_end = cast_time(time_end, True)
@@ -243,8 +267,16 @@ class Indicators:
             else:
                 raise LTIExceptionBadTimeParameter(self.time_begin)
 
-    def history_bounds(self, symbol, timeframe):
-        """Return the proven opening-time bounds of the constructor's range."""
+    def history_bounds(self, symbol, timeframe, *, cache_only=False, refresh=False):
+        """Return proven opening times for the constructor's original interval.
+
+        A cache-only call may return a single proven edge. Refresh requires
+        an online pool and bypasses any previously stored start.
+        """
+        local = self._cache_only or cache_only
+        if local and refresh:
+            raise LTIExceptionBadParameterValue('cache_only and refresh cannot be combined')
+
         timeframe = Timeframe.cast(timeframe)
         if not isinstance(symbol, str) or not symbol.strip():
             raise LTIExceptionBadParameterValue('Expected a nonempty symbol string')
@@ -262,16 +294,111 @@ class Indicators:
 
         observation_end = observed_at if self.with_incomplete_bar else timeframe.begin_of_tf(observed_at) - MILLISECOND
         selected_end = observation_end if end is None else min(end, observation_end)
-        if begin is not None and timeframe.begin_of_tf(begin) > timeframe.begin_of_tf(selected_end):
-            return EMPTY
-
         synthetic = timeframe.is_calendar or timeframe > Timeframe.t1d
         source_tf = Timeframe.t1d if synthetic else timeframe
+
+        resolved = self.source_data.resolve_symbol(symbol, local=True, bounds=True)
+        if resolved is None and local:
+            return UNKNOWN
+        if resolved is not None:
+            symbol = resolved
+
+        proof = self.source_data.history_proof(symbol, source_tf, observed_at, refresh)
+        self._check_history_proof(proof, symbol, source_tf, invalidate=local)
+        if begin is not None and timeframe.begin_of_tf(begin) > timeframe.begin_of_tf(selected_end):
+            if not local:
+                proof.save(publish=False)
+            return EMPTY
+
+        if local:
+            days = {}
+            retained = tuple(self._retained_source_labels(symbol, source_tf))
+            if self.indicators_mode == IndicatorsMode.live:
+                accepted, _ = self._live_days.get(self._live_key(symbol, source_tf), ({}, {}))
+                retained += tuple(vars(day)['source_labels'] for day in accepted.values()
+                                  if day is not None and 'source_labels' in vars(day))
+
+            def query(left, right):
+                return self.source_data.local_history_bounds(proof, symbol, source_tf, left, right,
+                                                             days=days, retained=retained)
+
+            if synthetic:
+                if self.indicators_mode == IndicatorsMode.live:
+                    return self._local_live_synthetic_bounds(proof, symbol, timeframe, begin, selected_end, retained)
+                return self._local_synthetic_history_bounds(query, timeframe, begin, selected_end)
+            return self._query_history_bounds(query, timeframe, begin, end, selected_end, synthetic)
 
         def query(left, right):
             return self.source_data.history_bounds(symbol, source_tf, left, right,
                                                    observed_at=observed_at, series=timeframe)
 
+        token = active_history_start.set((self.source_data.online_source, symbol, source_tf, proof))
+        try:
+            result = self._query_history_bounds(query, timeframe, begin, end, selected_end, synthetic)
+        except Exception as error:
+            try:
+                proof.save(publish=False)
+            except sqlite3.Error as cache_error:
+                error.add_note(f'Could not invalidate the cached history start: {cache_error}')
+            raise
+        finally:
+            active_history_start.reset(token)
+        proof.save()
+        return UNKNOWN if proof.contradicted else result
+
+    def _check_history_proof(self, proof, symbol, timeframe, *, invalidate=True):
+        accepted, retry = self._live_days.get(self._live_key(symbol, timeframe), ({}, {}))
+        proof.check(accepted.values(), (state.day for state in retry.values()),
+                    retained=self._retained_source_labels(symbol, timeframe), invalidate=invalidate)
+
+    def _retained_source_labels(self, symbol, timeframe):
+        symbol, timeframe = self._live_key(symbol, timeframe)
+        for key, result in self.cache.items():
+            if key[:3] == ('OHLCV', symbol, timeframe) and 'source_labels' in vars(result):
+                yield result.source_labels
+
+    def _live_key(self, symbol, timeframe):
+        return symbol if self._exact_symbols else symbol.lower(), timeframe
+
+    def _local_live_synthetic_bounds(self, proof, symbol, timeframe, begin, end, retained):
+        self.source_data.validate_local_symbol(symbol)
+        if not self.source_data.can_read_local_quotes(symbol):
+            return UNKNOWN
+        floor = proof.first
+        limit = self.source_data.source_limit
+        if (floor is not None and floor > end) or (limit is not None and limit > end):
+            return EMPTY
+
+        first = timeframe.begin_of_tf(begin)
+        if floor is not None:
+            first = max(first, timeframe.begin_of_tf(floor))
+        if limit is not None:
+            first = max(first, timeframe.begin_of_tf(limit))
+        last = timeframe.begin_of_tf(end)
+
+        def period_exists(label):
+            left = label if limit is None else max(label, limit)
+            right = min(end, timeframe.next_bar_time(label) - ONE_MILLISECOND)
+            if floor is not None and left <= floor <= right:
+                return True
+            for labels in retained:
+                index = np.searchsorted(labels, left)
+                if index < len(labels) and labels[index] <= right:
+                    return True
+            key = self.datasource_id, symbol, Timeframe.t1d
+            return self.source_data.sql_bars_cache.first_observation(key, left, right) is not None
+
+        if first > last:
+            return EMPTY
+        left_proven = period_exists(first)
+        right_proven = left_proven if first == last else period_exists(last)
+        if left_proven and right_proven:
+            return known(first, last)
+        if left_proven or right_proven:
+            return HistoryBounds('partial', first if left_proven else None, last if right_proven else None)
+        return UNKNOWN
+
+    def _query_history_bounds(self, query, timeframe, begin, end, selected_end, synthetic):
         if not synthetic:
             return query(None if begin is None else timeframe.begin_of_tf(begin),
                          timeframe.begin_of_tf(selected_end))
@@ -288,6 +415,39 @@ class Indicators:
 
         return self._fixed_synthetic_history_bounds(query, timeframe, Timeframe.t1d.begin_of_tf(begin),
                                                     Timeframe.t1d.begin_of_tf(selected_end))
+
+    @staticmethod
+    def _local_synthetic_history_bounds(query, timeframe, begin, end):
+        right = Timeframe.t1d.begin_of_tf(end)
+        left = None if begin is None else timeframe.begin_of_tf(begin)
+        if begin is not None and left < Timeframe.t1d.begin_of_tf(begin):
+            left = timeframe.next_bar_time(left)
+
+        last_period = timeframe.begin_of_tf(right)
+        if timeframe.next_bar_time(last_period) - ONE_DAY > right:
+            right = last_period - ONE_DAY
+        if left is not None and left > right:
+            return EMPTY
+
+        daily = query(left, right)
+        first, last = daily.first_available_time, daily.last_available_time
+        if first is not None:
+            label = timeframe.begin_of_tf(first)
+            if label < first:
+                label = timeframe.next_bar_time(label)
+            final_day = timeframe.next_bar_time(label) - ONE_DAY
+            if final_day > right:
+                return EMPTY
+            first = label if query(label, final_day) == known(label, final_day) else None
+        if last is not None:
+            label = timeframe.begin_of_tf(last)
+            last = label if query(label, last) == known(label, last) else None
+
+        if first is not None and last is not None:
+            return known(first, last)
+        if first is not None or last is not None:
+            return HistoryBounds('partial', first, last)
+        return daily if daily.status == 'empty' else UNKNOWN
 
     @staticmethod
     def _fixed_synthetic_history_bounds(query, timeframe, begin, end):
@@ -448,11 +608,11 @@ class Indicators:
         return indicator_proxy
 
     def get_out_from_cache(self, indicator, symbols, timeframe, kwargs):
-        key = self.key_from_args(indicator, symbols, timeframe, kwargs)
+        key = self.key_from_args(indicator, symbols, timeframe, kwargs, exact=self._exact_symbols)
         return self.cache.get(key)
 
     def put_out_to_cache(self, indicator, symbols, timeframe, kwargs, out):
-        key = self.key_from_args(indicator, symbols, timeframe, kwargs)
+        key = self.key_from_args(indicator, symbols, timeframe, kwargs, exact=self._exact_symbols)
         self.cache[key] = out
 
     def get_indicator_out_valid(self, indicator_name, symbols, timeframe, indicator_kwargs, time_begin, time_end):
@@ -495,24 +655,31 @@ class Indicators:
 
         time_begin_slice = time_begin
         if self.indicators_mode != IndicatorsMode.live and self.indicators_mode != IndicatorsMode.offline:
-
-            if timeframe.next_bar_time(out_valid.time[-1]) < time_end:
-                if not timeframe.is_calendar and timeframe.value <= TIME_UNITS_IN_ONE_DAY:
-                    raise self._coverage_period_error(indicator_name, symbols, timeframe, 'right')
-                else:
-                    if out_valid.time[-1] < timeframe.prev_bar_time(time_end):
-                        raise self._coverage_period_error(indicator_name, symbols, timeframe, 'right')
-
-            if time_begin < out_valid.time[0]:
-                if not timeframe.is_calendar and timeframe.value <= TIME_UNITS_IN_ONE_DAY:
-                    raise self._coverage_period_error(indicator_name, symbols, timeframe, 'left')
-                else:
-                    if timeframe.next_bar_time(time_begin) < out_valid.time[0]:
-                        raise self._coverage_period_error(indicator_name, symbols, timeframe, 'left')
-                    else:
-                        time_begin_slice = timeframe.next_bar_time(time_begin)
+            time_begin_slice = self._coverage_start(indicator_name, symbols, timeframe, time_begin, time_end,
+                                                    out_valid.time[0], out_valid.time[-1])
 
         return out_valid[time_begin_slice: timeframe.next_bar_time(time_end)]
+
+    def _coverage_start(self, indicator_name, symbols, timeframe, begin, end, first, last):
+        native = not timeframe.is_calendar and timeframe <= Timeframe.t1d
+        if timeframe.next_bar_time(last) < end and (native or last < timeframe.prev_bar_time(end)):
+            raise self._coverage_period_error(indicator_name, symbols, timeframe, 'right')
+        if begin < first:
+            if native or timeframe.next_bar_time(begin) < first:
+                raise self._coverage_period_error(indicator_name, symbols, timeframe, 'left')
+            return timeframe.next_bar_time(begin)
+        return begin
+
+    def _check_fixed_ohlcv_window(self, symbol, timeframe, source_tf, begin, end):
+        first = self.time_begin.astype('datetime64[D]').astype(TIME_TYPE)
+        stop = (self.time_end.astype('datetime64[D]') + ONE_DAY).astype(TIME_TYPE)
+        if timeframe == source_tf:
+            last = stop - timeframe.timedelta64()
+        else:
+            aligned = timeframe.begin_of_tf(first)
+            first = aligned if aligned == first else timeframe.next_bar_time(aligned)
+            last = timeframe.prev_bar_time(stop)
+        self._coverage_start('OHLCV', symbol, timeframe, begin, end, first, last)
 
     def _coverage_period_error(self, indicator_name, symbol, timeframe, side):
         error = LTIExceptionOutOfThePeriod()
@@ -543,8 +710,30 @@ class Indicators:
 
         use_time_begin, use_time_end = self.check_call_time_intervals(time_begin, time_end, timeframe)
         request = _ohlcv_request(self, symbols)
+        if self.indicators_mode != IndicatorsMode.offline and use_time_begin <= use_time_end:
+            resolved = self.source_data.resolve_symbol(symbols, local=self._cache_only)
+            if resolved is None:
+                error = LTIExceptionCacheMiss(symbols, timeframe, use_time_begin.astype('datetime64[D]'))
+                if request is not None:
+                    request.annotate(error, 'cache_miss')
+                raise error
+            symbols = resolved
+            if request is not None:
+                request.symbol = resolved
         if request is not None and indicator_name == 'OHLCV' and request.timeframe == timeframe:
             request.start, request.end = use_time_begin, use_time_end
+            if self.indicators_mode != IndicatorsMode.offline and use_time_begin <= use_time_end:
+                source_tf = Timeframe.t1d if timeframe.is_calendar or timeframe > Timeframe.t1d else timeframe
+                proof = self.source_data.history_proof(symbols, source_tf, _history_bounds_now())
+                right = source_tf.begin_of_tf(use_time_end)
+                if proof.first is not None:
+                    self._check_history_proof(proof, symbols, source_tf)
+                    if proof.first is not None and right < proof.first:
+                        if self.indicators_mode == IndicatorsMode.fixed:
+                            self._check_fixed_ohlcv_window(symbols, timeframe, source_tf, use_time_begin, use_time_end)
+                        if self.indicators_mode != IndicatorsMode.live:
+                            self.source_data.check_source_limit(symbols, self.time_begin.astype('datetime64[D]'))
+                        self.source_data.reject_before_history_start(proof, symbols, right)
 
         return self.get_indicator_out_raw(indicator_name, indicator_module, symbols, timeframe, indicator_kwargs, use_time_begin, use_time_end)
 
@@ -588,9 +777,9 @@ class Indicators:
                 self._live_days.pop(key)
 
     @staticmethod
-    def key_from_args(indicator, symbols, timeframe, kwargs):
+    def key_from_args(indicator, symbols, timeframe, kwargs, *, exact=False):
         return (indicator,
-                symbols.lower() if isinstance(symbols, str) else symbols,
+                symbols.lower() if isinstance(symbols, str) and not exact else symbols,
                 timeframe,
                 tuple(kwargs.items()))
 
@@ -611,27 +800,37 @@ class Indicators:
 
         time_start_d = np.datetime64(self.time_begin, 'D')
         time_end = timeframe.begin_of_tf(self.time_end)
+        retained = self._retained_source_labels(symbol, timeframe)
+        empty_labels = np.empty(0, dtype=TIME_TYPE)
 
         if bar_for_grow is None or len(bar_for_grow) < 2:
-            bar_data = self.source_data.get_bar_data(symbol, timeframe, time_start_d, time_end)
+            bar_data = self.source_data.get_bar_data(symbol, timeframe, time_start_d, time_end, retained=retained)
         else:
 
             time_start_last_day_d = np.datetime64(bar_for_grow.time[-1], 'D')
             time_start_last_day = np.datetime64(time_start_last_day_d, TIME_TYPE_UNIT)
+            old_labels = vars(bar_for_grow).get('source_labels', empty_labels)
+            last_day = bar_for_grow[time_start_last_day:]
+            last_day.source_labels = old_labels[old_labels >= time_start_last_day]
 
             new_day_data = self.source_data.get_bar_data(symbol, timeframe,
                                                          time_start_last_day_d, time_end,
-                                                         bar_for_grow[time_start_last_day:])
+                                                         last_day, retained=retained)
 
             if bar_for_grow.time[0] == time_start_last_day:
                 bar_data = new_day_data
             else:
                 bar_data = bar_for_grow[:time_start_last_day] + new_day_data
+                bar_data.source_labels = np.concatenate((old_labels[old_labels < time_start_last_day],
+                                                        vars(new_day_data).get('source_labels', empty_labels)))
 
+        labels = vars(bar_data).get('source_labels', empty_labels)
         if bar_data.is_live:
             step = timeframe.timedelta64()
             time_end = bar_data.time[-1] + (step if self.with_incomplete_bar else -ONE_MILLISECOND)
             bar_data = bar_data[: time_end + step]
+        if len(labels) and len(bar_data):
+            bar_data.source_labels = labels[labels <= bar_data.end_bar_time]
 
         bar_data.close[bar_data.close == 0] = np.nan  # for old version compatibility
         self.check_bar_data(bar_data)
@@ -643,16 +842,21 @@ class Indicators:
 
     def get_bar_data_live(self, symbol, source_timeframe, output_timeframe, *, restore_empty_bars=True):
 
-        history_start = self.source_data.online_source.history_start
-        time_start = max(self.time_begin.astype('datetime64[D]'), history_start)
-        if source_timeframe != output_timeframe:
+        history_start = self.source_data.source_limit
+        if source_timeframe == output_timeframe:
+            time_start = self.time_begin.astype('datetime64[D]')
+            if history_start is not None:
+                time_start = max(time_start, history_start)
+        else:
             # A label denotes the whole aggregate, even when the pool starts inside it.
-            first_day = history_start.astype('datetime64[D]')
-            if first_day < history_start:
-                first_day += ONE_DAY
-            time_start = max(output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]'), first_day)
+            time_start = output_timeframe.begin_of_tf(self.time_begin).astype('datetime64[D]')
+            if history_start is not None:
+                first_day = history_start.astype('datetime64[D]')
+                if first_day < history_start:
+                    first_day += ONE_DAY
+                time_start = max(time_start, first_day)
         time_end = self.live_time_end(output_timeframe)
-        key = (symbol.lower(), source_timeframe)
+        key = self._live_key(symbol, source_timeframe)
         live_days, retry_days = self._live_days.setdefault(key, ({}, {}))
         day_updates = {}
         bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
@@ -660,6 +864,8 @@ class Indicators:
                                                  day_updates=day_updates)
 
         current_start = source_timeframe.begin_of_tf(self.time_end)
+        if self.source_data.cache_only:
+            bar_data = bar_data[:int(np.searchsorted(bar_data.time, time_end, side='right'))]
         bar_data.close[bar_data.close == 0] = np.nan  # for old version compatibility
         if bar_data.end_bar_time == current_start and np.isnan(bar_data.close[-1]):
             bar_data = bar_data[:-1]

@@ -28,6 +28,7 @@ class MarketTape:
     rows: dict = field(default_factory=dict)
     queries: list = field(default_factory=list)
     metadata_queries: list = field(default_factory=list)
+    transport_attempts: list = field(default_factory=list)
     response_override: object = None
 
     def page(self, query, reverse=False):

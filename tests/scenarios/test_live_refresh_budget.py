@@ -609,14 +609,14 @@ def reject_readonly_write(pool, read, monkeypatch, database, fail_date, persiste
     save = cache.save_day
     caught = []
 
-    def save_with_fault(source, symbol, timeframe, date, day):
+    def save_with_fault(source, symbol, timeframe, date, day, **kwargs):
         if date == fail_date.astype("datetime64[D]"):
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as observer:
                 saved = observer.execute("SELECT day FROM quotes ORDER BY day").fetchall()
             assert saved == [(int(date.astype("datetime64[D]").astype(int)),) for date in persisted_dates]
             connection.execute("PRAGMA query_only=ON")
         try:
-            return save(source, symbol, timeframe, date, day)
+            return save(source, symbol, timeframe, date, day, **kwargs)
         except sqlite3.OperationalError as error:
             caught.append((error, error.args, error.__cause__, error.__context__))
             raise

@@ -622,16 +622,13 @@ def test_explicit_compression_stores_the_documented_bytes(tmp_path, compression,
 
 
 def test_database_version_conversion_v1_and_v2_reach_the_current_version(tmp_path):
+    from .test_sqlite_migrations import LEGACY_QUOTES, V1_QUOTES
+
     for version, stored_symbol in ((1, 'ETHUSDT'), (2, 'BTCUSDT')):
         db = tmp_path / f'v{version}' / 'quotes.db'
         db.parent.mkdir(parents=True)
         with closing(sqlite3.connect(db)) as connection:
-            connection.execute("""
-                CREATE TABLE quotes (
-                    source TEXT NOT NULL, symbol TEXT NOT NULL, timeframe INTEGER NOT NULL,
-                    day INTEGER NOT NULL, compression_type INT, time BLOB, open BLOB,
-                    high BLOB, low BLOB, close BLOB, volume BLOB,
-                    PRIMARY KEY(source, symbol, timeframe, day))""")
+            connection.execute(V1_QUOTES if version == 1 else LEGACY_QUOTES)
             if version >= 2:
                 connection.execute('CREATE TABLE config (name TEXT NOT NULL, value)')
                 connection.execute("INSERT INTO config(name, value) VALUES ('version', '2')")

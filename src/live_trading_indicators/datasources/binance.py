@@ -7,7 +7,9 @@ import numpy as np
 import logging
 import time as time_module
 from .online_source import OnlineSource
-from .history_bounds import GlobalLeftCache, Probe, binance_spot_bounds
+from .history_bounds import Probe, binance_spot_bounds
+from .history_start import current_history_start
+from .online_source import strict_times
 from ..constants import (TIME_TYPE, TIME_TYPE_UNIT, PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_DAY,
                          TIME_UNITS_IN_ONE_SECOND, ONE_MILLISECOND)
 from ..exceptions import *
@@ -41,7 +43,6 @@ class BinanceSource(OnlineSource):
         self.config = config
         self.exchange_info_data = {}
         self.request_cache = {}
-        self._history_left = GlobalLeftCache()
         self.history_start = np.datetime64(HISTORY_START)
         self.request_trys = int(config['request_trys'])
         self.request_retry_delay = float(config['request_retry_delay'])
@@ -101,14 +102,15 @@ class BinanceSource(OnlineSource):
         return part_info['symbols'].get(symbol)
 
     def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
-        part, native_symbol = self.symbol_decode(symbol)
+        part, _ = self.symbol_decode(symbol)
         if part != 'spot':
             return super().history_bounds(symbol, timeframe, time_begin, time_end,
                                           observed_at=observed_at, series=series)
 
-        probe = Probe(lambda tf, start, end, limit: self._history_bounds_page(symbol, tf, start, end, limit))
-        key = (part, native_symbol, timeframe, series)
-        return binance_spot_bounds(probe, timeframe, time_begin, time_end, self._history_left, key, observed_at)
+        proof = current_history_start(self, symbol, timeframe, observed_at)
+        probe = Probe(lambda tf, start, end, limit: self._history_bounds_page(symbol, tf, start, end, limit),
+                      witness=lambda tf, first: proof.observe(first) if tf == timeframe else None)
+        return binance_spot_bounds(probe, timeframe, time_begin, time_end, proof)
 
     def _history_bounds_page(self, symbol, timeframe, start_ms, end_ms, limit):
         part, native_symbol = self.symbol_decode(symbol)
@@ -238,6 +240,11 @@ class BinanceSource(OnlineSource):
             volume.append(data[:, 5].astype(VOLUME_TYPE))
 
             if read is not None:
+                if all(type(row[0]) in (str, int) for row in online_bars_data):
+                    labels = strict_times(timeframe, time[-1], open[-1], high[-1], low[-1], close[-1], volume[-1])
+                    read.observed_pages.append(labels[(labels >= query_time_start) & (labels <= query_time_end)])
+                else:
+                    read.observed_pages.append(np.empty(0, dtype=TIME_TYPE))
                 rows = zip(time[-1], open[-1], high[-1], low[-1], close[-1], volume[-1])
                 read.pages.append((query_time_start, query_time_end, rows))
                 read.record_surveyed_page(query_time_start, query_time_end,

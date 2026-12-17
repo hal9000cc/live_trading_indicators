@@ -5,26 +5,34 @@ import numpy as np
 
 from ..constants import TIME_TYPE, TIME_UNITS_IN_ONE_DAY, ONE_MILLISECOND
 from ..exceptions import LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound
-from .history_bounds import Probe, UNKNOWN, exact_bounds
+from ..timeframe import Timeframe
+from .history_bounds import Probe, UNKNOWN, exact_bounds, valid_candle_time, valid_ohlcv
 
 
 _active_read = ContextVar('ohlcv_source_read', default=None)
 
 
-def _valid_times(time, open_, high, low, close, volume):
+def _valid_times(time, open_, high, low, close, volume, *, positive_low=False):
     # Nested fields can otherwise broadcast a two-dimensional mask over time.
     # Reject their shape so partial-page diagnostics can inspect scalar neighbours.
     if any(column.ndim != 1 or column.shape != time.shape
            for column in (time, open_, high, low, close, volume)):
         raise ValueError('OHLCV columns must be one-dimensional and equally sized')
-    valid = (np.isfinite(open_) & np.isfinite(high) & np.isfinite(low) & np.isfinite(close)
-             & np.isfinite(volume) & (open_ > 0) & (close > 0) & (volume >= 0)
-             & (high >= open_) & (high >= close) & (low <= open_) & (low <= close))
+    valid = valid_ohlcv(open_, high, low, close, volume, positive_low=positive_low)
     return time[valid & ~np.isnat(time)]
 
 
+def strict_times(timeframe, time, *values):
+    labels = _valid_times(time, *values, positive_low=True)
+    unique, counts = np.unique(time, return_counts=True)
+    labels = np.intersect1d(labels, unique[counts == 1])
+    if timeframe.is_calendar or timeframe == Timeframe.t1w:
+        return np.array([label for label in labels if timeframe.begin_of_tf(label) == label], dtype=TIME_TYPE)
+    return labels[labels.astype(np.int64) % timeframe.value == 0]
+
+
 class _SourceRead:
-    def __init__(self, adapter, request, symbol, timeframe):
+    def __init__(self, adapter, request, symbol, timeframe, proof=None, cutoff=None):
         self.adapter = adapter
         self.request = request
         self.symbol = symbol
@@ -32,6 +40,11 @@ class _SourceRead:
         self.pages = []
         self.empty_windows = []
         self.has_rows = False
+        self.observed_pages = []
+        self.cacheable = True
+        self.proof = proof
+        self.cutoff = cutoff
+        self.source_rows = None
 
     def run(self, start, end):
         self.start, self.end = start, end
@@ -42,12 +55,15 @@ class _SourceRead:
             raise
         except Exception as error:
             self.record_partial_pages()
-            self.request.annotate(error, 'read_failed')
+            if self.request is not None:
+                self.request.annotate(error, 'read_failed')
             raise
         finally:
             _active_read.reset(token)
         self.has_rows = bars is not None and len(bars[0]) > 0
         windows = None
+        if self.request is None:
+            return bars
         if self.timeframe == self.request.timeframe:
             windows = self.request.empty_windows
         elif self.timeframe == TIME_UNITS_IN_ONE_DAY:
@@ -58,6 +74,46 @@ class _SourceRead:
                 if left <= right:
                     windows.append((left, right))
         return bars
+
+    def record_source_rows(self, rows, begin, end, *, returned):
+        if self.source_rows is None:
+            self.source_rows = {}
+        decoded = {}
+        for row in rows:
+            opening = valid_candle_time(row, self.timeframe, begin, end)
+            if opening is None or row[0] not in returned:
+                continue
+            values = tuple(float(value) for value in row[1:6])
+            decoded[opening] = None if opening in decoded else values
+        for opening, values in decoded.items():
+            previous = self.source_rows.setdefault(opening, values)
+            if previous != values:
+                self.source_rows[opening] = None
+
+    def reconcile_start_before_prefix(self):
+        if self.proof is None or self.proof.key is None:
+            return
+        labels = self.observed_times(None, min(self.cutoff, self.proof.observed_at))
+        if len(labels):
+            self.proof.observe(labels[0])
+            self.proof.save(publish=False)
+
+    def observed_times(self, bars, cutoff):
+        if self.source_rows is not None:
+            labels = np.array(sorted(time for time, data in self.source_rows.items() if data is not None),
+                              dtype=TIME_TYPE)
+            if bars is not None:
+                labels = np.intersect1d(labels, strict_times(self.timeframe, *bars))
+        elif self.observed_pages:
+            labels, counts = np.unique(np.concatenate(self.observed_pages), return_counts=True)
+            labels = labels[counts == 1]
+            if bars is not None:
+                labels = np.intersect1d(labels, strict_times(self.timeframe, *bars))
+        elif bars is not None:
+            labels = strict_times(self.timeframe, *bars)
+        else:
+            return np.empty(0, dtype=TIME_TYPE)
+        return labels[(labels >= self.start) & (labels <= min(self.end, cutoff))]
 
     def record_surveyed_page(self, start, end, time, *values):
         # Only bounded pages whose capacity holds the entire grid can call this.
@@ -79,6 +135,8 @@ class _SourceRead:
 
     def record_partial_pages(self):
         # These pages reached the paginator before a later read failed.
+        if self.request is None:
+            return
         for page_start, page_end, rows in self.pages:
             rows = list(rows)
             try:
@@ -105,7 +163,7 @@ class _SourceRead:
             self.request.observe(self.timeframe, labels)
 
     def accept_day(self, day, cutoff):
-        if self.has_rows:
+        if self.has_rows and self.request is not None:
             labels = _valid_times(day.time, day.open, day.high, day.low, day.close, day.volume)
             self.request.observe(self.timeframe, labels[(labels >= self.start) & (labels <= cutoff)])
 

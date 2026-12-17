@@ -1,6 +1,6 @@
 """Regressions for active CCXT selectors and the Bybit prefix read."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 from copy import deepcopy
 
 import ccxt
@@ -11,12 +11,13 @@ import requests
 import live_trading_indicators as lti
 from live_trading_indicators.datasources.ccxt_capabilities import HISTORY_CAPABILITIES
 from live_trading_indicators.exceptions import LTIExceptionBadParameterValue
+from live_trading_indicators.timeframe import Timeframe
 
 from adapters.test_pagination_http import install_market
 
 from .assertions import assert_bounds
 from .test_budget import make_tape
-from .test_bybit_global import FIRST, RIGHT
+from .test_bybit_global import FIRST, RIGHT, quote_rows, stored_starts
 from .test_probe_page_bounds import recording_transport
 from .wire import candle, ms
 
@@ -25,7 +26,6 @@ def assert_conflict(pool, symbol, key, requested, supplied, calls):
     source = pool.source_data.online_source
     db = pool.source_data.sql_bars_cache.sl3base
     before = db.total_changes, list(db.iterdump())
-    floors = dict(source._history_left._entries)
     exchange = source.exchange
     params = deepcopy(source.exchange_params)
     client = deepcopy((exchange.options, exchange.markets, exchange.timeout))
@@ -36,7 +36,7 @@ def assert_conflict(pool, symbol, key, requested, supplied, calls):
     message = str(failure.value)
     assert f'{key}={supplied}' in message and f'requested {requested}' in message
     assert not calls
-    assert (db.total_changes, list(db.iterdump())) == before and source._history_left._entries == floors
+    assert (db.total_changes, list(db.iterdump())) == before
     assert source.exchange_params == params
     assert source.exchange is exchange and exchange.session is session and session.adapters == adapters
     assert (exchange.options, exchange.markets, exchange.timeout) == client
@@ -472,79 +472,126 @@ def test_unparseable_numeric_selector(tmp_path, exchange_id, key, value):
 
 @pytest.mark.parametrize('witness', [
     'same-series', 'invalid', 'other-symbol', 'other-timeframe', 'invalid-first', 'valid-first',
+    'disputed', 'earlier-floor',
 ])
 def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock, tmp_path, witness):
     tape = ccxt_wire['bybit']
     old_rows = [candle(FIRST), candle(RIGHT)]
-    tape.put('spot', 'BTCUSDT', '1h', old_rows)
     base_symbol = 'BTC/USDT'
-    symbol = 'ETH/USDT' if witness == 'other-symbol' else base_symbol
     native_id = 'ETHUSDT' if witness == 'other-symbol' else 'BTCUSDT'
+    symbol = 'ETH/USDT' if witness == 'other-symbol' else base_symbol
     timeframe = '2h' if witness == 'other-timeframe' else '1h'
-    early = '2022-01-01T06:00' if timeframe == '2h' else '2022-01-01T07:00'
+    early = '2022-08-03T12:00' if timeframe == '2h' else '2022-08-03T13:00'
     step = 7_200_000 if timeframe == '2h' else 3_600_000
+    floor = '2022-08-02T13:00' if witness == 'earlier-floor' else FIRST
+    proof_rows = [candle(floor), candle(RIGHT)]
     row = candle(early, -1 if witness == 'invalid' else 0)
-    volumes = {'invalid-first': [-1, 0], 'valid-first': [0, -1]}.get(witness)
-    refutes = witness == 'same-series' or volumes is not None
+    volumes = {'invalid-first': [-1, 0], 'valid-first': [0, -1], 'disputed': [0, 7]}.get(witness)
+    refutes = witness in ('same-series', 'invalid-first', 'valid-first')
+    timeout = requests.ConnectTimeout('ordinary prefix unavailable')
+    database = str(tmp_path / 'shared.sqlite')
+    events = []
+    queries = []
+    with ExitStack() as stack:
+        def make_pool(**kwargs):
+            pool = lti.Indicators('ccxt.bybit', request_trys=1, quotation_database=database, **kwargs)
+            stack.enter_context(closing(pool.source_data.sql_bars_cache.sl3base))
+            if pool.source_data.online_source is not None:
+                stack.enter_context(closing(pool.source_data.online_source.exchange))
+            return pool
 
-    traces = []
-    for seeded in (False, True):
-        tape.put('spot', 'BTCUSDT', '1h', old_rows)
-        pool = lti.Indicators('ccxt.bybit', request_trys=1,
-                              quotation_database=str(tmp_path / f'{seeded}.sqlite'))
-        source = pool.source_data.online_source
-        exchange = source.exchange
-        entries = source._history_left._entries
-        db = pool.source_data.sql_bars_cache.sl3base
-        with closing(db), closing(exchange):
-            if seeded:
-                assert_bounds(pool.history_bounds(base_symbol, '1h'), 'known', FIRST, RIGHT)
-                assert entries
-            original = exchange.session.get_adapter('https://api.bybit.com')
-            # The tape serves equal openings in reverse insertion order on Bybit.
-            rows = [candle(early, volume) for volume in reversed(volumes)] if volumes else [row]
-            tape.put('spot', native_id, timeframe, rows)
-            before = list(db.iterdump()), db.total_changes
-            queries = []
-            at_prefix = []
+        reader = make_pool()
+        writer = make_pool()
+        exchange = reader.source_data.online_source.exchange
+        original = exchange.session.get_adapter('https://api.bybit.com')
+        database_connection = writer.source_data.sql_bars_cache.sl3base
+        database_connection.execute(
+            "INSERT INTO quotes VALUES ('ccxt.bybit', 'unrelated/market', 3600000, 19207, 0, ?,?,?,?,?,?)",
+            tuple(bytes([field]) for field in range(6)))
+        before = quote_rows(reader)
+        assert len(before) == 1
+        assert not stored_starts(reader)
+        rows = [candle(early, volume) for volume in reversed(volumes)] if volumes else [row]
+        expected = [] if refutes else [(ms(floor),)]
 
-            def respond(path, query):
-                queries.append(query)
-                if len(queries) == 2:
-                    assert int(query['end']) == ms(early) - step
-                    at_prefix.append(bool(entries))
-                    raise requests.ConnectTimeout('ordinary prefix unavailable')
+        def respond(path, query):
+            queries.append(query)
+            if len(queries) == 1:
+                events.append('reader-page-sent')
+                tape.put('spot', 'BTCUSDT', '1h', proof_rows)
+                assert_bounds(writer.history_bounds(base_symbol, '1h'), 'known', floor, RIGHT)
+                assert stored_starts(reader) == [(ms(floor),)]
+                events.append('writer-confirmed')
+                tape.put('spot', native_id, timeframe, rows)
                 result = original.respond(path, query)
                 assert int(result['result']['list'][0][0]) == ms(early)
                 if volumes:
                     assert [int(item[5]) for item in result['result']['list']] == volumes
+                events.append('reader-page-returned')
                 return 200, None, result
 
-            exchange.session.mount('https://', make_tape(respond, lambda event: None))
-            try:
-                with pytest.raises(ccxt.RequestTimeout) as failure:
-                    pool.OHLCV(symbol, timeframe, early, early)
-            finally:
-                exchange.session.mount('https://', original)
-            assert isinstance(failure.value.__cause__, requests.ConnectTimeout)
-            assert str(failure.value.__cause__) == 'ordinary prefix unavailable'
-            if witness != 'invalid':
-                assert failure.value.details.observed_first == failure.value.details.observed_last \
-                    == np.datetime64(early, 'ms')
-            else:
-                assert failure.value.details.observed_first is failure.value.details.observed_last is None
-            assert (list(db.iterdump()), db.total_changes) == before
-            assert len(queries) == 2
-            traces.append(queries)
-            expect_floor = seeded and not refutes
-            # Check both immediately before the timeout and after propagation.
-            assert at_prefix == [expect_floor] and bool(entries) is expect_floor
-            if refutes:
-                tape.put('spot', native_id, timeframe, [row, *old_rows])
-                n = len(tape.queries)
-                assert_bounds(pool.history_bounds(base_symbol, '1h'), 'known', early, RIGHT)
-                recheck = tape.queries[n:]
-                assert any(q.start == 0 and q.end == ms(early) - 1 for q in recheck)
-                assert recheck[-1].start is None and recheck[-1].end == ms(RIGHT) + 3_599_999
-                assert (list(db.iterdump()), db.total_changes) == before
-    assert traces[0] == traces[1]
+            events.append('reader-prefix-sent')
+            assert len(queries) == 2 and int(query['end']) == ms(early) - step
+            assert stored_starts(reader) == stored_starts(writer) == expected
+            raise timeout
+
+        exchange.session.mount('https://', make_tape(respond, lambda event: None))
+        with pytest.raises(ccxt.RequestTimeout) as failure:
+            reader.OHLCV(symbol, timeframe, early, early)
+        assert failure.value.__cause__ is timeout
+        assert failure.value.details.reason == 'read_failed'
+        observed = None if witness == 'invalid' else np.datetime64(early, 'ms')
+        assert failure.value.details.observed_first == failure.value.details.observed_last == observed
+        assert events == ['reader-page-sent', 'writer-confirmed', 'reader-page-returned', 'reader-prefix-sent']
+        assert quote_rows(reader) == before
+        assert stored_starts(reader) == expected
+        local = make_pool(cache_only=True)
+        assert_bounds(local.history_bounds(base_symbol, '1h'),
+                      *('unknown',) if refutes else ('partial', floor))
+
+        exchange.session.mount('https://', original)
+        if refutes:
+            tape.put('spot', native_id, timeframe, [row, *old_rows])
+            n = len(tape.queries)
+            assert_bounds(reader.history_bounds(base_symbol, '1h'), 'known', early, RIGHT)
+            recheck = tape.queries[n:]
+            assert any(q.start == 0 and q.end == ms(early) - 1 for q in recheck)
+            assert recheck[-1].start is None and recheck[-1].end == ms(RIGHT) + 3_599_999
+            assert quote_rows(reader) == before
+
+
+def test_bybit_refutes_concurrent_start_with_successful_prefix(ccxt_wire, utc_clock, tmp_path):
+    tape = ccxt_wire['bybit']
+    symbol = 'BTC/USDT'
+    early, prefix = '2024-02-01T05:00', '2024-02-01T00:00'
+    db = str(tmp_path / 'success.sqlite')
+    with ExitStack() as stack:
+        reader = lti.Indicators('ccxt.bybit', quotation_database=db, request_trys=1)
+        writer = lti.Indicators('ccxt.bybit', quotation_database=db, request_trys=1)
+        for pool in (reader, writer):
+            stack.enter_context(closing(pool.source_data.sql_bars_cache.sl3base))
+            stack.enter_context(closing(pool.source_data.online_source.exchange))
+        exchange = reader.source_data.online_source.exchange
+        original = exchange.session.get_adapter('https://api.bybit.com')
+        events = []
+
+        def respond(path, query):
+            events.append(query)
+            if len(events) == 1:
+                tape.put('spot', 'BTCUSDT', '1h', [candle(FIRST), candle(RIGHT)])
+                assert_bounds(writer.history_bounds(symbol, '1h'), 'known', FIRST, RIGHT)
+                assert stored_starts(reader) == [(ms(FIRST),)]
+                tape.put('spot', 'BTCUSDT', '1h', [candle(early, 0)])
+            elif len(events) == 2:
+                assert stored_starts(reader) == []
+                assert int(query['end']) == ms(early) - 3_600_000
+                tape.put('spot', 'BTCUSDT', '1h', [candle(prefix), candle(early, 0)])
+            return 200, None, original.respond(path, query)
+
+        exchange.session.mount('https://', make_tape(respond, lambda event: None))
+        actual = reader.OHLCV(symbol, '1h', early, early)
+        assert actual.time.tolist() == [np.datetime64(early, 'ms').item()]
+        assert actual.volume.tolist() == [0]
+        labels = np.concatenate(tuple(reader._retained_source_labels(symbol, Timeframe.t1h)))
+        assert np.count_nonzero(labels == np.datetime64(early, 'ms')) == 1
+        assert not stored_starts(reader)

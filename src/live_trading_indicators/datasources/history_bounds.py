@@ -13,7 +13,6 @@ logger = logging.getLogger(__name__)
 UNKNOWN = HistoryBounds('unknown')
 EMPTY = HistoryBounds('empty')
 BUDGET = 16
-CACHE_TTL = np.timedelta64(1, 'h')
 EPOCH = np.datetime64(0, TIME_TYPE_UNIT)
 MILLISECOND = ONE_MILLISECOND
 
@@ -118,10 +117,18 @@ def valid_candle_time(row, timeframe, start, end):
     return t
 
 
+def valid_ohlcv(open_, high, low, close, volume, *, positive_low=False):
+    valid = (np.isfinite(open_) & np.isfinite(high) & np.isfinite(low) & np.isfinite(close)
+             & np.isfinite(volume) & (open_ > 0) & (close > 0) & (volume >= 0)
+             & (high >= open_) & (high >= close) & (low <= open_) & (low <= close))
+    return valid & (low > 0) if positive_low else valid
+
+
 class Probe:
-    def __init__(self, request, limit=BUDGET, budget=None, prefix_request=None):
+    def __init__(self, request, limit=BUDGET, budget=None, prefix_request=None, *, witness=None):
         self.request = request
         self.prefix_request = prefix_request
+        self.witness = witness
         # A probe with a shared FetchBudget counts calls at the exchange.fetch
         # seam instead of a private page counter, so a global binary search is
         # never cut at the base budget.
@@ -158,6 +165,8 @@ class Probe:
                 return None
             times.append(t)
         if times:
+            if self.witness is not None:
+                self.witness(timeframe, min(times))
             previous = self.extrema.get(timeframe, (times[0], times[0]))
             self.extrema[timeframe] = (min(previous[0], min(times)),
                                        max(previous[1], max(times)))
@@ -176,38 +185,6 @@ def exact_bounds(probe, timeframe, begin, end, *, descending=False):
     if first and last:
         return known(begin, end)
     return UNKNOWN
-
-
-class GlobalLeftCache:
-    """Per-adapter proof cache. Failures and interval-local edges are excluded."""
-
-    def __init__(self):
-        self._entries = {}
-
-    def __bool__(self):
-        return bool(self._entries)
-
-    def matching_floors(self, prefix, observed_at):
-        for key in tuple(self._entries):
-            if key[:len(prefix)] == prefix:
-                floor = self.get(key, observed_at)
-                if floor is not None:
-                    yield key, floor
-
-    def get(self, key, observed_at):
-        entry = self._entries.get(key)
-        if entry is not None:
-            timestamp, checked_at = entry
-            if checked_at <= observed_at < checked_at + CACHE_TTL:
-                return timestamp
-            self._entries.pop(key, None)
-        return None
-
-    def put(self, key, observed_at, timestamp):
-        self._entries[key] = (timestamp, observed_at)
-
-    def discard(self, key):
-        self._entries.pop(key, None)
 
 
 def refuted_floor(probe, timeframe, begin, floor):
@@ -296,7 +273,7 @@ def global_left(probe, timeframe, end, capabilities):
     return binance_global_left(probe, timeframe)
 
 
-def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, capabilities=_ABSENT):
+def binance_spot_bounds(probe, timeframe, begin, end, proof, capabilities=_ABSENT):
     # The direct BinanceSource has a native strategy with its own proofs.
     # An explicit None comes from CCXT and means the market has no declaration.
     def find_first():
@@ -306,18 +283,18 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
             probe.select_binary_budget(end)
         return global_left(probe, timeframe, end, capabilities)
 
-    first_global = cache.get(key, observed_at)
+    first_global = proof.first
     if begin is None or first_global is not None:
         if first_global is None:
             first_global = find_first()
             if first_global is None:
                 return UNKNOWN
-            cache.put(key, observed_at, first_global)
+            proof.confirm(first_global)
         if end < first_global:
             # Check the historical cutoff even for a cached floor.
             if probe.page(timeframe, None, end, 1) == []:
+                proof.use(first_global)
                 return EMPTY
-            cache.discard(key)
             return UNKNOWN
         if begin is None or begin <= first_global:
             page = probe.page(timeframe, None, end, 1)
@@ -326,8 +303,9 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
                     after = probe.page(timeframe, timeframe.next_bar_time(page[0]), None, 1)
                     if after is None or (after and after[0] <= end):
                         return UNKNOWN
-                return known(first_global, page[0])
-            cache.discard(key)
+                if proof.first == first_global:
+                    proof.use(first_global)
+                    return known(first_global, page[0])
             return UNKNOWN
 
     first_page = probe.page(timeframe, max(begin, EPOCH), None, 1)
@@ -337,7 +315,8 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
     if not last_page:
         first_global = find_first()
         if first_global is not None and end < first_global and first_page == [first_global]:
-            cache.put(key, observed_at, first_global)
+            proof.confirm(first_global)
+            proof.use(first_global)
             return EMPTY
         return UNKNOWN
 
@@ -358,7 +337,8 @@ def binance_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, c
         if not before and first_global != first:
             if find_first() != first:
                 return UNKNOWN
-            cache.put(key, observed_at, first)
+            proof.confirm(first)
+            proof.use(first)
     if last < end:
         after = probe.page(timeframe, timeframe.next_bar_time(last), None, 1)
         if after is None or (after and after[0] <= end):
@@ -387,8 +367,8 @@ def bybit_reverse(probe, timeframe, begin, end, limit):
     return None
 
 
-def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, limit, capabilities=None):
-    floor = cache.get(key, observed_at)
+def bybit_spot_bounds(probe, timeframe, begin, end, proof, limit, capabilities=None):
+    floor = proof.first
     if begin is None:
         cold = floor is None
         if cold:
@@ -409,20 +389,22 @@ def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, lim
                              'did not settle coverage of the full scale', timeframe)
                 return UNKNOWN
         if end < floor:
+            proof.use(floor)
             return EMPTY
         right = probe.page(timeframe, None, timeframe.next_bar_time(end) - ONE_MILLISECOND, 1, descending=True)
         if not right or right[0] < floor:
-            if right or right == []:
-                cache.discard(key)
             logger.debug('Bybit global bounds unverified: independent right edge unavailable')
             return UNKNOWN
         result = bybit_confirm_tail(probe, timeframe, floor, end, limit, last=right[0])
-        if result.status == 'known' and cold:
-            cache.put(key, observed_at, floor)
+        if result.status == 'known':
+            if cold:
+                proof.confirm(floor)
+            proof.use(floor)
         if result.status == 'unknown':
             logger.debug('Bybit global bounds unverified: unproved right edge after tail survey')
         return result
     if floor is not None and end < floor:
+        proof.use(floor)
         return EMPTY
     if floor is not None and begin < floor:
         earlier = refuted_floor(probe, timeframe, begin, floor)
@@ -431,10 +413,11 @@ def bybit_spot_bounds(probe, timeframe, begin, end, cache, key, observed_at, lim
         if earlier:
             # The find alone does not set a new first label; the bounded
             # search re-proves the edges without the refuted cache entry.
-            cache.discard(key)
             floor = None
 
-    begin = max(begin, floor) if floor is not None else begin
+    if floor is not None and begin < floor:
+        proof.use(floor)
+        begin = floor
     probe.exact(timeframe, begin, descending=True)
     if begin != end:
         probe.exact(timeframe, end, descending=True)

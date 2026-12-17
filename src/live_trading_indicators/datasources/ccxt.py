@@ -1,7 +1,7 @@
-import datetime as dt
 import logging
 import re
 import time
+from contextlib import ExitStack, contextmanager
 from copy import copy, deepcopy
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,10 +14,10 @@ from ..exceptions import *
 from ..constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE
 from ..timeframe import Timeframe
 from .online_source import OnlineSource
+from .history_start import alias_market_context, alias_symbol, current_history_start
 from .ccxt_capabilities import SelectionOrder, bitget_uta_mode, market_properties, selector_conflict
-from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN, GlobalLeftCache,
-                             Probe, binary_global_left, binance_spot_bounds, bybit_spot_bounds, exact_bounds, known,
-                             valid_candle_time)
+from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN,
+                             Probe, binary_global_left, binance_spot_bounds, bybit_spot_bounds, exact_bounds, known)
 
 CCXT_VERSION_REQUIRED = '2.2.92'
 
@@ -86,7 +86,6 @@ def _duration_candidates(text):
                       'd': 86_400_000, 'w': 604_800_000}[unit.lower()]}
 
 
-_UTC = dt.timezone.utc
 _HISTORY_PAIR_PATTERN = re.compile(r'[A-Z][A-Z0-9]{2,}')
 
 if version.parse(ccxt.__version__) < version.parse(CCXT_VERSION_REQUIRED):
@@ -95,6 +94,19 @@ if version.parse(ccxt.__version__) < version.parse(CCXT_VERSION_REQUIRED):
 
 def get_source(config, datasource_id, exchange_params):
     return CCXTSource(config, datasource_id, exchange_params)
+
+
+@contextmanager
+def _replace_client_method(exchange, name, callback):
+    original = vars(exchange).get(name)
+    setattr(exchange, name, callback)
+    try:
+        yield
+    finally:
+        if original is None:
+            delattr(exchange, name)
+        else:
+            setattr(exchange, name, original)
 
 
 class CCXTSource(OnlineSource):
@@ -112,7 +124,7 @@ class CCXTSource(OnlineSource):
         self.history_start = np.datetime64(HISTORY_START)
         self.request_trys = int(config['request_trys'])
         self.request_retry_delay = float(config['request_retry_delay'])
-        self._history_left = GlobalLeftCache()
+        self._default_alias_context = self._market_context()
 
         self.limit_max = MAX_LIMITS.get(self.exchange_name, 500)
         if extra_exchange_params:
@@ -148,13 +160,61 @@ class CCXTSource(OnlineSource):
     def get_timeframe_ccxt(timeframe):
         return str(timeframe)
 
+    def _market_context(self):
+        options = getattr(self.exchange, 'options', {})
+        return tuple(options.get(key) for key in ('defaultType', 'defaultSubType', 'defaultSettle', 'uta'))
+
+    def _alias_context(self):
+        context = self._market_context()
+        return alias_market_context(self.exchange_params, () if context == self._default_alias_context else context)
+
+    @staticmethod
+    def _market_candidates(exchange, alias):
+        if alias in exchange.markets:
+            return (exchange.markets[alias]['symbol'],)
+        candidates = (exchange.markets_by_id or {}).get(alias, ())
+        default_type = exchange.safe_string_2(exchange.options, 'defaultType', 'defaultSubType', 'spot')
+        preferred = [market for market in candidates if market.get(default_type)]
+        return tuple(sorted({market['symbol'] for market in preferred or candidates}))
+
+    def resolve_alias(self, alias, cache, *, local, bounds=False):
+        if not self._real_ccxt_client:
+            return None if local else alias
+        context = self._alias_context()
+        if not self.exchange.markets:
+            stored = cache.read_symbol_alias(self.datasource_name(), context, alias)
+            if stored or local:
+                return alias_symbol(alias, stored, bounds=bounds)
+            self.exchange.load_markets()
+        if alias in self.exchange.markets:
+            return self.exchange.markets[alias]['symbol']
+        candidates = self._market_candidates(self.exchange, alias)
+        cache.save_symbol_alias(self.datasource_name(), context, alias, candidates)
+        if local or candidates:
+            return alias_symbol(alias, candidates, bounds=bounds)
+        return self.exchange.market(alias)['symbol']
+
+    def _default_history_series(self, market):
+        return not self.exchange_params or (
+            self.exchange_name == 'binance' and market.get('spot') and self.exchange_params == {'timeZone': '0'})
+
+    def _bind_history_market(self, proof, symbol, market, timeframe):
+        canonical = market['symbol']
+        if canonical != symbol and proof.cache is not None:
+            proof.cache.save_symbol_alias(self.datasource_name(), self._alias_context(), symbol, (canonical,))
+        if proof.cache is not None and self._default_history_series(market):
+            proof.bind((self.datasource_name(), canonical, timeframe))
+
     def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
         if self.timeframes and timeframe not in self.timeframes:
             raise LTIExceptionBadParameterValue(f'Timeframe {timeframe!s} not support by source {self.datasource_name()}')
 
         # Custom parameters can change the series or time grid.
-        if self.exchange_params or (self.exchange_name, 'spot') not in _HISTORY_SPOT_STRATEGIES:
-            return self._generic_history_bounds(symbol, timeframe, time_begin, time_end, observed_at, series)
+        proof = current_history_start(self, symbol, timeframe, observed_at)
+        # With an explicit UTC selector, verify Spot before taking the native route.
+        utc_spot = self.exchange_name == 'binance' and self.exchange_params == {'timeZone': '0'}
+        if (self.exchange_params and not utc_spot) or (self.exchange_name, 'spot') not in _HISTORY_SPOT_STRATEGIES:
+            return self._generic_history_bounds(symbol, timeframe, time_begin, time_end, proof)
 
         # Keep lookup, pages and retries on the same budget when a native ID
         # needs the full catalogue or a resolved contract uses generic CCXT.
@@ -162,22 +222,23 @@ class CCXTSource(OnlineSource):
         saved_fetch = budget.install(self.exchange)
         try:
             if self.exchange.markets:
-                market = self._history_market(self.exchange, symbol)
+                market = self._history_market(self.exchange, symbol, proof)
                 if market is None:
                     return UNKNOWN
             else:
                 market = self._lookup_unified_spot(symbol)
-            if market is not None and market['type'] == 'spot':
+            if market is not None and market['type'] == 'spot' and self._default_history_series(market):
+                self._bind_history_market(proof, symbol, market, timeframe)
                 return self._direct_spot_bounds(self.exchange, market['id'], timeframe, time_begin, time_end,
-                                                observed_at, series, budget)
+                                                proof, budget)
             return self._generic_history_bounds(symbol, timeframe, time_begin, time_end,
-                                                observed_at, series, spent=budget, market=market)
+                                                proof, spent=budget, market=market)
         except HistoryRequestBudgetExhausted:
             return UNKNOWN
         finally:
             budget.restore(self.exchange, saved_fetch)
 
-    def _direct_spot_bounds(self, exchange, market_id, timeframe, begin, end, observed_at, series, budget):
+    def _direct_spot_bounds(self, exchange, market_id, timeframe, begin, end, proof, budget):
         strategy = _HISTORY_SPOT_STRATEGIES[self.exchange_name, 'spot']
         capabilities = market_properties((self.exchange_name, 'spot')).history
 
@@ -188,26 +249,23 @@ class CCXTSource(OnlineSource):
             def prefix(tf, start, stop, limit):
                 return self._history_bounds_page(exchange, market_id, tf, start, stop, limit, prefix_budget=budget)
 
-            probe = Probe(page, budget=budget, prefix_request=prefix)
-            key = (*self._bybit_series(exchange, market_id, timeframe), series)
-            return strategy(probe, timeframe, begin, end, self._history_left, key, observed_at,
+            probe = Probe(page, budget=budget, prefix_request=prefix, witness=proof.witness_page)
+            return strategy(probe, timeframe, begin, end, proof,
                             max(1, min(self.limit_max, 1000)), capabilities)
 
-        probe = Probe(page, budget=budget)
-        key = (self.exchange_name, 'spot', market_id, timeframe, series)
-        return strategy(probe, timeframe, begin, end, self._history_left, key, observed_at, capabilities)
+        probe = Probe(page, budget=budget, witness=proof.witness_page)
+        return strategy(probe, timeframe, begin, end, proof, capabilities)
 
-    @staticmethod
-    def _history_market(exchange, symbol):
+    def _history_market(self, exchange, symbol, proof=None):
         if symbol in exchange.markets:
             return exchange.markets[symbol]
-        candidates = (exchange.markets_by_id or {}).get(symbol, ())
+        candidates = self._market_candidates(exchange, symbol)
+        if proof is not None and proof.cache is not None and len(candidates) != 1 and '/' not in symbol:
+            proof.cache.save_symbol_alias(self.datasource_name(), self._alias_context(), symbol, candidates)
+            alias_symbol(symbol, candidates, bounds=True)
         if not candidates:
             return exchange.market(symbol)
-        default_type = exchange.safe_string_2(exchange.options, 'defaultType', 'defaultSubType', 'spot')
-        preferred = [market for market in candidates if market.get(default_type)]
-        eligible = preferred or candidates
-        return eligible[0] if len(eligible) == 1 else None
+        return exchange.markets[candidates[0]] if len(candidates) == 1 else None
 
     def _classify_selector_params(self, symbol, timeframe, exchange, market, rules):
         params = self.exchange_params
@@ -297,7 +355,7 @@ class CCXTSource(OnlineSource):
         except (ValueError, OverflowError):
             return None
 
-    def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, observed_at, series,
+    def _generic_history_bounds(self, symbol, timeframe, time_begin, time_end, proof,
                                 *, spent=None, market=None):
         # An unambiguous request trusts the normalized fetch_ohlcv result of
         # any CCXT exchange that supports the method: LTI does not re-check
@@ -329,12 +387,13 @@ class CCXTSource(OnlineSource):
         try:
             if market is None:
                 exchange.load_markets()
-                market = self._history_market(exchange, symbol)
+                market = self._history_market(exchange, symbol, proof)
                 if market is None:
                     return UNKNOWN
-            if not self.exchange_params and (self.exchange_name, market.get('type')) in _HISTORY_SPOT_STRATEGIES:
+            if self._default_history_series(market) and (self.exchange_name, market.get('type')) in _HISTORY_SPOT_STRATEGIES:
+                self._bind_history_market(proof, symbol, market, timeframe)
                 return self._direct_spot_bounds(exchange, market['id'], timeframe, time_begin, time_end,
-                                                observed_at, series, budget)
+                                                proof, budget)
             properties = market_properties((self.exchange_name, market.get('type')))
             if self.exchange_params:
                 rules = properties.selectors
@@ -343,6 +402,7 @@ class CCXTSource(OnlineSource):
                     ambiguous |= rules.check_route(exchange, market, self.exchange_params)
                 if ambiguous:
                     return UNKNOWN
+            self._bind_history_market(proof, symbol, market, timeframe)
             symbol = market['symbol']
 
             def request(tf, start, end, limit):
@@ -353,7 +413,7 @@ class CCXTSource(OnlineSource):
                                             params=dict(self.exchange_params))
 
             if time_begin is not None:
-                return exact_bounds(Probe(request, budget=budget), timeframe, time_begin, time_end)
+                return exact_bounds(Probe(request, budget=budget, witness=proof.witness_page), timeframe, time_begin, time_end)
 
             # A global claim requires the declared limit=1 window on this exact
             # market. Custom selectors may alter the route or window.
@@ -365,7 +425,7 @@ class CCXTSource(OnlineSource):
                 return exchange.fetch_ohlcv(symbol, self.get_timeframe_ccxt(tf), start, limit,
                                             params={'until': end})
 
-            probe = Probe(window, budget=budget)
+            probe = Probe(window, budget=budget, witness=proof.witness_page)
             if capability.order is SelectionOrder.FORWARD:
                 page = probe.page(timeframe, 0, time_end, 1)
                 first = page[0] if page else None
@@ -373,6 +433,7 @@ class CCXTSource(OnlineSource):
                 probe.select_binary_budget(time_end)
                 first = binary_global_left(probe, timeframe, time_end)
             if first is not None and probe.exact(timeframe, time_end):
+                proof.confirm(first)
                 return known(first, time_end)
             return UNKNOWN
         except HistoryRequestBudgetExhausted:
@@ -396,13 +457,13 @@ class CCXTSource(OnlineSource):
                     raise ccxt.BadSymbol(f'{self.exchange_name} does not have market symbol {symbol}') from None
                 if any((m['symbol'], m['baseAsset'], m['quoteAsset']) == (market_id, base, quote)
                        for m in reply['symbols']):
-                    return {'id': market_id, 'type': 'spot'}
+                    return {'id': market_id, 'type': 'spot', 'spot': True, 'symbol': symbol}
                 raise ccxt.BadSymbol(f'{self.exchange_name} does not have market symbol {symbol}')
             if self.exchange_name == 'bybit':
                 reply = self.exchange.publicGetV5MarketInstrumentsInfo({'category': 'spot', 'symbol': market_id})
                 if any((m['symbol'], m['baseCoin'], m['quoteCoin']) == (market_id, base, quote)
                        for m in reply['result']['list']):
-                    return {'id': market_id, 'type': 'spot'}
+                    return {'id': market_id, 'type': 'spot', 'spot': True, 'symbol': symbol}
                 raise ccxt.BadSymbol(f'{self.exchange_name} does not have market symbol {symbol}')
 
         return None
@@ -465,31 +526,6 @@ class CCXTSource(OnlineSource):
             return response if witnessed_fetch == budget.used else None
         finally:
             session.hooks['response'] = hooks
-
-    def _bybit_series(self, exchange, market_id, timeframe):
-        interval = exchange.timeframes.get(self.get_timeframe_ccxt(timeframe))
-        return ('bybit', 'spot', market_id, timeframe, interval)
-
-    def _observe_bybit_rows(self, symbol, timeframe, rows, begin, end):
-        markets = self.exchange.markets or {}
-        market = markets.get(symbol)
-        if market is None and symbol in (self.exchange.markets_by_id or {}):
-            market = self._history_market(self.exchange, symbol)
-        if market is None or not market.get('spot'):
-            return
-
-        observed_at = np.datetime64(dt.datetime.now(_UTC).replace(tzinfo=None), 'ms')
-        identity = self._bybit_series(self.exchange, market['id'], timeframe)
-        floors = [(key, floor) for key, floor in self._history_left.matching_floors(identity, observed_at)
-                  if begin < floor]
-        if not floors:
-            return
-        openings = (valid_candle_time(row, timeframe, begin, end) for row in rows)
-        earliest = min((opening for opening in openings if opening is not None), default=None)
-        if earliest is not None:
-            for key, floor in floors:
-                if earliest < floor:
-                    self._history_left.discard(key)
 
     @staticmethod
     def _time_ms(time):
@@ -740,6 +776,69 @@ class CCXTSource(OnlineSource):
                np.array(bar_data[4], dtype=PRICE_TYPE), \
                np.array(bar_data[5], dtype=VOLUME_TYPE)
 
+    def _fetch_source_page(self, symbol, interval, since, limit, params, read):
+        exchange = self.exchange
+        if read is None or not self._real_ccxt_client:
+            rows = exchange.fetch_ohlcv(symbol, interval, since, limit, params=dict(params))
+            return rows, rows
+
+        decoded = []
+        verified = True
+        parse = exchange.parse_ohlcv
+
+        def observe_decode(*args, **kwargs):
+            row = parse(*args, **kwargs)
+            decoded.append(row)
+            return row
+
+        def validate_envelope(method):
+            endpoint = getattr(exchange, method)
+
+            def request(params):
+                nonlocal verified
+                result = endpoint(params)
+                if self.exchange_name == 'bybit':
+                    envelope = result.get('result', {})
+                    expected = {key: (params[key],) for key in ('symbol', 'category') if key in params}
+                elif self.exchange_name == 'bitstamp':
+                    envelope = result.get('data', {})
+                    expected = {'pair': (params['pair'], symbol)}
+                else:
+                    markers = [row.get('interval') if isinstance(row, dict) else None for row in result]
+                    if any(marker not in (None, interval) for marker in markers):
+                        raise ccxt.ExchangeError('Binance option candle interval differs from the request')
+                    verified &= all(marker == interval for marker in markers)
+                    return result
+
+                for field, values in expected.items():
+                    value = envelope.get(field) if isinstance(envelope, dict) else None
+                    if not isinstance(value, str) or not value:
+                        verified = False
+                    elif value.casefold() not in {expected.casefold() for expected in values}:
+                        raise ccxt.ExchangeError(f'{exchange.id} candle response does not match the requested series ({field})')
+                return result
+
+            return request
+
+        with ExitStack() as stack:
+            stack.enter_context(_replace_client_method(exchange, 'parse_ohlcv', observe_decode))
+            methods = ()
+            if self.exchange_name == 'bybit':
+                methods = ('publicGetV5MarketKline', 'publicGetV5MarketMarkPriceKline',
+                           'publicGetV5MarketIndexPriceKline', 'publicGetV5MarketPremiumIndexPriceKline')
+            elif self.exchange_name == 'bitstamp':
+                methods = ('publicGetOhlcPair',)
+            elif self.exchange_name == 'binance' and ':' in symbol and '-' in symbol:
+                methods = ('eapiPublicGetKlines',)
+            for method in methods:
+                if hasattr(exchange, method):
+                    stack.enter_context(_replace_client_method(exchange, method, validate_envelope(method)))
+            rows = exchange.fetch_ohlcv(symbol, interval, since, limit, params=dict(params))
+
+        if not verified and self.exchange_name == 'bybit':
+            read.cacheable = False
+        return rows, (decoded or rows) if verified else ()
+
     def bars_online_request(self, symbol, timeframe, time_start, time_end):
 
         if self.timeframes and timeframe not in self.timeframes:
@@ -795,8 +894,8 @@ class CCXTSource(OnlineSource):
 
                 for i_try in range(self.request_trys):
                     try:
-                        downloaded_ohlcv = self.exchange.fetch_ohlcv(
-                            symbol, timeframe_ccxt, since, limit, params=dict(page_params))
+                        downloaded_ohlcv, source_rows = self._fetch_source_page(
+                            symbol, timeframe_ccxt, since, limit, page_params, read)
                         break
                     except (TimeoutError, ccxt.NetworkError, ConnectionError, OSError) as error:
                         logging.error(error)
@@ -872,10 +971,10 @@ class CCXTSource(OnlineSource):
                     since_time = np.datetime64(served_advance, 'ms').astype(TIME_TYPE)
                     break
 
-                if self.exchange_name == 'bybit' and not self.exchange_params and self._history_left:
-                    # An earlier accepted source row disproves the cached start
-                    # even if the subsequent prefix request fails.
-                    self._observe_bybit_rows(symbol, timeframe, page_rows, since_time, time_end)
+                if read is not None:
+                    served_end = np.datetime64(served_end_exclusive - 1, 'ms')
+                    read.record_source_rows(source_rows, since_time, served_end,
+                                            returned={row[0] for row in page_rows})
 
                 first_open = np.datetime64(int(page_rows[0][0]), 'ms').astype(TIME_TYPE)
                 if bound is not None and first_open > since_time:
@@ -885,6 +984,8 @@ class CCXTSource(OnlineSource):
                         # and cut the page head. Re-request only the uncovered
                         # prefix before the first served opening; its planned
                         # page is strictly shorter, so these retries stay finite.
+                        if read is not None:
+                            read.reconcile_start_before_prefix()
                         window_limit = prefix_limit
                         continue
 

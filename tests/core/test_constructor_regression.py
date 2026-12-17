@@ -281,17 +281,17 @@ def test_external_modules_keep_qualified_cache_keys(monkeypatch, lti_environment
     module_a, calls_a = install_source_module(monkeypatch, EXTERNAL_A, source_a)
     module_b, calls_b = install_source_module(monkeypatch, EXTERNAL_B, source_b)
 
-    pool_a = lti.Indicators(module_a, 20220701, 20220701, exchange_params={'limit': 10},
+    pool_a = lti.Indicators(module_a, 20220701, 20220701,
                             quotation_database=str(database),
                             cache_folder=str(lti_environment.work / 'cache-a'))
-    pool_b = lti.Indicators(module_b, 20220701, 20220701, exchange_params={'limit': 20},
+    pool_b = lti.Indicators(module_b, 20220701, 20220701,
                             quotation_database=str(database),
                             cache_folder=str(lti_environment.work / 'cache-b'))
 
     assert pool_a.datasource_id == EXTERNAL_A
     assert pool_b.datasource_id == EXTERNAL_B
-    assert calls_a[0][1] == EXTERNAL_A and calls_a[0][2] == {'limit': 10}
-    assert calls_b[0][1] == EXTERNAL_B and calls_b[0][2] == {'limit': 20}
+    assert calls_a[0][1:] == (EXTERNAL_A, None)
+    assert calls_b[0][1:] == (EXTERNAL_B, None)
 
     out_a = pool_a.OHLCV('sym/one', '1h')
     out_b = pool_b.OHLCV('sym/one', '1h')
@@ -345,7 +345,8 @@ def test_offline_preserves_existing_calendar_interval_sentinels(interval):
     assert pool.offline_timeframe == lti.Timeframe.cast(interval)
 
 
-def test_lazy_and_regular_external_module_share_qualified_cache_key(monkeypatch, lti_environment):
+@pytest.mark.parametrize('exchange_params', [None, {'limit': 7}])
+def test_lazy_and_regular_external_module_follow_same_cache_policy(monkeypatch, lti_environment, exchange_params):
     import importlib.util
     plugin = lti_environment.work / 'lazy_adapter.py'
     plugin.write_text(
@@ -367,21 +368,23 @@ def test_lazy_and_regular_external_module_share_qualified_cache_key(monkeypatch,
         spec.loader.exec_module(module)
         if lazy:
             assert type(module).__name__ == '_LazyModule'
-        pool = lti.Indicators(module, 20220701, 20220702, exchange_params={'limit': 7},
+        pool = lti.Indicators(module, 20220701, 20220702, exchange_params=exchange_params,
                               quotation_database=str(database), task028_probe=13)
         pools.append(pool)
         assert pool.datasource_id == module_name
         assert len(module.CALLS) == 1
         config, datasource_id, params = module.CALLS[0]
         assert datasource_id == module_name
-        assert params == {'limit': 7} and config['task028_probe'] == 13
+        assert params == exchange_params and config['task028_probe'] == 13
         out = pool.OHLCV('sym/one', '1h')
         assert_adapter_output(out)
-        if lazy:
+        if lazy and exchange_params is None:
             assert module.SOURCE.requests == []
+        else:
+            assert len(module.SOURCE.requests) == 1
     for field in FIELDS:
         np.testing.assert_array_equal(pools[0].OHLCV('sym/one', '1h').data[field],
                                       pools[1].OHLCV('sym/one', '1h').data[field])
     with closing(sqlite3.connect(database)) as connection, connection:
-        assert connection.execute('select source, count(*) from quotes group by source').fetchall() == [
-            (module_name, 2)]
+        expected = [(module_name, 2)] if exchange_params is None else []
+        assert connection.execute('select source, count(*) from quotes group by source').fetchall() == expected

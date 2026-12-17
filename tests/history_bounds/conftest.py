@@ -47,6 +47,7 @@ def binance_wire(monkeypatch):
                'inverse': {'BTCUSD_PERP'}}
 
     def urlopen(url, timeout=None):
+        tape.transport_attempts.append(url)
         parsed = urlparse(url)
         market = hosts[parsed.hostname]
         if parsed.path.endswith('/exchangeInfo'):
@@ -85,6 +86,7 @@ def ccxt_wire(monkeypatch):
 
     def markets(exchange, params=None, **kwargs):
         tape = tapes[exchange.id]
+        tape.transport_attempts.append('fetch_markets')
         tape.metadata_queries.append(exchange.id)
         return [
             {'id': base + 'USDT', 'symbol': base + '/USDT' + suffix,
@@ -154,6 +156,7 @@ def ccxt_wire(monkeypatch):
         return [[row[0], *map(str, row[1:])] for row in rows]
 
     def fetch(exchange, url, method='GET', headers=None, body=None):
+        tapes[exchange.id].transport_attempts.append(url)
         parsed = urlparse(url)
         args = {key: values[0] for key, values in parse_qs(parsed.query).items()}
         return respond(exchange, parsed.path, args)
@@ -164,7 +167,11 @@ def ccxt_wire(monkeypatch):
 
     def initialize(exchange, *args, **kwargs):
         initialize_bybit(exchange, *args, **kwargs)
-        http = CandleHTTP(lambda path, query: respond(exchange, path, query), budget=256)
+        def response(path, query):
+            tapes[exchange.id].transport_attempts.append((path, dict(query)))
+            return respond(exchange, path, query)
+
+        http = CandleHTTP(response, budget=256)
         exchange.session.mount('https://', http)
 
     monkeypatch.setattr(ccxt.bybit, '__init__', initialize)
