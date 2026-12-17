@@ -195,9 +195,14 @@ happens before any follow-up request for the missing page prefix.
 
 CCXT quote keys distinguish unified Spot and derivative symbols. Requested
 native IDs are resolved in their market context and saved lazily in
-`symbol_aliases`. A loaded catalogue takes precedence. Unresolved old native-ID
-quote rows remain in the database with their keys and values intact.
+`symbol_aliases`. A loaded catalogue takes precedence. When a cache miss
+requires loading markets, the read resolves the original input again and
+checks the selected canonical cache before requesting candles. Market discovery
+and the first candle page share the read's retry budget. Unresolved old
+native-ID quote rows remain in the database with their keys and values intact.
 Binance Spot through CCXT treats `timeZone='0'` as the default UTC series.
+When the CCXT client resolves a spot-style symbol to a perpetual contract,
+the candles use the contract's canonical cache key.
 
 Bybit's backward traversal stops searching left once the exact lower timestamp
 has been confirmed in the current call. The remaining budget checks the tail.

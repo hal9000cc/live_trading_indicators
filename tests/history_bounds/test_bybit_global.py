@@ -392,3 +392,140 @@ def test_bybit_spot_native_id_keeps_the_direct_prefix_after_catalog_lookup(ccxt_
     assert any(q.start == 0 and q.end == ms(FIRST) - 1 for q in tape.queries)
     assert tape.queries[-1].start is None and tape.queries[-1].end == ms(RIGHT) + 3_599_999
     assert exchange.markets is None
+
+
+def test_bybit_cached_start_does_not_limit_successful_neighbour_series(ccxt_wire, utc_clock, tmp_path):
+    from contextlib import ExitStack, closing
+
+    from adapters.test_pagination_http import FIELDS, assert_rows
+
+    tape = ccxt_wire['bybit']
+    with ExitStack() as stack:
+        def make_pool(name):
+            pool = lti.Indicators('ccxt.bybit', quotation_database=str(tmp_path / name))
+            stack.enter_context(closing(pool.source_data.sql_bars_cache.sl3base))
+            stack.enter_context(closing(pool.source_data.online_source.exchange))
+            return pool
+
+        control, seeded = make_pool('control.sqlite'), make_pool('seeded.sqlite')
+        tape.put('spot', 'BTCUSDT', '1h', [candle(MIDDLE), candle(RIGHT)])
+        assert_bounds(seeded.history_bounds('BTC/USDT', '1h'), 'known', MIDDLE, RIGHT)
+        for symbol, native, timeframe, early in (
+                ('ETH/USDT', 'ETHUSDT', '1h', '2022-08-03T13:00'),
+                ('BTC/USDT', 'BTCUSDT', '2h', '2022-08-03T12:00')):
+            row = candle(early, 0)
+            tape.put('spot', native, timeframe, [row])
+            n = len(tape.transport_attempts)
+            expected = control.OHLCV(symbol, timeframe, early, early)
+            wire = tape.transport_attempts[n:]
+            n = len(tape.transport_attempts)
+            actual = seeded.OHLCV(symbol, timeframe, early, early)
+            assert_rows(tuple(getattr(actual, field) for field in FIELDS), [row])
+            assert actual == expected and tape.transport_attempts[n:] == wire
+            assert stored_starts(seeded) == [(ms(MIDDLE),)]
+
+
+@pytest.mark.parametrize('late_timeout', [False, True])
+def test_bybit_successful_prefix_then_continuation(ccxt_wire, utc_clock, tmp_path, monkeypatch, late_timeout):
+    from contextlib import ExitStack, closing
+
+    import requests
+    from adapters.test_pagination_http import FIELDS, assert_rows
+
+    from .test_budget import make_tape
+
+    tape = ccxt_wire['bybit']
+    symbol, early, day = 'BTC/USDT', '2022-08-03T13:00', '2022-08-03'
+    row = candle(early, 0)
+    timeout = requests.ConnectTimeout('later OHLCV page')
+    hour = 3_600_000
+
+    def read(concurrent, fail=False):
+        database = tmp_path / f'read-{concurrent}.sqlite'
+        trace, catalogue, writer_attempts, raised = [], [], [], []
+        with ExitStack() as stack:
+            def make_pool(**params):
+                pool = lti.Indicators('ccxt.bybit', request_trys=1, quotation_database=str(database), **params)
+                stack.enter_context(closing(pool.source_data.sql_bars_cache.sl3base))
+                if pool.source_data.online_source is not None:
+                    stack.enter_context(closing(pool.source_data.online_source.exchange))
+                return pool
+
+            reader = make_pool()
+            writer = make_pool() if concurrent else None
+            client = reader.source_data.online_source.exchange
+            original = client.session.get_adapter('https://api.bybit.com')
+            fetch_markets, fetch_ohlcv = client.fetch_markets, client.fetch_ohlcv
+            conn = reader.source_data.sql_bars_cache.sl3base
+            conn.execute(
+                "INSERT INTO quotes VALUES ('ccxt.bybit', 'unrelated/market', 3600000, 19207, 0, ?,?,?,?,?,?)",
+                tuple(bytes([field]) for field in range(6)))
+            previous = quote_rows(reader)
+
+            def markets(*args, **kwargs):
+                catalogue.append('catalogue')
+                return fetch_markets(*args, **kwargs)
+
+            def fetch(*args, **kwargs):
+                try:
+                    return fetch_ohlcv(*args, **kwargs)
+                except ccxt.RequestTimeout as error:
+                    raised.append(error)
+                    raise
+
+            def respond(path, query):
+                assert path == '/v5/market/kline'
+                trace.append((path, dict(query)))
+                if len(trace) == 1:
+                    assert not stored_starts(reader)
+                    if writer is not None:
+                        tape.put('spot', 'BTCUSDT', '1h', [candle(MIDDLE), candle(RIGHT)])
+                        before = len(tape.transport_attempts)
+                        assert_bounds(writer.history_bounds(symbol, '1h'), 'known', MIDDLE, RIGHT)
+                        writer_attempts.extend(tape.transport_attempts[before:])
+                        assert stored_starts(reader) == [(ms(MIDDLE),)]
+                    tape.put('spot', 'BTCUSDT', '1h', [row])
+                else:
+                    assert not stored_starts(reader)
+                    if len(trace) == 2:
+                        assert int(query['end']) == ms(early) - hour
+                    if fail and int(query['start']) > ms(early):
+                        raise timeout
+                return 200, None, original.respond(path, query)
+
+            monkeypatch.setattr(client, 'fetch_markets', markets)
+            monkeypatch.setattr(client, 'fetch_ohlcv', fetch)
+            client.session.mount('https://', make_tape(respond, lambda event: None))
+            if fail:
+                with pytest.raises(ccxt.RequestTimeout) as failure:
+                    reader.OHLCV(symbol, '1h', early, early)
+                assert failure.value is raised[-1] and failure.value.__cause__ is timeout
+                details = failure.value.details
+                assert details.reason == 'read_failed'
+                assert details.observed_first == details.observed_last == np.datetime64(early, 'ms')
+                assert quote_rows(reader) == previous
+                assert not conn.execute('SELECT * FROM quote_origins').fetchall()
+                result = None
+            else:
+                result = reader.OHLCV(symbol, '1h', early, early)
+                assert_rows(tuple(getattr(result, field) for field in FIELDS), [row])
+                labels = np.concatenate(tuple(reader._retained_source_labels(symbol, Timeframe.t1h)))
+                assert np.count_nonzero(labels == np.datetime64(early, 'ms')) == 1
+                assert set(previous) <= set(quote_rows(reader))
+            assert catalogue == ['catalogue']
+            assert bool(writer_attempts) == concurrent
+            assert not stored_starts(reader)
+            before = list(tape.transport_attempts)
+            assert_bounds(make_pool(cache_only=True).history_bounds(symbol, '1h'), 'unknown')
+            assert tape.transport_attempts == before
+            return result, trace
+
+    expected, wire = read(False)
+    actual, concurrent_wire = read(True, late_timeout)
+    assert concurrent_wire == wire
+    assert [(int(query['start']), int(query['end']), int(query['limit'])) for _, query in wire] == [
+        (ms(day), ms(day) + 23 * hour, 24), (ms(day), ms(early) - hour, 13),
+        (ms(early), ms(day) + 23 * hour, 11), (ms(early) + hour, ms(day) + 23 * hour, 10),
+    ]
+    if not late_timeout:
+        assert actual == expected

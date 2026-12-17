@@ -42,6 +42,9 @@ class _OHLCVRequest:
         self.symbol = symbol
         self.timeframe = None
         self.start = self.end = None
+        self.clear_observations()
+
+    def clear_observations(self):
         self.first = self.last = None
         self.clock_time = None
         self.partial = False

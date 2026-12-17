@@ -492,6 +492,7 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
     database = str(tmp_path / 'shared.sqlite')
     events = []
     queries = []
+    writer_attempts = []
     with ExitStack() as stack:
         def make_pool(**kwargs):
             pool = lti.Indicators('ccxt.bybit', request_trys=1, quotation_database=database, **kwargs)
@@ -519,7 +520,9 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
             if len(queries) == 1:
                 events.append('reader-page-sent')
                 tape.put('spot', 'BTCUSDT', '1h', proof_rows)
+                before_write = len(tape.transport_attempts)
                 assert_bounds(writer.history_bounds(base_symbol, '1h'), 'known', floor, RIGHT)
+                writer_attempts.extend(tape.transport_attempts[before_write:])
                 assert stored_starts(reader) == [(ms(floor),)]
                 events.append('writer-confirmed')
                 tape.put('spot', native_id, timeframe, rows)
@@ -543,6 +546,7 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
         observed = None if witness == 'invalid' else np.datetime64(early, 'ms')
         assert failure.value.details.observed_first == failure.value.details.observed_last == observed
         assert events == ['reader-page-sent', 'writer-confirmed', 'reader-page-returned', 'reader-prefix-sent']
+        assert writer_attempts and len(queries) == 2
         assert quote_rows(reader) == before
         assert stored_starts(reader) == expected
         local = make_pool(cache_only=True)
@@ -550,6 +554,29 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
                       *('unknown',) if refutes else ('partial', floor))
 
         exchange.session.mount('https://', original)
+        if witness == 'same-series':
+            control = lti.Indicators('ccxt.bybit', request_trys=1,
+                                     quotation_database=str(tmp_path / 'control.sqlite'))
+            stack.enter_context(closing(control.source_data.sql_bars_cache.sl3base))
+            client = stack.enter_context(closing(control.source_data.online_source.exchange))
+            control_tape = client.session.get_adapter('https://api.bybit.com')
+            control_queries = []
+
+            def without_writer(path, query):
+                control_queries.append(query)
+                if len(control_queries) == 2:
+                    raise timeout
+                assert len(control_queries) == 1
+                return 200, None, control_tape.respond(path, query)
+
+            client.session.mount('https://', make_tape(without_writer, lambda event: None))
+            with pytest.raises(ccxt.RequestTimeout) as control_failure:
+                control.OHLCV(symbol, timeframe, early, early)
+            assert control_failure.value.__cause__ is timeout
+            assert control_failure.value.details == failure.value.details
+            assert control_queries == queries
+            assert not quote_rows(control)
+
         if refutes:
             tape.put('spot', native_id, timeframe, [row, *old_rows])
             n = len(tape.queries)

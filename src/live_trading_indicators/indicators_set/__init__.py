@@ -16,6 +16,7 @@ from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE, TIME_UNITS_IN_ONE_SE
 from ..period_validation import check_declared_windows
 from ..datasources.history_bounds import EMPTY, MILLISECOND, UNKNOWN, known
 from ..datasources.history_start import active_history_start, alias_market_context, quote_parameters_are_ambiguous
+from ..datasources.online_source import _MarketChanged, _MarketRead, _active_market_read
 from ..history_bounds import HistoryBounds
 
 logger = logging.getLogger(__name__)
@@ -297,14 +298,16 @@ class Indicators:
         synthetic = timeframe.is_calendar or timeframe > Timeframe.t1d
         source_tf = Timeframe.t1d if synthetic else timeframe
 
-        resolved = self.source_data.resolve_symbol(symbol, local=True, bounds=True)
+        resolved = None if not local and self.source_data.needs_market_catalogue(symbol) else (
+            self.source_data.resolve_symbol(symbol, local=True, bounds=True))
         if resolved is None and local:
             return UNKNOWN
-        if resolved is not None:
+        if local:
             symbol = resolved
 
-        proof = self.source_data.history_proof(symbol, source_tf, observed_at, refresh)
-        self._check_history_proof(proof, symbol, source_tf, invalidate=local)
+        proof = self.source_data.history_proof(resolved, source_tf, observed_at, refresh)
+        if resolved is not None:
+            self._check_history_proof(proof, resolved, source_tf, invalidate=local)
         if begin is not None and timeframe.begin_of_tf(begin) > timeframe.begin_of_tf(selected_end):
             if not local:
                 proof.save(publish=False)
@@ -710,32 +713,64 @@ class Indicators:
 
         use_time_begin, use_time_end = self.check_call_time_intervals(time_begin, time_end, timeframe)
         request = _ohlcv_request(self, symbols)
-        if self.indicators_mode != IndicatorsMode.offline and use_time_begin <= use_time_end:
-            resolved = self.source_data.resolve_symbol(symbols, local=self._cache_only)
-            if resolved is None:
-                error = LTIExceptionCacheMiss(symbols, timeframe, use_time_begin.astype('datetime64[D]'))
-                if request is not None:
-                    request.annotate(error, 'cache_miss')
-                raise error
-            symbols = resolved
-            if request is not None:
-                request.symbol = resolved
         if request is not None and indicator_name == 'OHLCV' and request.timeframe == timeframe:
             request.start, request.end = use_time_begin, use_time_end
-            if self.indicators_mode != IndicatorsMode.offline and use_time_begin <= use_time_end:
+
+        if self.indicators_mode == IndicatorsMode.offline or use_time_begin > use_time_end:
+            return self.get_indicator_out_raw(indicator_name, indicator_module, symbols, timeframe, indicator_kwargs,
+                                              use_time_begin, use_time_end)
+
+        check_declared_windows(indicator_module, indicator_kwargs)
+        market_read = _active_market_read.get()
+        if market_read is not None and market_read.matches(self.source_data, symbols):
+            return self._read_indicator(indicator_name, indicator_module, symbols, timeframe, indicator_kwargs,
+                                        use_time_begin, use_time_end, request)
+
+        resolved = self.source_data.resolve_symbol(symbols, local=self._cache_only)
+        if resolved is None and self._cache_only:
+            error = LTIExceptionCacheMiss(symbols, timeframe, use_time_begin.astype('datetime64[D]'))
+            if request is not None:
+                request.annotate(error, 'cache_miss')
+            raise error
+
+        canonical = symbols if resolved is None else resolved
+        args = timeframe, indicator_kwargs, use_time_begin, use_time_end, request
+        if not self.source_data.needs_market_catalogue(symbols):
+            return self._read_indicator(indicator_name, indicator_module, canonical, *args)
+
+        market_read = _MarketRead(self.source_data, symbols, resolved)
+        token = _active_market_read.set(market_read)
+        try:
+            try:
+                return self._read_indicator(indicator_name, indicator_module, canonical, *args)
+            except _MarketChanged:
+                # Discovery stopped before any candle was sent. Rebuild the
+                # local prefix, grow state and indicator under the selected key.
+                if request is not None:
+                    request.clear_observations()
+                return self._read_indicator(indicator_name, indicator_module, market_read.symbol, *args)
+        finally:
+            _active_market_read.reset(token)
+
+    def _read_indicator(self, indicator_name, indicator_module, symbol, timeframe, indicator_kwargs, begin, end,
+                        request):
+        if request is not None:
+            request.symbol = symbol
+            if indicator_name == 'OHLCV' and request.timeframe == timeframe:
                 source_tf = Timeframe.t1d if timeframe.is_calendar or timeframe > Timeframe.t1d else timeframe
-                proof = self.source_data.history_proof(symbols, source_tf, _history_bounds_now())
-                right = source_tf.begin_of_tf(use_time_end)
+                proof = self.source_data.history_proof(symbol, source_tf, _history_bounds_now())
+                right = source_tf.begin_of_tf(end)
                 if proof.first is not None:
-                    self._check_history_proof(proof, symbols, source_tf)
+                    self._check_history_proof(proof, symbol, source_tf)
                     if proof.first is not None and right < proof.first:
                         if self.indicators_mode == IndicatorsMode.fixed:
-                            self._check_fixed_ohlcv_window(symbols, timeframe, source_tf, use_time_begin, use_time_end)
+                            self._check_fixed_ohlcv_window(symbol, timeframe, source_tf, begin, end)
                         if self.indicators_mode != IndicatorsMode.live:
-                            self.source_data.check_source_limit(symbols, self.time_begin.astype('datetime64[D]'))
-                        self.source_data.reject_before_history_start(proof, symbols, right)
+                            self.source_data.check_source_limit(symbol, self.time_begin.astype('datetime64[D]'))
+                        self.source_data.reject_before_history_start(proof, symbol, right)
 
-        return self.get_indicator_out_raw(indicator_name, indicator_module, symbols, timeframe, indicator_kwargs, use_time_begin, use_time_end)
+        return self.get_indicator_out_raw(indicator_name, indicator_module, symbol, timeframe, indicator_kwargs,
+                                          begin, end)
 
     def get_indicator_out_raw(self, indicator_name, indicator_module, symbols, timeframe, indicator_kwargs, time_begin,
                           time_end):

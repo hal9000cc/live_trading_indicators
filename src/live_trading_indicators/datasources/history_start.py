@@ -87,6 +87,7 @@ class HistoryStart:
             self.key = key
             self.entry = self.cache.read_history_start(key)
             self.check(invalidate=False)
+        return self.key == key
 
     def witness_page(self, timeframe, first):
         if self.key is None or timeframe == self.key[2]:

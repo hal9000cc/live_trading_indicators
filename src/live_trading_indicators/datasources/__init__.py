@@ -3,7 +3,7 @@ import sqlite3
 from typing import NamedTuple, Optional
 from ..exceptions import *
 from ..exceptions import _ohlcv_request
-from .online_source import _SourceRead, _valid_times, strict_times
+from .online_source import _MarketChanged, _SourceRead, _active_market_read, _valid_times, strict_times
 from .sqlite_cache import Sqlite3Cache
 from .history_bounds import UNKNOWN, HistoryBounds
 from .history_start import HistoryStart, alias_symbol, binance_history_symbol, ccxt_unified_symbol, local_bounds
@@ -54,13 +54,19 @@ class SourceData:
         self.sql_bars_cache = Sqlite3Cache(self.config)
 
     def resolve_symbol(self, symbol, *, local, bounds=False):
-        if not self.ccxt or ccxt_unified_symbol(symbol) or not isinstance(symbol, str):
+        if not self.ccxt or not isinstance(symbol, str):
             return symbol
         adapter = self.online_source
         if adapter is not None:
             return adapter.resolve_alias(symbol, self.sql_bars_cache, local=local, bounds=bounds)
+        if ccxt_unified_symbol(symbol):
+            return symbol
         candidates = self.sql_bars_cache.read_symbol_alias(self.datasource_id, self.alias_context, symbol)
         return alias_symbol(symbol, candidates, bounds=bounds)
+
+    def needs_market_catalogue(self, symbol):
+        return (self.ccxt and self.online_source is not None and
+                self.online_source.needs_market_catalogue(symbol) and self.online_source.exchange.markets is None)
 
     def history_key(self, symbol, timeframe):
         if not self.can_read_local_quotes(symbol):
@@ -75,6 +81,9 @@ class SourceData:
         return HistoryStart(self.sql_bars_cache, self.history_key(symbol, timeframe), observed_at, refresh)
 
     def can_read_local_quotes(self, symbol):
+        read = _active_market_read.get()
+        if read is not None and read.pending and read.unresolved and read.matches(self, symbol):
+            return False
         if self.explicit_binance_utc and (not ccxt_unified_symbol(symbol) or ':' in symbol):
             return False
         return self.quote_identity_known and not self.ambiguous_parameters
@@ -453,7 +462,7 @@ class SourceData:
                 downloaded_days = self.download_days(symbol, timeframe, date_from, date_to, day_for_grow,
                                                      live_now, time_end, live_days=live_days, retry_days=retry_days,
                                                      day_updates=day_updates, proof=proof)
-            except (LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
+            except (_MarketChanged, LTIExceptionBadParameterValue, LTIExceptionSymbolNotFound):
                 raise
             except Exception as error:
                 if request is not None and getattr(error, 'details', None) is None:
