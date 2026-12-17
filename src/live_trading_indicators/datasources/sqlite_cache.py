@@ -10,6 +10,7 @@ from ..indicator_data import OHLCV_day
 from ..constants import TIME_TYPE, PRICE_TYPE, VOLUME_TYPE, TIME_UNITS_IN_ONE_SECOND
 from ..exceptions import *
 
+from .instrument import Instrument
 from .sqlite_migrations import DATABASE_VERSION, DATABASE_REVISION, prepare_database, read_config
 from .history_bounds import as_milliseconds
 from .online_source import strict_times
@@ -66,6 +67,17 @@ class Sqlite3Cache:
             return 'X:' + symbol
         return symbol.lower()
 
+    def _storage_symbol(self, instrument):
+        if instrument.market_id is None:
+            return self.quote_symbol(instrument.symbol)
+        # Released quote keys are folded text. The reserved uppercase prefix
+        # and JSON pair preserve both exact strings without rewriting old rows.
+        return 'M:' + json.dumps((instrument.symbol, instrument.market_id), separators=(',', ':'))
+
+    def _columns(self, instrument, timeframe):
+        assert not instrument.series_params
+        return instrument.source, self._storage_symbol(instrument), timeframe
+
     def get_compression_module(self, compression_type):
 
         compression_module = self.compression_modules.get(compression_type)
@@ -99,10 +111,11 @@ class Sqlite3Cache:
 
         return np.frombuffer(array_bytes, dtype=dtype)
 
-    def save_day(self, source, symbol, timeframe, day_date, bar_data, *, source_observed=False, proof=None):
+    def save_day(self, instrument, timeframe, day_date, bar_data, *, source_observed=False, proof=None):
         assert isinstance(bar_data, OHLCV_day)
 
-        logging.debug(f'saving to sql {source} {symbol} {timeframe} {day_date}')
+        source, storage_symbol, timeframe = self._columns(instrument, timeframe)
+        logging.debug(f'saving to sql {instrument} {timeframe} {day_date}')
 
         if self.compression_type == CompressionType.auto:
             if timeframe.value <= 1 * TIME_UNITS_IN_ONE_SECOND:
@@ -116,7 +129,7 @@ class Sqlite3Cache:
 
         params = {
             'source': source,
-            'symbol': self.quote_symbol(symbol),
+            'symbol': storage_symbol,
             'timeframe': timeframe,
             'day': self.day_to_int(day_date),
             'compression_type': compression_type.value
@@ -154,19 +167,38 @@ class Sqlite3Cache:
         row = self.sl3base.execute(
             'SELECT candidates FROM symbol_aliases WHERE (source, context, alias) = (?, ?, ?)',
             (source, context, alias)).fetchone()
-        return None if row is None else tuple(json.loads(row[0]))
+        return None if row is None else tuple(tuple(pair) for pair in json.loads(row[0]))
 
-    def save_symbol_alias(self, source, context, alias, candidates):
+    def save_symbol_alias(self, source, context, alias, candidates, *, canonical=False):
+        legacy_market_id = candidates[0][1] if canonical else None
+        encoded = json.dumps(candidates)
+        current = self.sl3base.execute(
+            'SELECT candidates, legacy_market_id FROM symbol_aliases WHERE (source, context, alias) = (?, ?, ?)',
+            (source, context, alias)).fetchone()
+        if current is not None and current[0] == encoded and (current[1] is not None or not canonical):
+            return
         self.sl3base.execute("""
-            INSERT INTO symbol_aliases (source, context, alias, candidates) VALUES (?, ?, ?, ?)
-            ON CONFLICT (source, context, alias) DO UPDATE SET candidates = excluded.candidates
-            WHERE candidates <> excluded.candidates
-            """, (source, context, alias, json.dumps(candidates)))
+            INSERT INTO symbol_aliases (source, context, alias, candidates, legacy_market_id) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (source, context, alias) DO UPDATE SET
+                candidates = excluded.candidates,
+                legacy_market_id = COALESCE(symbol_aliases.legacy_market_id, excluded.legacy_market_id)
+            WHERE candidates <> excluded.candidates OR (symbol_aliases.legacy_market_id IS NULL
+                                                       AND excluded.legacy_market_id IS NOT NULL)
+            """, (source, context, alias, encoded, legacy_market_id))
+
+    def owns_legacy_symbol(self, instrument):
+        symbol = instrument.symbol
+        if self.quote_symbol(symbol) != symbol.lower():
+            return False
+        row = self.sl3base.execute(
+            "SELECT legacy_market_id FROM symbol_aliases WHERE (source, context, alias) = (?, '', ?)",
+            (instrument.source, symbol)).fetchone()
+        return row == (instrument.market_id,)
 
     def read_history_start(self, key):
         return self.sl3base.execute(
             """SELECT first_time, checked_at FROM history_start
-               WHERE (source, symbol, timeframe) = (?, ?, ?)""", key).fetchone()
+               WHERE (source, symbol, timeframe) = (?, ?, ?)""", self._columns(*key)).fetchone()
 
     def reconcile_history_start(self, proof, *, publish):
         self.sl3base.execute('BEGIN IMMEDIATE')
@@ -182,45 +214,47 @@ class Sqlite3Cache:
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (source, symbol, timeframe) DO UPDATE
                 SET first_time = excluded.first_time, checked_at = excluded.checked_at
-                """, (*key, candidate, as_milliseconds(proof.observed_at)))
+                """, (*self._columns(*key), candidate, as_milliseconds(proof.observed_at)))
         elif delete:
             self.sl3base.execute("""
                 DELETE FROM history_start WHERE (source, symbol, timeframe) = (?, ?, ?)
-                """, key)
+                """, self._columns(*key))
 
     def earlier_observation(self, key, first, cutoff):
         return self.first_observation(key, None, min(first - np.timedelta64(1, 'ms'), cutoff))
 
     def first_observation(self, key, begin, end):
-        source, symbol, timeframe = key
-        with closing(self.observed_dates(source, symbol, timeframe, begin, end)) as dates:
+        instrument, timeframe = key
+        with closing(self.observed_dates(instrument, timeframe, begin, end)) as dates:
             for date in dates:
-                labels = self.observed_times(source, symbol, timeframe, date)
+                labels = self.observed_times(instrument, timeframe, date)
                 index = 0 if begin is None else np.searchsorted(labels, begin)
                 if index < len(labels) and labels[index] <= end:
                     return labels[index]
 
-    def observed_times(self, source, symbol, timeframe, date):
-        day = self.load_day(source, symbol, timeframe, date, observed=True)
+    def observed_times(self, instrument, timeframe, date):
+        day = self.load_day(instrument, timeframe, date, observed=True)
         if day is None:
             return np.empty(0, dtype=TIME_TYPE)
         return strict_times(timeframe, day.time, day.open, day.high, day.low, day.close, day.volume)
 
-    def observed_dates(self, source, symbol, timeframe, start, end):
+    def observed_dates(self, instrument, timeframe, start, end):
         rows = self.sl3base.execute("""
             SELECT day FROM quote_origins
             WHERE (source, symbol, timeframe) = (?, ?, ?)
               AND day BETWEEN COALESCE(?, -9223372036854775808) AND ?
             ORDER BY day
-            """, (source, self.quote_symbol(symbol), timeframe, None if start is None else self.day_to_int(start),
+            """, (*self._columns(instrument, timeframe), None if start is None else self.day_to_int(start),
                   self.day_to_int(end)))
         return (self.day_from_int(day) for day, in rows)
 
-    def load_day(self, source, symbol, timeframe, day_date, *, observed=False):
+    def load_day(self, instrument, timeframe, day_date, *, observed=False, legacy=False):
+        source, storage_symbol, timeframe = self._columns(instrument, timeframe)
+        symbol = instrument.symbol
 
         params = {
             'source': source,
-            'symbol': self.quote_symbol(symbol),
+            'symbol': storage_symbol,
             'timeframe': timeframe,
             'day': self.day_to_int(day_date)
         }
@@ -241,6 +275,8 @@ class Sqlite3Cache:
 
         day_data = query_result.fetchone()
         if day_data is None:
+            if legacy and instrument.market_id is not None:
+                return self.load_day(Instrument(source, symbol), timeframe, day_date)
             return None
 
         if len(day_data[0]) == 0:

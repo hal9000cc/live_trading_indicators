@@ -3,10 +3,11 @@ import sqlite3
 from typing import NamedTuple, Optional
 from ..exceptions import *
 from ..exceptions import _ohlcv_request
-from .online_source import _MarketChanged, _SourceRead, _active_market_read, _valid_times, strict_times
+from .online_source import _MarketChanged, _SourceRead, _valid_times, strict_times
+from .instrument import Instrument, MarketRead, UNVERIFIED_SERIES, active_market_read
 from .sqlite_cache import Sqlite3Cache
 from .history_bounds import UNKNOWN, HistoryBounds
-from .history_start import HistoryStart, alias_symbol, binance_history_symbol, ccxt_unified_symbol, local_bounds
+from .history_start import HistoryStart, alias_market, binance_history_symbol, ccxt_unified_symbol, local_bounds
 from ..indicator_data import *
 from ..constants import PRICE_TYPE, VOLUME_TYPE, ONE_DAY, ONE_MILLISECOND
 
@@ -53,47 +54,93 @@ class SourceData:
 
         self.sql_bars_cache = Sqlite3Cache(self.config)
 
-    def resolve_symbol(self, symbol, *, local, bounds=False):
-        if not self.ccxt or not isinstance(symbol, str):
-            return symbol
-        adapter = self.online_source
-        if adapter is not None:
-            return adapter.resolve_alias(symbol, self.sql_bars_cache, local=local, bounds=bounds)
-        if ccxt_unified_symbol(symbol):
-            return symbol
-        candidates = self.sql_bars_cache.read_symbol_alias(self.datasource_id, self.alias_context, symbol)
-        return alias_symbol(symbol, candidates, bounds=bounds)
+    def _active_market(self, symbol):
+        read = active_market_read.get()
+        return read if read is not None and read.matches(self, symbol) else None
 
-    def needs_market_catalogue(self, symbol):
-        return (self.ccxt and self.online_source is not None and
-                self.online_source.needs_market_catalogue(symbol) and self.online_source.exchange.markets is None)
+    def instrument(self, symbol):
+        read = self._active_market(symbol)
+        if read is not None:
+            return read.instrument
+        adapter = self.online_source
+        if not self.ccxt or (adapter is not None and not adapter.uses_market_catalogue):
+            folded_cache = not self.ccxt and not self.sql_bars_cache.exact_symbols
+            identity = symbol.lower() if folded_cache else symbol
+            return Instrument(self.datasource_id, identity, series_params=self._series_params)
+
+        if adapter is not None and adapter.exchange.markets:
+            market = adapter.resolve_catalogue_market(adapter.exchange, symbol, None, local=True, bounds=True)
+            return None if market is None else self.market_instrument(market)
+
+    @property
+    def _series_params(self):
+        return () if self.quote_identity_known and not self.ambiguous_parameters else UNVERIFIED_SERIES
+
+    def market_instrument(self, market):
+        adapter = self.online_source
+        params = () if adapter._default_history_series(market) else UNVERIFIED_SERIES
+        return Instrument(self.datasource_id, market['symbol'], market['id'], params)
+
+    def market_read(self, symbol, *, local, allow_legacy=False, bounds=False):
+        adapter = self.online_source
+        if not self.ccxt or (adapter is not None and not adapter.uses_market_catalogue):
+            return MarketRead(self, symbol, self.instrument(symbol))
+
+        context = self.alias_context if adapter is None else adapter._alias_context()
+        cache = self.sql_bars_cache
+        if adapter is not None and adapter.exchange.markets is not None:
+            market = adapter.resolve_catalogue_market(adapter.exchange, symbol, cache, local=local, bounds=bounds)
+            instrument = None if market is None else self.market_instrument(market)
+            legacy = instrument is not None and cache.owns_legacy_symbol(instrument)
+            return MarketRead(self, symbol, instrument, legacy=legacy)
+
+        stored = cache.read_symbol_alias(self.datasource_id, context, symbol)
+        pair = None if stored and len(stored) > 1 and not local else alias_market(symbol, stored, bounds=bounds)
+        if pair is not None:
+            canonical, market_id = pair
+            params = self._series_params
+            if self.explicit_binance_utc and ':' in canonical:
+                params = UNVERIFIED_SERIES
+            instrument = Instrument(self.datasource_id, canonical, market_id, params)
+            legacy = cache.owns_legacy_symbol(instrument)
+            return MarketRead(self, symbol, instrument, pending=not local, legacy=legacy)
+
+        # The owner's archive rule applies to old canonical days only. An
+        # absent binding in the default context cannot authorize a new write.
+        if (allow_legacy and local and stored is None and not context
+                and self._legacy_canonical(symbol) and (not self.explicit_binance_utc or ':' not in symbol)):
+            instrument = Instrument(self.datasource_id, symbol, series_params=self._series_params)
+            return MarketRead(self, symbol, instrument, legacy=True)
+        return MarketRead(self, symbol, None, pending=not local)
+
+    @staticmethod
+    def _legacy_canonical(symbol):
+        # The old folded cache discarded case and did not store exchange IDs.
+        return ccxt_unified_symbol(symbol) and symbol == symbol.upper()
 
     def history_key(self, symbol, timeframe):
-        if not self.can_read_local_quotes(symbol):
+        instrument = self.instrument(symbol)
+        if not self.can_read_local_quotes(instrument):
             return None
-        if self.datasource_id == 'binance':
-            symbol = binance_history_symbol(symbol)
-        elif self.ccxt and not ccxt_unified_symbol(symbol):
+        if self.ccxt and instrument.market_id is None:
             return None
-        return None if symbol is None else (self.datasource_id, symbol, timeframe)
+        if self.datasource_id == 'binance' and binance_history_symbol(instrument.symbol) is None:
+            return None
+        return instrument, timeframe
 
     def history_proof(self, symbol, timeframe, observed_at, refresh=False):
         return HistoryStart(self.sql_bars_cache, self.history_key(symbol, timeframe), observed_at, refresh)
 
-    def can_read_local_quotes(self, symbol):
-        read = _active_market_read.get()
-        if read is not None and read.pending and read.unresolved and read.matches(self, symbol):
-            return False
-        if self.explicit_binance_utc and (not ccxt_unified_symbol(symbol) or ':' in symbol):
-            return False
-        return self.quote_identity_known and not self.ambiguous_parameters
+    @staticmethod
+    def can_read_local_quotes(instrument):
+        return instrument is not None and not instrument.series_params
 
     @property
     def source_limit(self):
         return self.local_source_limit if self.online_source is None else self.online_source.history_start
 
     def observed_day_times(self, symbol, timeframe, date):
-        return self.sql_bars_cache.observed_times(self.datasource_id, symbol, timeframe, date)
+        return self.sql_bars_cache.observed_times(self.instrument(symbol), timeframe, date)
 
     def check_source_limit(self, symbol, begin):
         limit = self.source_limit
@@ -120,7 +167,7 @@ class SourceData:
 
     def local_history_bounds(self, proof, symbol, timeframe, begin, end, *, days, retained):
         self.validate_local_symbol(symbol)
-        if not self.can_read_local_quotes(symbol):
+        if not self.can_read_local_quotes(self.instrument(symbol)):
             return UNKNOWN
 
         def has_bar(label):
@@ -169,12 +216,15 @@ class SourceData:
             if (np.datetime64(now, 'D') - day_date).astype(np.int64) < DAYS_WAIT_FOR_ENTIRE:
                 return False
 
-        if self.can_read_local_quotes(symbol) and vars(bar_data).get('cacheable', True):
+        instrument = self.instrument(symbol)
+        if (self.can_read_local_quotes(instrument) and vars(bar_data).get('cacheable', True)
+                and (instrument.market_id is not None or not self.ccxt
+                     or not self.online_source.uses_market_catalogue)):
             labels = vars(bar_data).get('source_labels', ())
             source_observed = len(labels) > 0 and np.array_equal(
                 labels, strict_times(timeframe, bar_data.time, bar_data.open, bar_data.high,
                                      bar_data.low, bar_data.close, bar_data.volume))
-            self.sql_bars_cache.save_day(self.datasource_id, symbol, timeframe, day_date, bar_data,
+            self.sql_bars_cache.save_day(instrument, timeframe, day_date, bar_data,
                                          source_observed=source_observed, proof=proof)
         return True
 
@@ -190,8 +240,12 @@ class SourceData:
 
     def bars_of_day_from_cache(self, symbol, timeframe, day_date):
 
-        bar_data = (self.sql_bars_cache.load_day(self.datasource_id, symbol, timeframe, day_date)
-                    if self.can_read_local_quotes(symbol) else None)
+        read = self._active_market(symbol)
+        instrument = self.instrument(symbol)
+        if not self.can_read_local_quotes(instrument):
+            return None
+        bar_data = self.sql_bars_cache.load_day(instrument, timeframe, day_date,
+                                              legacy=read is not None and read.legacy)
 
         if bar_data is not None:
             self.count_file_load += 1

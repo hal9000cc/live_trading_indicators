@@ -40,6 +40,7 @@ import numpy as np
 import pytest
 
 import live_trading_indicators as lti
+from live_trading_indicators.datasources.instrument import Instrument
 from live_trading_indicators.datasources.sqlite_cache import Sqlite3Cache
 from live_trading_indicators.indicator_data import OHLCV_day
 from live_trading_indicators.timeframe import Timeframe
@@ -324,8 +325,8 @@ def test_duplicate_key_saves_succeed_and_first_row_is_fully_preserved(tmp_path):
     first, second = payload(base=100.0), payload(base=500.0)
 
     # Both calls must return normally: the re-save is a success, not an error path.
-    cache.save_day('task031src', 'symdup', Timeframe.t1h, DAY, first)
-    cache.save_day('task031src', 'symdup', Timeframe.t1h, DAY, second)
+    cache.save_day(Instrument('task031src', 'symdup'), Timeframe.t1h, DAY, first)
+    cache.save_day(Instrument('task031src', 'symdup'), Timeframe.t1h, DAY, second)
     cache.sl3base.close()
 
     rows = raw_quotes(db)
@@ -340,7 +341,7 @@ def test_duplicate_key_saves_succeed_and_first_row_is_fully_preserved(tmp_path):
 
     # The public loader on the reopened file must agree with the independent oracle.
     reopened = open_cache(db)
-    loaded = reopened.load_day('task031src', 'symdup', Timeframe.t1h, DAY)
+    loaded = reopened.load_day(Instrument('task031src', 'symdup'), Timeframe.t1h, DAY)
     assert_fields(loaded, {name: np.asarray(first.data[name]) for name in FIELDS},
                   'reopened load_day')
     reopened.sl3base.close()
@@ -351,15 +352,15 @@ def test_empty_day_stays_the_first_row_for_its_key(tmp_path):
     cache = open_cache(db)
     empty = OHLCV_day.empty_day('symempty', Timeframe.t1h, 'task031src', DAY, False)
     real = payload()
-    cache.save_day('task031src', 'symempty', Timeframe.t1h, DAY, empty)
-    cache.save_day('task031src', 'symempty', Timeframe.t1h, DAY, real)
+    cache.save_day(Instrument('task031src', 'symempty'), Timeframe.t1h, DAY, empty)
+    cache.save_day(Instrument('task031src', 'symempty'), Timeframe.t1h, DAY, real)
     cache.sl3base.close()
 
     rows = raw_quotes(db)
     assert len(rows) == 1
     assert len(rows[0]['time']) == 0, 'the stored empty day must stay empty'
     reopened = open_cache(db)
-    loaded = reopened.load_day('task031src', 'symempty', Timeframe.t1h, DAY)
+    loaded = reopened.load_day(Instrument('task031src', 'symempty'), Timeframe.t1h, DAY)
     assert loaded is not None and loaded.is_empty(), 'load_day must restore the empty day'
     reopened.sl3base.close()
 
@@ -375,7 +376,7 @@ def test_different_keys_keep_storing_independently(tmp_path):
         ('srcA', 'k2', Timeframe.t1h, DAY, 500.0),          # different symbol
     ]
     for source, symbol, timeframe, day, base in writes:
-        cache.save_day(source, symbol, timeframe, day, payload(base=base, day=day))
+        cache.save_day(Instrument(source, symbol), timeframe, day, payload(base=base, day=day))
     cache.sl3base.close()
 
     rows = raw_quotes(db)
@@ -395,8 +396,8 @@ def test_symbol_case_is_one_key_and_the_first_row_wins(tmp_path):
     cache = open_cache(db)
     first = payload(base=100.0)
     second = payload(base=900.0)
-    cache.save_day('task031src', 'SymCase', Timeframe.t1h, DAY, first)
-    cache.save_day('task031src', 'symcase', Timeframe.t1h, DAY, second)  # same normalized key
+    cache.save_day(Instrument('task031src', 'SymCase'), Timeframe.t1h, DAY, first)
+    cache.save_day(Instrument('task031src', 'symcase'), Timeframe.t1h, DAY, second)  # same normalized key
     cache.sl3base.close()
 
     rows = raw_quotes(db)
@@ -421,14 +422,14 @@ def test_trigger_integrity_error_for_a_new_key_propagates(tmp_path):
     cache.sl3base.execute(_POISON_TRIGGER)
 
     with pytest.raises(sqlite3.IntegrityError) as error:
-        cache.save_day(_POISON_SOURCE, 'sympoison', Timeframe.t1h, DAY, payload())
+        cache.save_day(Instrument(_POISON_SOURCE, 'sympoison'), Timeframe.t1h, DAY, payload())
     assert 'TASK-031 independent integrity trigger' in str(error.value), (
         'the real integrity reason must be visible, not swallowed')
 
     # Nothing was stored for the refused key, and the connection keeps working normally.
     rows = raw_quotes(db)
     assert all(row['source'] != _POISON_SOURCE for row in rows), 'refused INSERT must not persist'
-    cache.save_day('task031normal', 'symok', Timeframe.t1h, DAY, payload())
+    cache.save_day(Instrument('task031normal', 'symok'), Timeframe.t1h, DAY, payload())
     rows = raw_quotes(db)
     assert [row['symbol'] for row in rows] == ['symok'], 'unrelated keys keep working'
     cache.sl3base.close()
@@ -444,11 +445,11 @@ def test_conflict_on_a_different_constraint_propagates(tmp_path):
     db = tmp_path / 'partial' / 'quotes.db'
     cache = open_cache(db)
     cache.sl3base.execute('CREATE UNIQUE INDEX task031_one_row_per_symbol ON quotes(symbol)')
-    cache.save_day('task031src', 'symux', Timeframe.t1h, DAY, payload())
+    cache.save_day(Instrument('task031src', 'symux'), Timeframe.t1h, DAY, payload())
 
     with pytest.raises(sqlite3.IntegrityError):
         # Different day -> no PK conflict; violates the extra UNIQUE index instead.
-        cache.save_day('task031src', 'symux', Timeframe.t1h, DAY + np.timedelta64(1, 'D'), payload())
+        cache.save_day(Instrument('task031src', 'symux'), Timeframe.t1h, DAY + np.timedelta64(1, 'D'), payload())
     rows = raw_quotes(db)
     assert len(rows) == 1, 'the violated second INSERT must have changed nothing'
     cache.sl3base.close()
@@ -459,7 +460,7 @@ def test_plain_database_errors_propagate(tmp_path):
     cache = open_cache(db)
     cache.sl3base.close()
     with pytest.raises(sqlite3.ProgrammingError):
-        cache.save_day('task031src', 'symclosed', Timeframe.t1h, DAY, payload())
+        cache.save_day(Instrument('task031src', 'symclosed'), Timeframe.t1h, DAY, payload())
 
 
 # --------------------------------------------------------------------------- group C
@@ -607,7 +608,7 @@ def test_explicit_compression_stores_the_documented_bytes(tmp_path, compression,
     db = tmp_path / f'comp-{compression}' / 'quotes.db'
     cache = open_cache(db, compression=compression)
     day_data = payload(base=150.0)
-    cache.save_day('task031src', f'sym{compression}', Timeframe.t1h, DAY, day_data)
+    cache.save_day(Instrument('task031src', f'sym{compression}'), Timeframe.t1h, DAY, day_data)
     cache.sl3base.close()
 
     rows = raw_quotes(db)
@@ -651,7 +652,7 @@ def test_database_version_conversion_v1_and_v2_reach_the_current_version(tmp_pat
         for field in FIELDS:
             np.testing.assert_array_equal(rows[0][field], np.asarray(day_data.data[field]),
                                           err_msg=f'v{version} conversion lost {field}')
-        loaded = cache.load_day('vsrc', stored_symbol, Timeframe.t1h, DAY)
+        loaded = cache.load_day(Instrument('vsrc', stored_symbol), Timeframe.t1h, DAY)
         assert loaded is not None, 'a converted day must load'
         cache.sl3base.close()
 
@@ -686,7 +687,7 @@ def test_warm_pool_second_call_uses_cache_without_new_requests(tmp_path, scenari
 def test_independent_decoder_detects_a_single_byte_mutation(tmp_path):
     db = tmp_path / 'oracle' / 'quotes.db'
     cache = open_cache(db)
-    cache.save_day('task031src', 'symorc', Timeframe.t1h, DAY, payload())
+    cache.save_day(Instrument('task031src', 'symorc'), Timeframe.t1h, DAY, payload())
     cache.sl3base.close()
     clean = raw_quotes(db)
     expected = {field: np.asarray(payload().data[field]) for field in FIELDS}

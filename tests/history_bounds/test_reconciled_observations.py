@@ -111,11 +111,12 @@ with pytest.MonkeyPatch.context() as patch:
             assert len(rows(writer, 'SELECT first_time FROM history_start')) == 1
             if mode == 'floor-with-winner':
                 import numpy as np
+                from live_trading_indicators.datasources.instrument import Instrument
                 from live_trading_indicators.indicator_data import OHLCV_day
                 cache = writer.source_data.sql_bars_cache
                 day = np.datetime64(FIRST, 'D')
                 empty = OHLCV_day.empty_day(SYMBOL, lti.Timeframe.t1d, 'binance', day, False)
-                cache.save_day('binance', SYMBOL, lti.Timeframe.t1d, day, empty)
+                cache.save_day(Instrument('binance', SYMBOL), lti.Timeframe.t1d, day, empty)
     else:
         put(tape, FIRST)
         with pool(FIRST, FIRST, quotation_database=path) as writer:
@@ -242,7 +243,8 @@ def test_bybit_live_rejects_foreign_page_after_retry(ccxt_wire, utc_clock, monke
     symbol = 'BTC/USDT'
     with pool(first, src='ccxt.bybit', exchange_params={'limit': 1}, request_trys=3) as live:
         live.source_data.sql_bars_cache.sl3base.execute(
-            "INSERT INTO history_start VALUES ('ccxt.bybit', ?, 3600000, ?, ?)", (symbol, ms(first), ms(NOW)))
+            "INSERT INTO history_start VALUES ('ccxt.bybit', ?, 3600000, ?, ?)",
+            ('M:["BTC/USDT","BTCUSDT"]', ms(first), ms(NOW)))
         with pytest.raises(ccxt.ExchangeError, match='does not match the requested series'):
             live.OHLCV(symbol, '1h')
         assert len(calls) == 3 and calls[1] == calls[2]

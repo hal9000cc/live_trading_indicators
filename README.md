@@ -224,6 +224,17 @@ default quotation cache for those requests. Third-party adapters with
 `exchange_params` bypass shared quotes because the adapter defines the meaning
 of those parameters.
 
+CCXT quotes and history bounds use both the selected canonical symbol and the
+exchange's market ID. A local pool can reuse confirmed spellings saved by
+earlier calls. If the spelling is unknown locally, load the market in an
+online pool before using it offline.
+
+For legacy Binance data, cached days under `BTC/USDT` are treated as Spot
+and days under `BTC/USDT:USDT` as linear perpetual. Version 2.1.0 could store
+perpetual candles under `BTC/USDT`. An upgraded database will read those
+old candles as Spot because the original route cannot be recovered.
+Unresolved old rows keyed by the raw ID `BTCUSDT` remain isolated.
+
 ### Export in pandas dataframe
 
 Install the `pandas` extra for DataFrame export and examples that read quotes into pandas:

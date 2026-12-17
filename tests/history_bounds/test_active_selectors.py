@@ -554,7 +554,8 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
                       *('unknown',) if refutes else ('partial', floor))
 
         exchange.session.mount('https://', original)
-        if witness == 'same-series':
+        if witness in ('same-series', 'invalid', 'other-symbol', 'other-timeframe', 'invalid-first', 'valid-first'):
+            tape.put('spot', native_id, timeframe, rows)
             control = lti.Indicators('ccxt.bybit', request_trys=1,
                                      quotation_database=str(tmp_path / 'control.sqlite'))
             stack.enter_context(closing(control.source_data.sql_bars_cache.sl3base))
@@ -575,7 +576,7 @@ def test_bybit_refutes_floor_before_ordinary_prefix_timeout(ccxt_wire, utc_clock
             assert control_failure.value.__cause__ is timeout
             assert control_failure.value.details == failure.value.details
             assert control_queries == queries
-            assert not quote_rows(control)
+            assert not quote_rows(control) and not stored_starts(control)
 
         if refutes:
             tape.put('spot', native_id, timeframe, [row, *old_rows])

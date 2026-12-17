@@ -10,24 +10,10 @@ from .history_bounds import Probe, UNKNOWN, exact_bounds, valid_candle_time, val
 
 
 _active_read = ContextVar('ohlcv_source_read', default=None)
-_active_market_read = ContextVar('ohlcv_market_read', default=None)
 
 
 class _MarketChanged(Exception):
     """Restart local planning before the first candle request."""
-
-
-class _MarketRead:
-    def __init__(self, source_data, original, resolved):
-        self.source_data = source_data
-        self.original = original
-        self.symbol = original if resolved is None else resolved
-        self.unresolved = resolved is None
-        self.catalogue_failures = 0
-        self.pending = True
-
-    def matches(self, source_data, symbol):
-        return self.source_data is source_data and self.symbol == symbol
 
 
 def _valid_times(time, open_, high, low, close, volume, *, positive_low=False):

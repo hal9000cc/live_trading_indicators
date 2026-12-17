@@ -332,6 +332,18 @@ class RangeBarsSeries:
         # series are prepared and before any candle of the source timeframe is read.
         check_declared_windows(indicator_module, indicator_kwargs)
 
+        delegates = indicator_name == 'OHLCV' and timeframe not in (None, self.timeframe)
+
+        def read(symbol):
+            return self._read_indicator(indicator_name, indicator_module, symbol if delegates else symbols, timeframe,
+                                        indicator_kwargs, time_begin, time_end)
+
+        if self.indicators_mode == IndicatorsMode.offline:
+            return read(symbols)
+        return self.indicators._with_instrument(symbols if delegates else self.symbol, read)
+
+    def _read_indicator(self, indicator_name, indicator_module, symbols, timeframe,
+                        indicator_kwargs, time_begin, time_end):
         if indicator_name == 'OHLCV':
             horizon = self._horizon(time_end)
             if timeframe is not None and timeframe != self.timeframe:
@@ -355,14 +367,18 @@ class RangeBarsSeries:
 
         horizon = self._horizon(time_end)
         live = self.indicators_mode == IndicatorsMode.live
+        identity = self.indicators._indicator_identity(self.symbol)
+        requested = identity if symbols is None else self.indicators._indicator_identity(symbols)
+        cacheable = not live and identity is not None and requested is not None
         key = (indicator_name,
-               symbols.lower() if isinstance(symbols, str) else symbols,
+               identity,
+               requested,
                timeframe,
                tuple(indicator_kwargs.items()),
                horizon)
 
         is_builtin_pivot = indicator_module is PivotPoints._cached_calculation
-        out_full = None if live else self._out_cache.get(key)
+        out_full = self._out_cache.get(key) if cacheable else None
         candles = self._fetch_candles(horizon) if is_builtin_pivot and out_full is None else None
         rows = self._rows(horizon, candles)
         if out_full is None:
@@ -371,7 +387,7 @@ class RangeBarsSeries:
             else:
                 out_full = self._calculate(horizon, indicator_module, symbols, timeframe, None,
                                            **indicator_kwargs)
-            if not live:
+            if cacheable:
                 self._out_cache[key] = out_full
 
         if time_begin is None and time_end is None:
@@ -435,7 +451,9 @@ class RangeBarsSeries:
 
     def _rows(self, horizon, candles=None):
         live = self.indicators_mode == IndicatorsMode.live
-        build = None if live else self._build_cache.get(horizon)
+        identity = self.indicators._indicator_identity(self.symbol)
+        key = identity, horizon
+        build = None if live or identity is None else self._build_cache.get(key)
         if build is not None:
             return build
 
@@ -465,9 +483,9 @@ class RangeBarsSeries:
             'volume': out_volume[:n_rows]
         })
 
-        if not live:
-            self._build_cache[horizon] = rows
-            self._build_order.append(horizon)
+        if not live and identity is not None:
+            self._build_cache[key] = rows
+            self._build_order.append(key)
             while len(self._build_order) > 8:
                 self._build_cache.pop(self._build_order.pop(0), None)
 

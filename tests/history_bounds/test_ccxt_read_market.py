@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import live_trading_indicators as lti
+from live_trading_indicators.datasources.instrument import Instrument
 
 from .assertions import assert_bounds
 from .test_bybit_global import quote_rows
@@ -94,10 +95,11 @@ def test_binance_default_swap_uses_contract_key(tmp_path, ccxt_wire, utc_clock, 
             exchange.load_markets()
         assert reader.OHLCV(SPOT, '1h').close.tolist() == [302] * 24
         assert [q.market for q in tape.queries] == ['linear']
-        assert all(key[1] == SWAP for key in reader.cache)
-        assert {row[1] for row in quote_rows(reader)} == {SWAP.lower()}
+        assert all(key[1] == Instrument('ccxt.binance', SWAP, ALIAS) for key in reader.cache)
+        assert {row[1] for row in quote_rows(reader)} == {'M:["BTC/USDT:USDT","BTCUSDT"]'}
         conn = reader.source_data.sql_bars_cache.sl3base
-        assert conn.execute('SELECT DISTINCT symbol FROM quote_origins').fetchall() == [(SWAP.lower(),)]
+        assert conn.execute('SELECT DISTINCT symbol FROM quote_origins').fetchall() == [
+            ('M:["BTC/USDT:USDT","BTCUSDT"]',)]
         local = open_pool(stack, db, START, START, cache_only=True)
         before = list(tape.transport_attempts)
         assert_bounds(local.history_bounds(SPOT, '1h'), 'unknown')
@@ -182,10 +184,11 @@ def test_alias_replans_the_first_missing_source_period(tmp_path, ccxt_wire, utc_
         else:
             out = reader.OHLCV(ALIAS, timeframe)
             assert out.close.tolist() == [102] * 26
-            assert all(key[0] == SPOT for key in reader._live_days if reader._live_days[key][0])
+            assert {instrument for (instrument, _), (days, _) in reader._live_days.items() if days} == {
+                Instrument('ccxt.binance', SPOT, ALIAS)}
         assert tape.queries[n:] and {q.market for q in tape.queries[n:]} == {'spot'}
         assert {q.timeframe for q in tape.queries[n:]} == {timeframe}
-        assert SPOT in {key[1] for key in reader.cache} or mode == 'live'
+        assert Instrument('ccxt.binance', SPOT, ALIAS) in {key[1] for key in reader.cache} or mode == 'live'
 
 
 def test_alias_prestart_and_utc_proof_stay_in_the_selected_market(tmp_path, ccxt_wire, utc_clock):
@@ -222,4 +225,5 @@ def test_alias_prestart_and_utc_proof_stay_in_the_selected_market(tmp_path, ccxt
         assert_bounds(local.history_bounds(SPOT, '1h'), 'partial', bound)
         assert_bounds(local.history_bounds(SWAP, '1h'), 'unknown')
         conn = local.source_data.sql_bars_cache.sl3base
-        assert conn.execute('SELECT symbol, first_time FROM history_start').fetchall() == [(SPOT, ms(bound))]
+        assert conn.execute('SELECT symbol, first_time FROM history_start').fetchall() == [
+            ('M:["BTC/USDT","BTCUSDT"]', ms(bound))]

@@ -193,16 +193,23 @@ source requests. An earlier valid opening received during an in-flight read
 revokes a contradictory start, including one saved by another pool. This
 happens before any follow-up request for the missing page prefix.
 
-CCXT quote keys distinguish unified Spot and derivative symbols. Requested
-native IDs are resolved in their market context and saved lazily in
-`symbol_aliases`. A loaded catalogue takes precedence. When a cache miss
-requires loading markets, the read resolves the original input again and
-checks the selected canonical cache before requesting candles. Market discovery
-and the first candle page share the read's retry budget. Unresolved old
-native-ID quote rows remain in the database with their keys and values intact.
-Binance Spot through CCXT treats `timeZone='0'` as the default UTC series.
-When the CCXT client resolves a spot-style symbol to a perpetual contract,
-the candles use the contract's canonical cache key.
+CCXT quote keys combine the canonical symbol and the exact market ID returned
+by the same market lookup. Different IDs can share a canonical symbol, and
+different canonical symbols can share an ID. The original accepted CCXT
+argument remains available for candle requests. A loaded catalogue takes
+precedence over saved name mappings. When a cache miss requires market
+discovery, the read resolves the original argument again and checks the chosen
+series' cache before requesting candles. Market discovery and the first candle
+page share the read's retry budget. Binance Spot through CCXT treats
+`timeZone='0'` as the default UTC series.
+
+Older canonical quote days remain available to the matching canonical
+request, including `BTC/USDT` for Binance Spot and `BTC/USDT:USDT` for the
+linear perpetual. Release 2.1.0 could store contract candles under
+`BTC/USDT`. The upgrade reads those days as Spot because their historical
+route is unavailable. Raw keys without established identity, such as a
+legacy Binance `BTCUSDT` key, remain isolated. These old days cannot
+supply candle provenance or prove a history edge.
 
 Bybit's backward traversal stops searching left once the exact lower timestamp
 has been confirmed in the current call. The remaining budget checks the tail.
@@ -218,18 +225,36 @@ Official protocols: [Binance Spot](https://developers.binance.com/en/docs/produc
 ## SQLite version 4, revision 1
 
 The quotation database stores `version=4` and `revision=1` in `config`.
-The `history_start` table has the composite key `(source, symbol, timeframe)`.
-`timeframe` is the native duration in milliseconds, and `first_time` and
+The `history_start` key consists of the source, market and native timeframe.
+`timeframe` is the duration in milliseconds, and `first_time` and
 `checked_at` are UTC integer milliseconds. An absent row means the start has
-yet to be proven. The `quote_origins` table uses the quotation day key
-`(source, symbol, timeframe, day)` and records which newly inserted raw days
-can supply source observations. The marker is committed with the winning
-quotation insert. Both tables start empty and the v3 upgrade neither reads
-nor rewrites `quotes`. They occupy three initial SQLite pages including the
-history-start primary-key index. The v3 writer lock covers the schema and
-format metadata updates. Upgrades from v1 and v2 also perform the existing quote
-transformations. All required steps and the final format pair commit together
-under one writer lock.
+yet to be proven. `quotes` and `quote_origins` add the day to that key. The
+origin marker is committed with the winning quotation insert.
+
+For a CCXT market, all three tables store the market in their `symbol` column
+as an uppercase `M:` prefix followed by a compact JSON array of two strings,
+`[canonical_symbol, market_id]`. Both strings preserve case and punctuation.
+The prefix reserves a distinct namespace from released folded quote keys.
+For example, the key `M:["PUMP/USDC","@20"]` differs from
+`M:["PUMP/USDC","@188"]`. Adapters without market IDs keep their existing keys.
+Revision 1 stores only default CCXT series. A later revision can decode the
+pair when moving to a dedicated series table.
+
+`symbol_aliases` is keyed by source, market context and input spelling.
+`candidates` stores a JSON array of confirmed pairs, multiple pairs for an
+ambiguity, or an empty array if the catalogue rejected the input. A verified
+canonical mapping in the default context also reserves the first confirmed
+ID in `legacy_market_id` for reading an old day. This keeps one old day from
+joining multiple IDs when the canonical selection changes. The canonical
+mapping for new requests can still change with the catalogue. Legacy-only
+offline reads leave the metadata tables empty, and an identified quote takes
+priority over an old day.
+
+The v3 upgrade creates three empty metadata tables plus the history-start
+index. It neither reads nor rewrites `quotes`. The v3 writer lock covers
+the schema and format metadata updates. Upgrades from v1 and v2 also perform
+the existing quote transformations. All required steps and the final format
+pair commit together under one writer lock.
 
 Run the local API and migration checks with temporary databases and the default
 network guard.

@@ -213,7 +213,7 @@ def test_bybit_bounded_query_refutes_the_seeded_floor(ccxt_wire, utc_clock):
     source = pool.source_data.online_source
     pool.source_data.sql_bars_cache.sl3base.execute(
         'INSERT INTO history_start VALUES (?, ?, ?, ?, ?)',
-        ('ccxt.bybit', 'BTC/USDT', Timeframe.t1h, ms(FIRST), ms(utc_clock.value)))
+        ('ccxt.bybit', 'M:["BTC/USDT","BTCUSDT"]', Timeframe.t1h, ms(FIRST), ms(utc_clock.value)))
 
     assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
     assert stored_starts(pool) == []

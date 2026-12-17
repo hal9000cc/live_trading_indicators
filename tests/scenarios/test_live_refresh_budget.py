@@ -5,6 +5,7 @@ import json
 import numpy as np
 import pytest
 
+from live_trading_indicators.datasources.instrument import Instrument
 from live_trading_indicators.datasources.sqlite_cache import Sqlite3Cache
 from assertions import assert_rows, assert_values
 from data import raw_rows
@@ -26,9 +27,9 @@ def sqlite_reads(monkeypatch):
     original = Sqlite3Cache.load_day
     reads = []
 
-    def load(cache, source, symbol, timeframe, day):
-        row = original(cache, source, symbol, timeframe, day)
-        reads.append({"source": source, "symbol": symbol, "timeframe": str(timeframe),
+    def load(cache, instrument, timeframe, day, **kwargs):
+        row = original(cache, instrument, timeframe, day, **kwargs)
+        reads.append({"source": instrument.source, "symbol": instrument.symbol, "timeframe": str(timeframe),
                       "day": str(day), "hit": row is not None})
         return row
 
@@ -609,14 +610,14 @@ def reject_readonly_write(pool, read, monkeypatch, database, fail_date, persiste
     save = cache.save_day
     caught = []
 
-    def save_with_fault(source, symbol, timeframe, date, day, **kwargs):
+    def save_with_fault(instrument, timeframe, date, day, **kwargs):
         if date == fail_date.astype("datetime64[D]"):
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as observer:
                 saved = observer.execute("SELECT day FROM quotes ORDER BY day").fetchall()
             assert saved == [(int(date.astype("datetime64[D]").astype(int)),) for date in persisted_dates]
             connection.execute("PRAGMA query_only=ON")
         try:
-            return save(source, symbol, timeframe, date, day, **kwargs)
+            return save(instrument, timeframe, date, day, **kwargs)
         except sqlite3.OperationalError as error:
             caught.append((error, error.args, error.__cause__, error.__context__))
             raise
@@ -861,7 +862,8 @@ def test_retry_only_valid_ohlcv_can_replace_genuine_zero_volume(
     assert not closed
     assert_rows(old, rows[:21])
 
-    persisted = cache.load_day(pool.datasource_name, SYMBOL, recovered.timeframe, start.astype("datetime64[D]"))
+    instrument = Instrument(pool.datasource_name, SYMBOL)
+    persisted = cache.load_day(instrument, recovered.timeframe, start.astype("datetime64[D]"))
     assert persisted is not None
     assert len(persisted) == 24
     print("RETRY_QUOTE_22", [getattr(recovered, field)[22] for field in ("open", "high", "low", "close", "volume")],
@@ -1053,7 +1055,7 @@ def test_live_symbol_spellings_share_rollover_in_memory_and_sqlite(
         assert stored.execute("SELECT source, symbol, timeframe, day FROM quotes ORDER BY 1, 2, 3, 4").fetchall() == keys
         before_repeats = stored.execute("SELECT * FROM quotes ORDER BY source, symbol, timeframe, day").fetchall()
         for spelling, timeframe in sequence:
-            result = cache.load_day(SOURCE_ID, spelling, Timeframe.cast(timeframe), day)
+            result = cache.load_day(Instrument(SOURCE_ID, spelling), Timeframe.cast(timeframe), day)
             assert_rows(result, series[spelling.lower(), timeframe][:-1])
 
         # A real SQLite write would fail, even if it attempted to overwrite identical values.

@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 import live_trading_indicators as lti
+from live_trading_indicators.datasources.instrument import Instrument
 
 from adapters.test_pagination_http import (
     CandleHTTP, HOUR, PAST_DAY, bitget_spot, candle_rows, install_market,
@@ -90,9 +91,12 @@ def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch, utc_cl
 
     cache = pool.source_data.sql_bars_cache
     assert cache.sl3base.execute('SELECT count(*) FROM quotes').fetchone() == (0,)
-    writes = cache.sl3base.total_changes
+    instrument = Instrument('ccxt.bitget', 'ETH/USDT', 'ETHUSDT')
     bounds = pool.history_bounds('ETH/USDT', '1h')
-    assert cache.sl3base.total_changes == writes
+    assert cache.sl3base.execute('SELECT count(*) FROM quotes').fetchone() == (0,)
+    assert cache.sl3base.execute('SELECT count(*) FROM history_start').fetchone() == (0,)
+    assert cache.read_symbol_alias(instrument.source, '', instrument.symbol) == (
+        (instrument.symbol, instrument.market_id),)
     probes = candle_probes(log)
     assert_bounds(bounds, 'known', f'{day}T00:00', f'{day}T02:00')
     assert_ccxt_windows(probes, [midnight_ms(day), midnight_ms(day) + 2 * HOUR])
@@ -128,9 +132,9 @@ def test_bitget_two_markers_prove_bounds_on_ccxt_wire_window(monkeypatch, utc_cl
     with closing(sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True)) as reader:
         assert reader.execute('PRAGMA integrity_check').fetchone() == ('ok',)
         assert reader.execute('SELECT source, symbol, day FROM quotes').fetchall() == [
-            ('ccxt.bitget', 'eth/usdt', int(day.astype('int64'))),
+            ('ccxt.bitget', 'M:["ETH/USDT","ETHUSDT"]', int(day.astype('int64'))),
         ]
-    readback = cache.load_day('ccxt.bitget', 'ETH/USDT', lti.Timeframe.t1h, day)
+    readback = cache.load_day(instrument, lti.Timeframe.t1h, day)
     slots = np.searchsorted(readback.time, bounds.first_available_time), np.searchsorted(
         readback.time, bounds.last_available_time)
     assert list(readback.close[list(slots)]) == [float(raw[0][4]), float(raw[-1][4])]

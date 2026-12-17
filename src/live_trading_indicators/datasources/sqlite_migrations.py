@@ -50,6 +50,7 @@ CREATE TABLE symbol_aliases (
     context TEXT NOT NULL,
     alias TEXT NOT NULL,
     candidates TEXT NOT NULL,
+    legacy_market_id TEXT,
     PRIMARY KEY (source, context, alias)
 ) WITHOUT ROWID;
 """

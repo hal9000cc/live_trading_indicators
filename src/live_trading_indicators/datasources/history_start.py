@@ -57,13 +57,14 @@ def alias_market_context(params, options=()):
     return sha256(encoded).hexdigest()
 
 
-def alias_symbol(alias, candidates, *, bounds=False):
+def alias_market(alias, candidates, *, bounds=False):
     if candidates is None:
         return None
     if len(candidates) == 1:
         return candidates[0]
     if candidates:
-        message = f'Ambiguous market {alias!r}. Use a canonical symbol: {", ".join(candidates)}'
+        symbols = ', '.join(dict.fromkeys(symbol for symbol, _ in candidates))
+        message = f'Ambiguous market {alias!r}. Use a canonical symbol: {symbols}'
         if bounds:
             logging.warning(message)
         else:
@@ -90,7 +91,7 @@ class HistoryStart:
         return self.key == key
 
     def witness_page(self, timeframe, first):
-        if self.key is None or timeframe == self.key[2]:
+        if self.key is None or timeframe == self.key[1]:
             self.observe(first)
 
     def use(self, first):

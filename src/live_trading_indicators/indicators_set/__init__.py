@@ -16,7 +16,8 @@ from ..constants import PRICE_TYPE, VOLUME_TYPE, TIME_TYPE, TIME_UNITS_IN_ONE_SE
 from ..period_validation import check_declared_windows
 from ..datasources.history_bounds import EMPTY, MILLISECOND, UNKNOWN, known
 from ..datasources.history_start import active_history_start, alias_market_context, quote_parameters_are_ambiguous
-from ..datasources.online_source import _MarketChanged, _MarketRead, _active_market_read
+from ..datasources.instrument import Instrument, active_market_read
+from ..datasources.online_source import _MarketChanged
 from ..history_bounds import HistoryBounds
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,6 @@ class Indicators:
         self.indicators = {}
         self.cache = {}
         self._live_days = {}
-        self._exact_symbols = False
 
         self.with_incomplete_bar = with_incomplete_bar
 
@@ -233,7 +233,6 @@ class Indicators:
         self.datasource_name = datasource_id if local else online_source.datasource_name()
         self.source_data = datasources.SourceData(online_source, datasource_id, self.config)
         ccxt_source = builtin and datasource_id.startswith('ccxt.')
-        self._exact_symbols = not builtin or ccxt_source
         self.source_data.ccxt = ccxt_source
         if ccxt_source:
             self.source_data.alias_context = alias_market_context(exchange_params or {})
@@ -298,15 +297,25 @@ class Indicators:
         synthetic = timeframe.is_calendar or timeframe > Timeframe.t1d
         source_tf = Timeframe.t1d if synthetic else timeframe
 
-        resolved = None if not local and self.source_data.needs_market_catalogue(symbol) else (
-            self.source_data.resolve_symbol(symbol, local=True, bounds=True))
-        if resolved is None and local:
+        read = None
+        adapter = self.source_data.online_source
+        if local or not self.source_data.ccxt or (adapter.uses_market_catalogue and adapter.exchange.markets):
+            read = self.source_data.market_read(symbol, local=local, bounds=True)
+        if local and read.instrument is None:
             return UNKNOWN
-        if local:
-            symbol = resolved
 
+        token = active_market_read.set(read)
+        try:
+            return self._online_history_bounds(symbol, source_tf, timeframe, begin, end, selected_end,
+                                               observed_at, synthetic, local, refresh, read)
+        finally:
+            active_market_read.reset(token)
+
+    def _online_history_bounds(self, symbol, source_tf, timeframe, begin, end, selected_end,
+                               observed_at, synthetic, local, refresh, read):
+        resolved = symbol if read is None else read.symbol
         proof = self.source_data.history_proof(resolved, source_tf, observed_at, refresh)
-        if resolved is not None:
+        if proof.key is not None:
             self._check_history_proof(proof, resolved, source_tf, invalidate=local)
         if begin is not None and timeframe.begin_of_tf(begin) > timeframe.begin_of_tf(selected_end):
             if not local:
@@ -314,6 +323,7 @@ class Indicators:
             return EMPTY
 
         if local:
+            symbol = resolved
             days = {}
             retained = tuple(self._retained_source_labels(symbol, source_tf))
             if self.indicators_mode == IndicatorsMode.live:
@@ -355,17 +365,17 @@ class Indicators:
                     retained=self._retained_source_labels(symbol, timeframe), invalidate=invalidate)
 
     def _retained_source_labels(self, symbol, timeframe):
-        symbol, timeframe = self._live_key(symbol, timeframe)
+        instrument, timeframe = self._live_key(symbol, timeframe)
         for key, result in self.cache.items():
-            if key[:3] == ('OHLCV', symbol, timeframe) and 'source_labels' in vars(result):
+            if key[:3] == ('OHLCV', instrument, timeframe) and 'source_labels' in vars(result):
                 yield result.source_labels
 
     def _live_key(self, symbol, timeframe):
-        return symbol if self._exact_symbols else symbol.lower(), timeframe
+        return self.source_data.instrument(symbol), timeframe
 
     def _local_live_synthetic_bounds(self, proof, symbol, timeframe, begin, end, retained):
         self.source_data.validate_local_symbol(symbol)
-        if not self.source_data.can_read_local_quotes(symbol):
+        if not self.source_data.can_read_local_quotes(self.source_data.instrument(symbol)):
             return UNKNOWN
         floor = proof.first
         limit = self.source_data.source_limit
@@ -388,7 +398,7 @@ class Indicators:
                 index = np.searchsorted(labels, left)
                 if index < len(labels) and labels[index] <= right:
                     return True
-            key = self.datasource_id, symbol, Timeframe.t1d
+            key = self.source_data.instrument(symbol), Timeframe.t1d
             return self.source_data.sql_bars_cache.first_observation(key, left, right) is not None
 
         if first > last:
@@ -610,13 +620,21 @@ class Indicators:
 
         return indicator_proxy
 
+    def _indicator_identity(self, symbols):
+        if self.indicators_mode == IndicatorsMode.offline:
+            return Instrument(self.datasource_id, self.offline_symbol if self.offline_symbol is not None else '')
+        return self.source_data.instrument(symbols)
+
     def get_out_from_cache(self, indicator, symbols, timeframe, kwargs):
-        key = self.key_from_args(indicator, symbols, timeframe, kwargs, exact=self._exact_symbols)
-        return self.cache.get(key)
+        instrument = self._indicator_identity(symbols)
+        if instrument is not None:
+            return self.cache.get(self.key_from_args(indicator, instrument, timeframe, kwargs))
 
     def put_out_to_cache(self, indicator, symbols, timeframe, kwargs, out):
-        key = self.key_from_args(indicator, symbols, timeframe, kwargs, exact=self._exact_symbols)
-        self.cache[key] = out
+        instrument = self._indicator_identity(symbols)
+        if instrument is not None:
+            key = self.key_from_args(indicator, instrument, timeframe, kwargs)
+            self.cache[key] = out
 
     def get_indicator_out_valid(self, indicator_name, symbols, timeframe, indicator_kwargs, time_begin, time_end):
 
@@ -716,41 +734,35 @@ class Indicators:
         if request is not None and indicator_name == 'OHLCV' and request.timeframe == timeframe:
             request.start, request.end = use_time_begin, use_time_end
 
-        if self.indicators_mode == IndicatorsMode.offline or use_time_begin > use_time_end:
+        if self.indicators_mode == IndicatorsMode.offline:
             return self.get_indicator_out_raw(indicator_name, indicator_module, symbols, timeframe, indicator_kwargs,
                                               use_time_begin, use_time_end)
 
         check_declared_windows(indicator_module, indicator_kwargs)
-        market_read = _active_market_read.get()
-        if market_read is not None and market_read.matches(self.source_data, symbols):
-            return self._read_indicator(indicator_name, indicator_module, symbols, timeframe, indicator_kwargs,
+
+        def read(symbol):
+            return self._read_indicator(indicator_name, indicator_module, symbol, timeframe, indicator_kwargs,
                                         use_time_begin, use_time_end, request)
 
-        resolved = self.source_data.resolve_symbol(symbols, local=self._cache_only)
-        if resolved is None and self._cache_only:
-            error = LTIExceptionCacheMiss(symbols, timeframe, use_time_begin.astype('datetime64[D]'))
-            if request is not None:
-                request.annotate(error, 'cache_miss')
-            raise error
+        return self._with_instrument(symbols, read, request)
 
-        canonical = symbols if resolved is None else resolved
-        args = timeframe, indicator_kwargs, use_time_begin, use_time_end, request
-        if not self.source_data.needs_market_catalogue(symbols):
-            return self._read_indicator(indicator_name, indicator_module, canonical, *args)
-
-        market_read = _MarketRead(self.source_data, symbols, resolved)
-        token = _active_market_read.set(market_read)
+    def _with_instrument(self, symbol, operation, request=None):
+        current = active_market_read.get()
+        if current is not None and current.matches(self.source_data, symbol):
+            return operation(current.symbol)
+        market_read = self.source_data.market_read(symbol, local=self._cache_only, allow_legacy=True)
+        token = active_market_read.set(market_read)
         try:
             try:
-                return self._read_indicator(indicator_name, indicator_module, canonical, *args)
+                return operation(market_read.symbol)
             except _MarketChanged:
-                # Discovery stopped before any candle was sent. Rebuild the
-                # local prefix, grow state and indicator under the selected key.
+                # The adapter stopped before sending a candle request. Plan
+                # again without using the earlier series' prefix or state.
                 if request is not None:
                     request.clear_observations()
-                return self._read_indicator(indicator_name, indicator_module, market_read.symbol, *args)
+                return operation(market_read.symbol)
         finally:
-            _active_market_read.reset(token)
+            active_market_read.reset(token)
 
     def _read_indicator(self, indicator_name, indicator_module, symbol, timeframe, indicator_kwargs, begin, end,
                         request):
@@ -812,11 +824,8 @@ class Indicators:
                 self._live_days.pop(key)
 
     @staticmethod
-    def key_from_args(indicator, symbols, timeframe, kwargs, *, exact=False):
-        return (indicator,
-                symbols.lower() if isinstance(symbols, str) and not exact else symbols,
-                timeframe,
-                tuple(kwargs.items()))
+    def key_from_args(indicator, instrument, timeframe, kwargs):
+        return indicator, instrument, timeframe, tuple(kwargs.items())
 
     def get_bar_data(self, symbol, timeframe, bar_for_grow=None):
 
@@ -892,7 +901,7 @@ class Indicators:
                 time_start = max(time_start, first_day)
         time_end = self.live_time_end(output_timeframe)
         key = self._live_key(symbol, source_timeframe)
-        live_days, retry_days = self._live_days.setdefault(key, ({}, {}))
+        live_days, retry_days = ({}, {}) if key[0] is None else self._live_days.setdefault(key, ({}, {}))
         day_updates = {}
         bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
                                                  live_now=self.time_end, live_days=live_days, retry_days=retry_days,
@@ -1040,9 +1049,8 @@ class IndicatorProxy(ABC):
                                                  kwargs, time_begin, time_end)
 
     def data(self, symbols, timeframe, time_begin, time_end, **kwargs):
-
         return self.indicators.get_indicator_out_raw(self.indicator_name, self.indicator_module, symbols, timeframe,
-                                                 kwargs, time_begin, time_end)
+                                                     kwargs, time_begin, time_end)
 
     def _call_ohlcv(self, symbol, timeframe, time_begin, time_end, kwargs):
         request = _OHLCVRequest(self.indicators, symbol)
@@ -1072,6 +1080,12 @@ class IndicatorProxy(ABC):
 
 
 class IndicatorProxyOnline(IndicatorProxy):
+
+    def data(self, symbols, timeframe, time_begin, time_end, **kwargs):
+        check_declared_windows(self.indicator_module, kwargs)
+        raw_data = super().data
+        return self.indicators._with_instrument(
+            symbols, lambda symbol: raw_data(symbol, timeframe, time_begin, time_end, **kwargs))
 
     def __call__(self, symbols, timeframe, time_begin=None, time_end=None, **kwargs):
         if self.indicator_name == 'OHLCV':

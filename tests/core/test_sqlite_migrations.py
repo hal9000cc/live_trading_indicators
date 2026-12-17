@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 import live_trading_indicators as lti
+from live_trading_indicators.datasources.instrument import Instrument
 from live_trading_indicators.constants import PRICE_TYPE, TIME_TYPE, VOLUME_TYPE
 from live_trading_indicators.datasources.sqlite_cache import Sqlite3Cache
 from live_trading_indicators.exceptions import LTIException, LTIExceptionCacheMiss
@@ -140,9 +141,9 @@ def test_direct_upgrade_matches_fresh_schema_and_public_readback(tmp_path, versi
         for source, symbol, tf in [('binance', 'ethusdt', Timeframe.t1h),
                                    ('binance', 'btcusdt', Timeframe.t1d),
                                    ('ccxt.binance', 'btcusdt', Timeframe.t1h)]:
-            row = pool.source_data.sql_bars_cache.load_day(source, symbol, tf, DAY)
+            row = pool.source_data.sql_bars_cache.load_day(Instrument(source, symbol), tf, DAY)
             assert row.is_empty() and np.isnan(row.close).all()
-        assert pool.source_data.sql_bars_cache.load_day('binance', 'ethusdt', Timeframe.t1h,
+        assert pool.source_data.sql_bars_cache.load_day(Instrument('binance', 'ethusdt'), Timeframe.t1h,
                                                         DAY + np.timedelta64(1, 'D')) is None
         with pytest.raises(LTIExceptionCacheMiss):
             pool.OHLCV('missing', '1h')
@@ -447,3 +448,34 @@ def test_v3_revision_step_does_not_read_or_rewrite_quotes(tmp_path):
         final = db.execute('PRAGMA page_count').fetchone()[0]
         assert final - initial <= 4  # Three tables plus the history_start primary-key index.
         print(f'TASK113_METADATA_ONLY initial_pages={initial} final_pages={final} quote_access=denied')
+
+
+def test_market_key_keeps_exact_strings_and_old_quote_rows(tmp_path):
+    path = tmp_path / 'exact-market.db'
+    fixture_database(path, 3)
+    with closing(sqlite3.connect(path)) as db:
+        legacy = db.execute('SELECT * FROM quotes ORDER BY 1, 2, 3, 4').fetchall()
+
+    cache = Sqlite3Cache(settings(path))
+    with closing(cache.sl3base) as db:
+        instrument = Instrument('ccxt.hyperliquid', 'AB/USDC', 'dex:AB')
+        other_id = Instrument(instrument.source, instrument.symbol, 'dex:ab')
+        other_symbol = Instrument(instrument.source, 'Ab/USDC', instrument.market_id)
+        archive = Instrument(instrument.source, instrument.symbol)
+        assert len({instrument, other_id, other_symbol, archive,
+                    Instrument('ccxt.other', instrument.symbol, instrument.market_id),
+                    Instrument(instrument.source, instrument.symbol, instrument.market_id, ('unverified',))}) == 6
+
+        from live_trading_indicators.indicator_data import OHLCV_day
+
+        for identity in (instrument, other_id, other_symbol):
+            day = OHLCV_day.empty_day(identity.symbol, Timeframe.t1h, identity.source, DAY, False)
+            cache.save_day(identity, Timeframe.t1h, DAY, day)
+            assert cache.load_day(identity, Timeframe.t1h, DAY).is_empty()
+        assert cache.load_day(archive, Timeframe.t1h, DAY) is None
+        stored = db.execute('SELECT symbol FROM quotes WHERE source=? ORDER BY symbol', (instrument.source,))
+        assert stored.fetchall() == [
+            ('M:["AB/USDC","dex:AB"]',), ('M:["AB/USDC","dex:ab"]',), ('M:["Ab/USDC","dex:AB"]',)]
+        assert db.execute('SELECT * FROM quotes WHERE source<>? ORDER BY 1, 2, 3, 4',
+                          (instrument.source,)).fetchall() == legacy
+        assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)

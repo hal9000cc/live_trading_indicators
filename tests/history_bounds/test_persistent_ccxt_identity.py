@@ -78,7 +78,12 @@ def test_alias_updates_without_mixing_legacy_market_rows(tmp_path, ccxt_wire, fi
         assert len(tape.queries) == 1
         assert tape.queries[-1].start == ms(END)
         database = reader.source_data.sql_bars_cache.sl3base
-        assert database.execute('SELECT alias FROM symbol_aliases').fetchall() == [(ALIAS,)]
+        assert database.execute('SELECT alias FROM symbol_aliases ORDER BY alias').fetchall() == [
+            (first_market,), (ALIAS,)]
+        assert reader.source_data.sql_bars_cache.read_symbol_alias('ccxt.binance', '', ALIAS) == (
+            (first_market, ALIAS),)
+        assert reader.source_data.sql_bars_cache.read_symbol_alias('ccxt.binance', '', first_market) == (
+            (first_market, ALIAS),)
 
         local = open_pool(stack, db, START, START, cache_only=True)
         assert local.OHLCV(ALIAS, '1h').close.tolist() == [prices[first_market][0]] * 24
@@ -104,7 +109,7 @@ def test_catalogue_ambiguity_survives_reopen(tmp_path, ccxt_wire, monkeypatch):
         adapter = online.source_data.online_source
         exchange = adapter.exchange
         _, _, swap = exchange.fetch_markets()
-        online.source_data.sql_bars_cache.save_symbol_alias('ccxt.binance', '', ALIAS, (SPOT,))
+        online.source_data.sql_bars_cache.save_symbol_alias('ccxt.binance', '', ALIAS, ((SPOT, ALIAS),))
         other = dict(swap, symbol='BTC/USDT:BTC')
         exchange.set_markets([swap, other])
         before = list(tape.transport_attempts)
