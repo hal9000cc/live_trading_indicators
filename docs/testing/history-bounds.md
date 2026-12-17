@@ -159,6 +159,13 @@ family selector in UTA mode. Coinbase reserves `product_id`. Hyperliquid
 reserves the entire `req` object. Unreserved fields still go to CCXT on a
 cache miss. LTI supplies its own page boundaries to the exchange.
 
+**Cache limitation.** An unrecognized CCXT field may change the instrument,
+timeframe or window sent to the exchange without changing LTI's series key.
+For example, a native end timestamp can truncate a day. Missing candles
+may then be filled and cached as if LTI had requested the full day.
+This can also affect the evidence used by `history_bounds()`. See the
+[cache key and unsafe Derive and MyOKX overrides](../../README.md#ccxt-quotation-cache-limits).
+
 Bitget checks the effective product against the resolved market on routes
 that use it. Classic Spot ignores the product selector and can reuse its
 cached data. KuCoin and kucoinfutures UTA resolve `defaultPrice` and
@@ -205,8 +212,7 @@ reads. A cache miss raises
 local flag applies only to that history call. An effective local flag and
 `refresh=True` are incompatible.
 
-Quotes are shared only when the cache key identifies the series. In particular,
-third-party modules with parameters bypass the shared quotation cache. For a
+Third-party modules with parameters bypass the shared quotation cache. For a
 third-party module without parameters, the cache uses the qualified module name
 and exact symbol spelling. Legacy folded symbol keys remain in SQLite and cannot
 supply data for an exact external symbol.
@@ -223,7 +229,7 @@ argument remains available for candle requests. A loaded catalogue takes
 precedence over saved name mappings. When a cache miss requires market
 discovery, the read resolves the original argument again and checks the chosen
 series' cache before requesting candles. Market discovery and the first candle
-page share the read's retry budget. CCXT candle boundaries use UTC.
+page share the read's retry budget. LTI expects CCXT candle boundaries in UTC.
 Remove `timeZone` and `defaultTimeZone` from `exchange_params`, including
 `timeZone='0'` on Binance Spot. Both names raise an error in ordinary and
 cache-only reads. LTI supplies UTC through the applicable adapter settings,

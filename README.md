@@ -68,7 +68,7 @@ present on disk are left untouched and may be removed by the user.
 - **Package metadata.** The package declares `MIT` using SPDX and includes the license file.
   PyPI links to notebooks and guides now point directly to GitHub.
 - **Breaking changes since 2.0.0**
-  - **CCXT candles use UTC.** Remove `timeZone` and `defaultTimeZone` from `exchange_params`,
+  - **LTI expects CCXT candles in UTC.** Remove `timeZone` and `defaultTimeZone` from `exchange_params`,
     including explicit zero values. Use the LTI arguments for the instrument, timeframe, and
     date range. Reserved exchange fields raise `LTIExceptionBadParameterValue` even on cached reads.
   - [OBV](#obv-renamed-output-series) renames the series and drawing field from `OBV` to `obv` without an alias.
@@ -221,12 +221,10 @@ pool, including OHLCV, indicators and market metadata. A method-level
 `cache_only=True` applies only to that bounds call. Either local setting
 conflicts with `refresh=True`. A missing local quotation day raises
 `LTIExceptionCacheMiss`. For OHLCV, `exc.details.reason` is `cache_miss`.
-CCXT quotations and history bounds have separate cache entries for each
-effective price, data provider or trading session where the adapter supports
-that setting. The default series uses the empty settings key `{}`.
-Technical and unknown exchange parameters leave the series key unchanged.
-A request window that clips a UTC day cannot publish that day as a complete
-cache entry.
+
+Before using `exchange_params`, check the [CCXT quotation cache limits](#ccxt-quotation-cache-limits).
+An unsupported override can affect subsequent reads even if you remove it.
+
 Third-party adapters with
 `exchange_params` bypass shared quotes because the adapter defines the meaning
 of those parameters.
@@ -1149,7 +1147,52 @@ ohlcv = indicators.OHLCV('BTC/USDT', '1h', 20220701, 20220702)
 ```
 **live-trading-indicators** has not been tested with all quotation sources supported by **ccxt**. If you find a problem with some data source, open the problem [here](https://github.com/hal9000cc/live_trading_indicators/issues).
 
-Sometimes the **ccxt** source may need additional parameters passed through *params*. In this case, these parameters are passed via *exchange_params* when creating *Indicators*:
+#### CCXT quotation cache limits
+
+**Use `exchange_params` at your own risk.** Select the instrument, timeframe
+and date range with the standard LTI arguments.
+An exchange-specific override in `exchange_params` can cause LTI to save
+candles under the wrong key. LTI rejects reserved keys and some known
+conflicts with `LTIExceptionBadParameterValue`. These checks do not cover
+every parameter a CCXT exchange accepts.
+
+LTI identifies a series by the data source (including the exchange),
+the canonical symbol, the exchange market ID, the native candle timeframe
+and the settings supported by the adapter for that market. Those settings
+can include the price type (`price` or `priceType`, such as trades, mark or
+index), data provider (`loc` or `source`) and trading session (`outsideRth`).
+LTI stores the non-default settings in `series_params`. The default is `{}`.
+SQLite stores candles by series and UTC day. The requested date range and
+unrecognized fields in `exchange_params` do not create a separate series.
+
+Avoid overriding the instrument, timeframe, window or series settings with
+native fields, even if CCXT accepts them. Two examples illustrate the risk.
+
+- **Derive.** Requesting `BTC/USD:USDC` with
+  `exchange_params={"instrument_name": "ETH-PERP"}` can send a request
+  for ETH candles while LTI stores the result under BTC.
+- **MyOKX.** Requesting `1h` candles with `exchange_params={"bar": "2H"}`
+  can return two-hour candles. LTI may fill the intervening hours with
+  the previous close and store the result as hourly data.
+
+**Check the exchange before sharing a database across price types.**
+On MyOKX, Bybit Indonesia and FMFW.io, `price="mark"` can reuse the same
+cache entry as trades. On Toobit and Derive, `defaultPrice` can change the
+returned price type without changing the cache key. Keep the client's
+candle timezone at UTC. Setting the CCXT candle timezone to `HK` on MyOKX
+or OKX US can leave empty days in the UTC cache.
+
+An override that shortens the request can also leave an incomplete day in
+the cache. A cache hit can return the original series without sending your
+override to the exchange. Removing the override does not repair cached data.
+Later calls, including `cache_only` reads, indicators and `history_bounds()`,
+may reuse the affected data. If you suspect a mismatch, use a new
+`quotation_database` file and reload the range with the correct LTI arguments.
+
+#### Passing additional CCXT parameters
+
+Pass supported CCXT options in `exchange_params` when creating `Indicators`.
+
 ```python
 indicators = lti.Indicators('ccxt.okx', exchange_params={'limit': 300})
 ```
@@ -1170,7 +1213,7 @@ on every CCXT exchange, even when the value matches or the route ignores the fie
 Exchange-specific checks also apply, including `req` on Hyperliquid and `type`
 when it selects the timeframe on KuCoin Spot. Reserved fields raise
 `LTIExceptionBadParameterValue` before serving cached data or requesting candles.
-CCXT candles use UTC, so remove both time zone fields even if you previously
+LTI expects UTC, so remove both time zone fields even if you previously
 specified UTC explicitly. You can still pass options such as `limit`,
 `paginate`, and the applicable price selector in `exchange_params`.
 
