@@ -114,12 +114,32 @@ and accept `--json PATH` for a strict report with `ccxt_version` and
 review partial or failed comparisons. Conflicting tape records or windows
 and selected pairs absent from the tape each produce an `UNVERIFIED` row.
 The report path must be separate from the imported table and its file aliases.
+
+In network mode, each result's `domains` lists the request hostnames in
+first-attempt order, including subdomains and removing repeats. It covers
+market discovery and candle requests, including DNS, connection and timeout
+failures before an HTTP response. `failed_domain` identifies the failed
+request host when the transport can determine it. It is otherwise `null`.
+Pairs with no attempts and all tape results have an empty `domains` list.
+The console also prints a single deduplicated list across the selected pairs.
+
+```text
+binance:spot [connection_error] request hosts: catalog.example.test; failed request host: catalog.example.test
+bybit:spot [timeout] request hosts: markets.example.test, candles.example.test; failed request host: candles.example.test
+Request hosts (all pairs): catalog.example.test, markets.example.test, candles.example.test
+```
+
+Share the hostname and status when investigating access. A pair can contact
+several hosts successfully before one request fails. Network errors report the
+exception type alongside the status, with request URLs, headers and response
+bodies omitted.
+
 Review the deterministic Python fragment and transfer each confirmed `NEW`
-or `CHANGED` value to the `history` field of that pair's `MarketProperties`
-in `datasources/ccxt_capabilities.py`. Add a market description if the
-pair is absent. Keep the existing selector rules for each pair.
-`HISTORY_CAPABILITIES` exposes the measured fields to the checker, so a
-market with selector rules and no prior measurement still appears as `NEW`.
+or `CHANGED` value to the `history` property of that exchange and market
+in `datasources/ccxt_capabilities.py`. Add a market entry if the pair is
+absent and preserve its manually maintained properties. `HISTORY_CAPABILITIES`
+exposes the measured fields to the checker, so a market with manual properties
+and no prior measurement still appears as `NEW`.
 
 ### Conflicting exchange parameters
 

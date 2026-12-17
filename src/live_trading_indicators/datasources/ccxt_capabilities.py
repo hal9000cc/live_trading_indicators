@@ -7,18 +7,15 @@ history capabilities.
 
 from collections.abc import MutableMapping
 from dataclasses import dataclass, replace
-from enum import Enum
 from typing import Callable
 
 from ..exceptions import LTIExceptionBadParameterValue
-
-
-class SelectionOrder(Enum):
-    """Which edge of the requested window a limited page answers before CCXT
-    normalizes the row order."""
-
-    FORWARD = 'forward'
-    BACKWARD = 'backward'
+from .ccxt_pagination import PageWindow, bitget_uta_mode, bitget_window, okx_capacity
+from .ccxt_strategies import (
+    CandleResponseCheck, SpotHistory, binance_bounds, binance_market_type, binance_option_candles,
+    binance_spot_lookup, bitstamp_candles, bybit_bounds, bybit_candles, bybit_spot_lookup,
+)
+from .history_bounds import SelectionOrder
 
 
 @dataclass(frozen=True)
@@ -55,6 +52,13 @@ class MarketProperties:
     selectors: SelectorRules = SelectorRules()
     history: HistoryCapabilities | None = None
 
+    page_size: int = 500
+    window: PageWindow | None = None
+    spot_history: SpotHistory | None = None
+    utc_spot_history: bool = False
+    alias_market_type: Callable | None = None
+    candle_response: CandleResponseCheck | None = None
+
 
 def selector_conflict(key, value, expected, description):
     raise LTIExceptionBadParameterValue(
@@ -83,18 +87,6 @@ def _bybit_route(exchange, market, params):
     if category in ('linear', 'inverse') and 'price' in params:
         ambiguous |= params['price'] not in ('trade', 'mark', 'index', 'premiumIndex')
     return ambiguous
-
-
-def bitget_uta_mode(exchange, params):
-    # Resolve CCXT's flag before its account-discovery branch. With credentials
-    # and no explicit flag, CCXT may still discover the mode during the fetch.
-    resolver = getattr(exchange, 'handle_option_and_params', None)
-    if not callable(resolver):
-        return None
-    value, _ = resolver(dict(params), 'fetchOHLCV', 'uta')
-    if value is None:
-        return None if exchange.check_required_credentials(False) else False
-    return exchange.safe_bool([value], 0) is True
 
 
 def _bitget_family(exchange, market, params):
@@ -198,50 +190,70 @@ _COINBASE = SelectorRules(period_key='granularity', native_period_only=True, sym
 _BAR = SelectorRules(period_key='bar')
 _STEP = SelectorRules(period_key='step')
 _MARKET_TYPES = ('spot', 'margin', 'swap', 'future', 'option')
-_DEFAULT = MarketProperties()
 
+_BINANCE_WINDOW = PageWindow('startTime', 'endTime', ('until',), 1000)
+_BYBIT_WINDOW = PageWindow('start', 'end', ('end',), 1000, right_alias='till')
+
+# Entries with no market type supply exchange-wide properties. Market entries
+# override only the supplied fields, including an explicit False or None.
 _MARKETS = {
-    **{('bybit', kind): MarketProperties(_BYBIT) for kind in _MARKET_TYPES if kind != 'spot'},
-    ('bybit', 'spot'): MarketProperties(_BYBIT, HistoryCapabilities(full_range=True, order=SelectionOrder.BACKWARD)),
-    ('bybit', None): MarketProperties(_BYBIT),
-    **{('bitget', kind): MarketProperties(_BITGET) for kind in _MARKET_TYPES if kind != 'spot'},
-    ('bitget', 'spot'): MarketProperties(replace(_BITGET, readable_spot_symbol=True)),
-    ('kucoin', 'spot'): MarketProperties(_KUCOIN),
-    ('kucoin', 'swap'): MarketProperties(_KUCOIN),
-    ('kucoin', 'future'): MarketProperties(_KUCOIN),
-    **{('coinbase', kind): MarketProperties(_COINBASE) for kind in _MARKET_TYPES},
-    **{(exchange, kind): MarketProperties(_INTERVAL)
-       for exchange in ('kraken', 'binance', 'binanceusdm', 'binancecoinm')
-       for kind in _MARKET_TYPES if (exchange, kind) != ('binance', 'spot')},
-    ('binance', 'spot'): MarketProperties(replace(_INTERVAL, check_route=_binance_spot_route),
-                                         HistoryCapabilities(full_range=True, order=SelectionOrder.FORWARD)),
-    **{('okx', kind): MarketProperties(_BAR) for kind in _MARKET_TYPES},
-    **{('bitstamp', kind): MarketProperties(_STEP) for kind in _MARKET_TYPES},
+    ('bequant', None): dict(page_size=1000),
+    ('bibox', None): dict(page_size=1000),
+    ('binance', None): dict(selectors=_INTERVAL, page_size=1000, window=_BINANCE_WINDOW,
+                            alias_market_type=binance_market_type),
+    ('binance', 'spot'): dict(selectors=replace(_INTERVAL, check_route=_binance_spot_route),
+                              history=HistoryCapabilities(full_range=True, order=SelectionOrder.FORWARD),
+                              spot_history=SpotHistory(binance_spot_lookup, binance_bounds), utc_spot_history=True),
+    ('binance', 'option'): dict(candle_response=CandleResponseCheck(('eapiPublicGetKlines',), binance_option_candles)),
+    ('binancecoinm', None): dict(selectors=_INTERVAL, page_size=500, window=_BINANCE_WINDOW,
+                                 alias_market_type=binance_market_type),
+    ('binanceusdm', None): dict(selectors=_INTERVAL, page_size=1500, window=_BINANCE_WINDOW,
+                                alias_market_type=binance_market_type),
+    ('binanceus', None): dict(alias_market_type=binance_market_type),
+    ('bybit', None): dict(selectors=_BYBIT, window=_BYBIT_WINDOW, candle_response=CandleResponseCheck(
+        ('publicGetV5MarketKline', 'publicGetV5MarketMarkPriceKline',
+         'publicGetV5MarketIndexPriceKline', 'publicGetV5MarketPremiumIndexPriceKline'),
+        bybit_candles, require_for_cache=True)),
+    ('bybit', 'spot'): dict(history=HistoryCapabilities(full_range=True, order=SelectionOrder.BACKWARD),
+                            spot_history=SpotHistory(bybit_spot_lookup, bybit_bounds)),
+    ('bitget', None): dict(selectors=_BITGET, window=PageWindow('startTime', 'endTime', ('until',), 1000,
+                                                              adjust=bitget_window)),
+    ('bitget', 'spot'): dict(selectors=replace(_BITGET, readable_spot_symbol=True)),
+    ('kucoin', 'spot'): dict(selectors=_KUCOIN),
+    ('kucoin', 'swap'): dict(selectors=_KUCOIN),
+    ('kucoin', 'future'): dict(selectors=_KUCOIN),
+    ('coinbase', None): dict(selectors=_COINBASE),
+    ('kraken', None): dict(selectors=_INTERVAL),
+    ('okx', None): dict(selectors=_BAR, window=PageWindow('before', 'after', (), okx_capacity,
+                                                        inclusive=False, forward_unified=False)),
+    ('bitstamp', None): dict(selectors=_STEP, candle_response=CandleResponseCheck(
+        ('publicGetOhlcPair',), bitstamp_candles)),
 }
 
 
 def market_properties(key):
-    return _MARKETS.get(key, _DEFAULT)
+    exchange, market = key
+    common = _MARKETS.get((exchange, None), {})
+    return MarketProperties(**(common if market is None else common | _MARKETS.get(key, {})))
 
 
 class _HistoryCapabilitiesView(MutableMapping):
-    """Expose just the measured fields, preserving selector rules on updates."""
+    """Expose just the measured fields, preserving manual rules on updates."""
 
     def __getitem__(self, key):
-        history = market_properties(key).history
-        if history is None:
-            raise KeyError(key)
-        return history
+        return _MARKETS[key]['history']
 
     def __setitem__(self, key, history):
-        _MARKETS[key] = replace(market_properties(key), history=history)
+        _MARKETS.setdefault(key, {})['history'] = history
 
     def __delitem__(self, key):
-        self[key]
-        _MARKETS[key] = replace(_MARKETS[key], history=None)
+        entry = _MARKETS[key]
+        del entry['history']
+        if not entry:
+            del _MARKETS[key]
 
     def __iter__(self):
-        return (key for key, properties in _MARKETS.items() if properties.history is not None)
+        return (key for key, properties in _MARKETS.items() if 'history' in properties)
 
     def __len__(self):
         return sum(1 for _ in self)

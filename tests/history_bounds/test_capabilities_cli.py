@@ -122,6 +122,7 @@ def test_report_matches_ccxt_and_covers_every_comparison(tmp_path, capsys, monke
     assert len(report['results']) == len(pairs)
     for key, entry in got.items():
         assert entry['exchange'] == key[0] and entry['market'] == key[1]
+        assert entry['domains'] == [] and entry['failed_domain'] is None
     assert {entry['status'] for entry in got.values()} == {
         'ok', 'partial', 'unknown', 'insufficient_data', 'unsupported',
         'timeout', 'connection_error', 'exchange_error',
@@ -435,3 +436,125 @@ def test_json_output_cannot_overwrite_the_imported_table(tmp_path, monkeypatch, 
     assert 'imported HISTORY_CAPABILITIES module' in capsys.readouterr().err
     assert source.read_bytes() == target.read_bytes() == original
     assert Path(authority.__file__).read_bytes() == original
+
+
+def test_network_cli_reports_only_attempted_hosts(tmp_path, monkeypatch, capsys):
+    from urllib.parse import parse_qs, urlsplit
+
+    from requests import Response
+    from requests.adapters import BaseAdapter
+    from requests.exceptions import ConnectionError, ReadTimeout
+
+    attempts = []
+    closed = set()
+    probe_windows = []
+    catalogue = {'symbols': [{'symbol': 'BTCUSDT', 'baseAsset': 'BTC', 'quoteAsset': 'USDT', 'status': 'TRADING'}]}
+    answers_by_window = {(entry['start'], entry['end'], entry['limit']): entry['rows']
+                         for entry in sparse_pair('binanceus', 'forward')['responses']}
+    sensitive = 'https://user:password@do-not-print.test/private?key=query-secret header-secret'
+
+    class Tape(BaseAdapter):
+        def __init__(self, mode):
+            self.mode = mode
+
+        def send(self, request, **kwargs):
+            url = urlsplit(request.url)
+            assert request.headers['X-Test-Key'] == 'header-secret'
+            attempts.append((self.mode, url.hostname, url.path))
+            if self.mode == 'dns':
+                raise ConnectionError(f'Name resolution failed: {sensitive}')
+            if url.hostname == 'candles.region.example.test':
+                raise ReadTimeout(sensitive)
+
+            response = Response()
+            response.request = request
+            response.url = request.url
+            response.status_code = 200
+            response.headers['Content-Type'] = 'application/json'
+            if url.path.endswith('/exchangeInfo'):
+                payload = catalogue
+            elif url.path == '/v5/market/instruments-info':
+                assert parse_qs(url.query) == {'category': ['spot']}
+                payload = {'retCode': 0, 'retMsg': 'OK', 'result': {'category': 'spot', 'list': [
+                    {'symbol': 'BTCUSDT', 'baseCoin': 'BTC', 'quoteCoin': 'USDT', 'status': 'Trading'}]}}
+            elif self.mode == 'timeout':
+                assert url.path == '/v5/market/kline'
+                response.status_code = 302
+                response.headers['Location'] = 'https://candles.region.example.test/private?key=query-secret'
+                payload = {}
+            else:
+                assert url.path.endswith('/klines')
+                params = parse_qs(url.query)
+                assert params['symbol'] == ['BTCUSDT'] and params['interval'] == ['1h']
+                key = tuple(int(params[name][0]) for name in ('startTime', 'endTime', 'limit'))
+                probe_windows.append(key)
+                payload = answers_by_window[key]
+            response._content = json.dumps(payload).encode('utf-8')
+            return response
+
+        def close(self):
+            closed.add(self.mode)
+
+    def factory(exchange_class, mode, host, api_path='/api/v3'):
+        def open_exchange():
+            exchange = exchange_class({
+                'enableRateLimit': False,
+                'headers': {'X-Test-Key': 'header-secret'},
+                'options': {'fetchMarkets': {'types': ['spot']}},
+            })
+            exchange.urls['api']['public'] = f'https://{host}{api_path}'
+            exchange.session.mount('https://', Tape(mode))
+            return exchange
+
+        return open_exchange
+
+    binance = ccxt.binance
+    monkeypatch.setattr(ccxt, 'binance', factory(binance, 'dns', 'catalog.dns.example.test'))
+    monkeypatch.setattr(ccxt, 'binanceus', factory(ccxt.binanceus, 'ok', 'shared.catalog.example.test'))
+    monkeypatch.setattr(ccxt, 'bybit', factory(ccxt.bybit, 'timeout', 'shared.catalog.example.test', ''))
+    path = tmp_path / 'network.json'
+    before = dict(HISTORY_CAPABILITIES)
+    assert checker.main(['--network', '--json', str(path), '--pair', 'binance:spot', '--pair', 'binanceus:spot',
+                         '--pair', 'bybit:spot', '--pair', 'no_such_ccxt:spot']) == 0
+    captured = capsys.readouterr()
+    raw = path.read_text(encoding='utf-8')
+    results = results_by_key(json.loads(raw))
+    assert [(r['status'], r['comparison'], r['domains'], r['failed_domain']) for r in results.values()] == [
+        ('connection_error', 'UNVERIFIED', ['catalog.dns.example.test'], 'catalog.dns.example.test'),
+        ('ok', 'NEW', ['shared.catalog.example.test'], None),
+        ('timeout', 'UNVERIFIED', ['shared.catalog.example.test', 'candles.region.example.test'],
+         'candles.region.example.test'),
+        ('unsupported', 'UNVERIFIED', [], None),
+    ]
+    assert results['binance', 'spot']['previous'] == {'full_range': True, 'order': 'forward'}
+    assert results['bybit', 'spot']['previous'] == {'full_range': True, 'order': 'backward'}
+    assert closed == {'dns', 'ok', 'timeout'}
+    assert attempts[:2] == [('dns', 'catalog.dns.example.test', '/api/v3/exchangeInfo'),
+                            ('ok', 'shared.catalog.example.test', '/api/v3/exchangeInfo')]
+    # Four pins, two order controls, three wide windows and two far-edge controls.
+    assert attempts[2:-3] == [('ok', 'shared.catalog.example.test', '/api/v3/klines')] * 11
+    expected = list(answers_by_window)[:11]
+    expected[7], expected[8] = expected[8], expected[7]
+    assert probe_windows == expected
+    assert attempts[-3:] == [('timeout', 'shared.catalog.example.test', '/v5/market/instruments-info'),
+                             ('timeout', 'shared.catalog.example.test', '/v5/market/kline'),
+                             ('timeout', 'candles.region.example.test', '/private')]
+
+    assert ('binance:spot [connection_error] request hosts: catalog.dns.example.test; '
+            'failed request host: catalog.dns.example.test') in captured.out
+    assert ('bybit:spot [timeout] request hosts: shared.catalog.example.test, candles.region.example.test; '
+            'failed request host: candles.region.example.test') in captured.out
+    assert 'no_such_ccxt:spot [unsupported] request hosts: (no requests attempted)' in captured.out
+    assert ('Request hosts (all pairs): catalog.dns.example.test, shared.catalog.example.test, '
+            'candles.region.example.test') in captured.out
+    fragment = checker.build_fragment(list(results.values()))
+    assert "('binanceus', 'spot'): HistoryCapabilities(full_range=True, order=SelectionOrder.FORWARD)" in fragment
+    assert "('binance', 'spot')" not in fragment and "('bybit', 'spot')" not in fragment
+    for secret in ('https://', '/private', 'query-secret', 'header-secret', 'user:password', 'X-Test-Key'):
+        assert secret not in captured.out + captured.err + raw
+    assert dict(HISTORY_CAPABILITIES) == before
+
+    print(captured.out, end='')
+    print(raw, end='')
+    print('Transport attempt counts:', {mode: sum(a[0] == mode for a in attempts)
+                                        for mode in ('dns', 'ok', 'timeout')})

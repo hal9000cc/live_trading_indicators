@@ -39,8 +39,10 @@ import math
 import sys
 from tempfile import NamedTemporaryFile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import ccxt
+from requests.exceptions import RequestException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 
@@ -100,15 +102,16 @@ class TapeClient:
 
 
 def _failure(error):
-    if isinstance(error, ccxt.RequestTimeout):
+    if isinstance(error, (ccxt.RequestTimeout, TimeoutError)):
         kind = TIMEOUT
     elif isinstance(error, ccxt.NotSupported):
         kind = UNSUPPORTED
-    elif isinstance(error, ccxt.NetworkError):
+    elif isinstance(error, (ccxt.NetworkError, RequestException, OSError)):
         kind = CONNECTION_ERROR
     else:
         kind = EXCHANGE_ERROR
-    return ProbeFailure(kind, str(error) or type(error).__name__)
+    # CCXT and Requests may embed the URL, headers or a server body in messages.
+    return ProbeFailure(kind, type(error).__name__)
 
 
 class LiveClient:
@@ -119,6 +122,30 @@ class LiveClient:
         self.market_type = market_type
         self.client = None
         self.symbol = None
+        self.domains = {}
+        self.failed_domain = None
+
+    def _observe_requests(self):
+        session = self.client.session
+        send = session.send
+
+        def observe(request, **kwargs):
+            domain = urlsplit(request.url).hostname
+            if domain is not None:
+                self.domains.setdefault(domain, None)
+            self.failed_domain = None
+            try:
+                response = send(request, **kwargs)
+            except (RequestException, OSError):
+                # A nested send can already have identified a failed redirect target.
+                if self.failed_domain is None:
+                    self.failed_domain = domain
+                raise
+            if response.status_code >= 400 and response.request is not None:
+                self.failed_domain = urlsplit(response.request.url).hostname
+            return response
+
+        session.send = observe
 
     def _open(self):
         exchange_class = getattr(ccxt, self.exchange_id, None)
@@ -127,7 +154,9 @@ class LiveClient:
         self.client = exchange_class()
         if not self.client.has.get('fetchOHLCV'):
             raise ProbeFailure(UNSUPPORTED, f'{self.exchange_id} has no fetchOHLCV')
+        self._observe_requests()
         markets = self.client.load_markets()
+        self.failed_domain = None
         symbols = sorted(symbol for symbol, market in markets.items()
                          if market.get('type') == self.market_type)
         if not symbols:
@@ -135,12 +164,13 @@ class LiveClient:
         self.symbol = 'BTC/USDT' if 'BTC/USDT' in symbols else symbols[0]
 
     def fetch_ohlcv(self, timeframe_ms, start, end, limit):
+        self.failed_domain = None
         try:
             if self.client is None:
                 self._open()
             return self.client.fetch_ohlcv(self.symbol, str_timeframe(timeframe_ms), start, limit,
                                           params={'until': end})
-        except ccxt.BaseError as error:
+        except (ccxt.BaseError, RequestException, OSError) as error:
             raise _failure(error) from error
 
     def close(self):
@@ -271,7 +301,7 @@ def build_fragment(results):
         return None
     header = ('# After review, merge the values into the history fields in\n'
               '# src/live_trading_indicators/datasources/ccxt_capabilities.py.\n'
-              '# Preserve the selector rules for each market. The checker never applies this fragment.')
+              '# Preserve all manual properties. The checker never applies this fragment.')
     return '\n'.join([header, *sorted(lines)]) + '\n'
 
 
@@ -331,7 +361,8 @@ def run(pairs):
     for pair in pairs:
         row = {'exchange': pair['exchange'], 'market': pair['market'],
                'full_range': None, 'order': None, 'status': UNKNOWN, 'error': None,
-               'previous': None, 'comparison': 'UNVERIFIED'}
+               'previous': None, 'comparison': 'UNVERIFIED', 'domains': [], 'failed_domain': None}
+        live = isinstance(pair['client'], LiveClient)
         try:
             if 'error' in pair:
                 raise ProbeFailure(UNKNOWN, pair['error'])
@@ -341,20 +372,25 @@ def run(pairs):
         except ProbeFailure as failure:
             row.update({'status': failure.kind, 'error': str(failure)})
         except Exception as failure:  # one broken pair never aborts the run
-            row.update({'status': UNKNOWN, 'error': f'{type(failure).__name__}: {failure}'})
+            detail = type(failure).__name__ if live else f'{type(failure).__name__}: {failure}'
+            row.update(status=UNKNOWN, error=detail)
         finally:
-            if isinstance(pair['client'], LiveClient):
+            if live:
+                client = pair['client']
+                row['domains'] = list(client.domains)
+                if row['status'] in FAILURE_STATUSES or row['error'] is not None:
+                    row['failed_domain'] = client.failed_domain
                 try:
-                    pair['client'].close()
+                    client.close()
                 except Exception as failure:
-                    row.update(status=UNKNOWN, error=f'could not close CCXT client: {failure}')
+                    row.update(status=UNKNOWN, error=f'could not close CCXT client ({type(failure).__name__})')
         row['previous'], row['comparison'] = compare(row['exchange'], row['market'],
                                                      row['full_range'], row['order'], row['status'])
         results.append(row)
     return sorted(results, key=lambda row: (row['exchange'], row['market']))
 
 
-def render_console(results, fragment):
+def render_console(results, fragment, *, network=False):
     columns = ('exchange', 'market', 'full_range', 'order', 'status', 'comparison', 'error')
     width = {name: len(name) for name in columns}
     for row in results:
@@ -366,6 +402,14 @@ def render_console(results, fragment):
     print('  '.join(name.upper().ljust(width[name]) for name in columns))
     for row in results:
         print('  '.join(str(row[name]).ljust(width[name]) for name in columns))
+    if network:
+        domains = {}
+        for row in results:
+            attempted = ', '.join(row['domains']) or '(no requests attempted)'
+            failed = f"; failed request host: {row['failed_domain']}" if row['failed_domain'] else ''
+            print(f"{row['exchange']}:{row['market']} [{row['status']}] request hosts: {attempted}{failed}")
+            domains.update(dict.fromkeys(row['domains']))
+        print('Request hosts (all pairs): ' + (', '.join(domains) or '(none)'))
     print(scope)
     if fragment is None:
         print('HISTORY_CAPABILITIES: no changes proposed.')
@@ -424,7 +468,7 @@ def main(argv=None):
 
     results = run(pairs)
     fragment = build_fragment(results)
-    render_console(results, fragment)
+    render_console(results, fragment, network=args.network)
 
     report = {'ccxt_version': ccxt.__version__, 'results': results}
     if args.json is not None:

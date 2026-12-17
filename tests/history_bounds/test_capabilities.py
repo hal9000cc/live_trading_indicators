@@ -161,3 +161,49 @@ def test_declaration_applies_to_generic_market_without_sharing_with_swap(
     else:
         assert_bounds(pool.history_bounds('BTC/USDT', '1h'), 'unknown')
         assert tape.queries == []
+
+
+def test_market_overrides_use_exchange_defaults_without_a_catalogue(monkeypatch):
+    from contextlib import closing
+
+    import ccxt
+
+    from live_trading_indicators.datasources import ccxt_capabilities as properties
+
+    with closing(ccxt.binance()) as client:
+        assert client.markets is None
+        common = properties.market_properties((client.id, None))
+        spot = properties.market_properties((client.id, 'spot'))
+        swap = properties.market_properties((client.id, 'swap'))
+        assert common.window is spot.window is swap.window
+        assert common.page_size == spot.page_size == swap.page_size == 1000
+        assert spot.spot_history is not None
+        assert common.spot_history is swap.spot_history is None
+        assert common.history is swap.history is None
+
+        # A market can disable an inherited flag without losing other properties.
+        monkeypatch.setitem(properties._MARKETS[client.id, None], 'utc_spot_history', True)
+        monkeypatch.setitem(properties._MARKETS, (client.id, 'swap'), {'utc_spot_history': False})
+        assert properties.market_properties((client.id, 'future')).utc_spot_history is True
+        override = properties.market_properties((client.id, 'swap'))
+        assert override.utc_spot_history is False
+        assert override.window is common.window
+
+    unknown = properties.market_properties(('mexc', 'spot'))
+    assert unknown.page_size == 500
+    assert unknown.window is unknown.spot_history is unknown.history is None
+
+
+def test_measured_updates_leave_manual_properties_intact(monkeypatch):
+    from dataclasses import replace
+
+    from live_trading_indicators.datasources.ccxt_capabilities import market_properties
+
+    key = 'bybit', 'spot'
+    original = market_properties(key)
+    updated = HistoryCapabilities(False, SelectionOrder.FORWARD)
+    monkeypatch.setitem(HISTORY_CAPABILITIES, key, updated)
+    assert market_properties(key) == replace(original, history=updated)
+    monkeypatch.delitem(HISTORY_CAPABILITIES, key)
+    assert market_properties(key) == replace(original, history=None)
+    assert key not in HISTORY_CAPABILITIES

@@ -1,12 +1,12 @@
 """Bounded probes of raw candle pages, independent of the OHLCV cache."""
 
+from enum import Enum
 import logging
 
 import numpy as np
 
 from ..constants import TIME_TYPE_UNIT, ONE_MILLISECOND
 from ..history_bounds import HistoryBounds
-from .ccxt_capabilities import SelectionOrder
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +17,13 @@ EPOCH = np.datetime64(0, TIME_TYPE_UNIT)
 MILLISECOND = ONE_MILLISECOND
 
 _ABSENT = object()
+
+
+class SelectionOrder(Enum):
+    """The edge a limited page answers before CCXT normalizes the row order."""
+
+    FORWARD = 'forward'
+    BACKWARD = 'backward'
 
 
 def as_milliseconds(time):
