@@ -89,9 +89,15 @@ class SourceData:
         context = self.alias_context if adapter is None else adapter._alias_context()
         cache = self.sql_bars_cache
         if adapter is not None and adapter.exchange.markets is not None:
-            request = None if bounds else _ohlcv_request(self, symbol)
-            market = adapter.resolve_catalogue_market(adapter.exchange, symbol, cache, local=local, bounds=bounds,
-                                                      request=request)
+            from ccxt import BadSymbol
+
+            try:
+                market = adapter.resolve_catalogue_market(adapter.exchange, symbol, cache, local=local, bounds=bounds)
+            except BadSymbol as error:
+                if local or bounds or _ohlcv_request(self, symbol) is None:
+                    raise
+                # The candle path validates the source window and timeframe before reporting a missing market.
+                return MarketRead(self, symbol, None, catalogue_error=error)
             instrument = None if market is None else self.market_instrument(market)
             legacy = instrument is not None and cache.owns_legacy_symbol(instrument)
             return MarketRead(self, symbol, instrument, legacy=legacy)

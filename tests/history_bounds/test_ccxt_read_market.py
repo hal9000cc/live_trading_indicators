@@ -136,6 +136,55 @@ def test_alias_preflight_and_local_window(tmp_path, ccxt_wire, utc_clock):
         assert not tape.transport_attempts
 
 
+@pytest.mark.parametrize('day,end,timeframe', [
+    ('2001-01-01', '2001-12-31', '1h'),
+    (START, START, '10m'),
+])
+@pytest.mark.parametrize('warm', [False, True], ids=['cold', 'public-warm'])
+@pytest.mark.parametrize('spot_only_swap', [False, True], ids=['missing', 'spot-only-swap'])
+def test_ohlcv_validation_precedes_unknown_market(tmp_path, ccxt_wire, utc_clock, monkeypatch,
+                                                  day, end, timeframe, warm, spot_only_swap):
+    utc_clock.value = '2024-02-20T12:15'
+    monkeypatch.setattr(ccxt.Exchange, 'milliseconds', staticmethod(lambda: ms(utc_clock.value)))
+    tape = ccxt_wire['binance']
+    tape.put('spot', ALIAS, '1h', full_day(START, 102))
+    if spot_only_swap:
+        fetch_markets = ccxt.binance.fetch_markets
+
+        def spot_catalogue(exchange, *args, **kwargs):
+            return [market for market in fetch_markets(exchange, *args, **kwargs) if market['spot']]
+
+        monkeypatch.setattr(ccxt.binance, 'fetch_markets', spot_catalogue)
+
+    with ExitStack() as stack:
+        pool = open_pool(stack, tmp_path / 'series.sqlite', print_log=False)
+        exchange = pool.source_data.online_source.exchange
+        if spot_only_swap:
+            exchange.options['defaultType'] = 'swap'
+        if warm:
+            assert pool.OHLCV(ALIAS, '1h', START, START).close.tolist() == [102] * 24
+            assert [query.market for query in tape.queries] == ['spot']
+        assert bool(exchange.markets) == warm
+
+        symbol = SPOT if spot_only_swap else 'MISSING/USDT'
+        before = list(tape.transport_attempts), list(tape.queries)
+        for _ in range(2):
+            if timeframe == '1h':
+                with pytest.raises(lti.LTIExceptionBadTimeParameter) as error:
+                    pool.OHLCV(symbol, timeframe, day, end)
+                assert error.type is lti.LTIExceptionBadTimeParameter
+                assert error.value.details == lti.OHLCVErrorDetails(
+                    'before_source_limit', 'left', np.datetime64(day, 'ms'),
+                    np.datetime64(end + 'T23:59:59.999', 'ms'), 'source_limit',
+                    np.datetime64('2010-01-01', 'ms'), None, None, None)
+            else:
+                with pytest.raises(lti.LTIExceptionBadParameterValue) as error:
+                    pool.OHLCV(symbol, timeframe, day, end)
+                assert error.type is lti.LTIExceptionBadParameterValue
+                assert getattr(error.value, 'details', None) is None
+            assert (tape.transport_attempts, tape.queries) == before
+
+
 @pytest.mark.parametrize('mode', ['nested', 'aggregate', 'grow', 'live'])
 def test_alias_replans_the_first_missing_source_period(tmp_path, ccxt_wire, utc_clock, monkeypatch, mode):
     db = tmp_path / 'grow.sqlite'

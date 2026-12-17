@@ -189,7 +189,7 @@ class CCXTSource(OnlineSource):
         assert isinstance(symbol, str) and isinstance(market_id, str)
         return symbol, market_id
 
-    def resolve_catalogue_market(self, exchange, symbol, cache, *, local=False, bounds=False, request=None):
+    def resolve_catalogue_market(self, exchange, symbol, cache, *, local=False, bounds=False):
         alias_key = self.datasource_name(), self._alias_context(), symbol
         if symbol not in exchange.markets:
             candidates = self._market_candidates(exchange, symbol)
@@ -201,13 +201,11 @@ class CCXTSource(OnlineSource):
 
         try:
             market = exchange.market(symbol)
-        except ccxt.BadSymbol as error:
+        except ccxt.BadSymbol:
             if cache is not None:
                 cache.save_symbol_alias(*alias_key, ())
             if local:
                 return None
-            if request is not None:
-                request.annotate(error, 'read_failed')
             raise
 
         # Local bounds can only use the default series. Online bounds still
@@ -907,6 +905,9 @@ class CCXTSource(OnlineSource):
         time.sleep(self.request_retry_delay)
 
     def _prepare_candle_market(self, market_read):
+        if market_read.catalogue_error is not None:
+            raise market_read.catalogue_error
+
         if market_read.pending:
             for attempt in range(self.request_trys):
                 try:
