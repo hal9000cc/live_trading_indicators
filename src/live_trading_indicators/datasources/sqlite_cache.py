@@ -211,14 +211,50 @@ class Sqlite3Cache:
             (source, context, alias)).fetchone()
         if current is not None and current[0] == encoded and (current[1] is not None or not canonical):
             return
-        self.sl3base.execute("""
-            INSERT INTO symbol_aliases (source, context, alias, candidates, legacy_market_id) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (source, context, alias) DO UPDATE SET
-                candidates = excluded.candidates,
-                legacy_market_id = COALESCE(symbol_aliases.legacy_market_id, excluded.legacy_market_id)
-            WHERE candidates <> excluded.candidates OR (symbol_aliases.legacy_market_id IS NULL
-                                                       AND excluded.legacy_market_id IS NOT NULL)
-            """, (source, context, alias, encoded, legacy_market_id))
+        with self._write():
+            if canonical:
+                # Claim the archive once, in the same transaction that discards
+                # overlapping old days. A read or deletion can never see the
+                # new ownership while a superseded day is still eligible.
+                claimed = self.sl3base.execute("""
+                    INSERT INTO symbol_aliases (source, context, alias, candidates, legacy_market_id)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (source, context, alias) DO UPDATE SET
+                        candidates = excluded.candidates, legacy_market_id = excluded.legacy_market_id
+                    WHERE symbol_aliases.legacy_market_id IS NULL
+                    """, (source, context, alias, encoded, legacy_market_id)).rowcount
+                if claimed and self.quote_symbol(alias) == alias.lower():
+                    self._discard_superseded_days(source, alias, legacy_market_id)
+                if claimed:
+                    return
+            self.sl3base.execute("""
+                INSERT INTO symbol_aliases (source, context, alias, candidates) VALUES (?, ?, ?, ?)
+                ON CONFLICT (source, context, alias) DO UPDATE SET candidates = excluded.candidates
+                WHERE candidates <> excluded.candidates
+                """, (source, context, alias, encoded))
+
+    def _discard_superseded_days(self, source, symbol, market_id):
+        # Drive the cleanup from this market's fresh days, using point deletes
+        # in the folded archive and the already transferred neutral series.
+        fresh = """
+            SELECT s.timeframe, q.day FROM series s JOIN quotes q USING (series_id)
+            WHERE (s.source, s.symbol, s.market_id) = (:source, :symbol, :market_id)
+              AND s.series_params = '{}' AND q.migrated = 0
+        """
+        params = dict(source=source, symbol=symbol, market_id=market_id, folded=self.quote_symbol(symbol))
+        for table in ('quote_origins_legacy', 'quotes_legacy'):
+            self.sl3base.execute(f"""
+                DELETE FROM {table} WHERE (source, symbol, timeframe, day) IN (
+                    SELECT :source, :folded, timeframe, day FROM ({fresh})
+                )
+                """, params)
+        self.sl3base.execute(f"""
+            DELETE FROM quotes WHERE (series_id, day) IN (
+                SELECT n.series_id, fresh.day FROM ({fresh}) fresh
+                JOIN series n ON n.timeframe = fresh.timeframe
+                WHERE (n.source, n.symbol, n.market_id, n.series_params) = (:source, :symbol, '', '{{}}')
+            )
+            """, params)
 
     def owns_legacy_symbol(self, instrument):
         symbol = instrument.symbol
@@ -271,20 +307,32 @@ class Sqlite3Cache:
         series_id = self._series_id(instrument, timeframe)
         exact, _ = self._archive_keys(instrument, timeframe)
         legacy = exact if instrument.market_id is not None or not self.ccxt_symbols else (None, None, None)
-        rows = self.sl3base.execute("""
+        # If a peer creates the series while moving the only old day, resolve
+        # the missing ID in the same SQLite snapshot as both reads.
+        if series_id is None:
+            identity = ('SELECT series_id FROM series '
+                        'WHERE (source, symbol, market_id, timeframe, series_params) = (?, ?, ?, ?, ?)')
+            key = series_columns(instrument, timeframe)
+        else:
+            identity = 'SELECT ?'
+            key = (series_id,)
+        rows = self.sl3base.execute(f"""
+            WITH target(id) AS ({identity})
             SELECT day FROM (
                 SELECT day FROM quote_origins JOIN quotes USING (series_id, day)
-                WHERE series_id = :id AND migrated <> 2
+                WHERE series_id = (SELECT id FROM target) AND migrated <> 2
                 UNION ALL
                 SELECT old.day FROM quote_origins_legacy old
                 JOIN quotes_legacy q USING (source, symbol, timeframe, day)
-                WHERE (old.source, old.symbol, old.timeframe) = (:source, :symbol, :tf)
-                  AND NOT EXISTS (SELECT 1 FROM quotes WHERE (series_id, day) = (:id, old.day))
+                WHERE (old.source, old.symbol, old.timeframe) = (?, ?, ?)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM quotes WHERE (series_id, day) = ((SELECT id FROM target), old.day)
+                  )
             )
-            WHERE day BETWEEN COALESCE(:start, -9223372036854775808) AND :end
+            WHERE day BETWEEN COALESCE(?, -9223372036854775808) AND ?
             ORDER BY day
-            """, dict(zip(('source', 'symbol', 'tf'), legacy or (None, None, None))) |
-            {'id': series_id, 'start': None if start is None else self.day_to_int(start), 'end': self.day_to_int(end)})
+            """, (*key, *(legacy or (None, None, None)),
+                  None if start is None else self.day_to_int(start), self.day_to_int(end)))
         return (self.day_from_int(day) for day, in rows.fetchall())
 
     def _current_day(self, series_id, day):

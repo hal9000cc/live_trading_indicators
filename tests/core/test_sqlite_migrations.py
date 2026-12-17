@@ -696,3 +696,109 @@ def test_schema_upgrade_busy_leaves_4r1_untouched(tmp_path):
         assert digest(path) == before[0]
         prepare_database(blocked)
         assert dict(blocked.execute('SELECT * FROM config')) == TARGET
+
+
+def test_observed_dates_survive_first_transfer_between_connections(tmp_path):
+    path = tmp_path / 'observed-transfer.db'
+    supported_database(path, 4)
+    first = np.datetime64('2024-02-05', 'D')
+    key = Instrument('binance', 'btcusdt'), Timeframe.t1d
+    with closing(sqlite3.connect(path)) as db, db:
+        row = ('binance', 'btcusdt', 86400000, int(first.astype(int)))
+        fields = [first.astype(TIME_TYPE).tobytes(),
+                  *(np.array([value], dtype=PRICE_TYPE).tobytes() for value in (101, 104, 97, 102)),
+                  np.array([7], dtype=VOLUME_TYPE).tobytes()]
+        db.execute('INSERT INTO quotes VALUES (?,?,?,?,0,?,?,?,?,?,?)', (*row, *fields))
+        db.execute('INSERT INTO quote_origins VALUES (?,?,?,?)', row)
+
+    reader, writer = (Sqlite3Cache(settings(path)) for _ in range(2))
+    with closing(reader.sl3base) as db, closing(writer.sl3base):
+        assert list(reader.observed_dates(*key, first, first)) == [first]
+        moved = []
+
+        def transfer(statement):
+            if 'FROM quote_origins_legacy old' in statement and not moved:
+                moved.append(writer.load_day(*key, first).close.tolist())
+
+        db.set_trace_callback(transfer)
+        assert list(reader.observed_dates(*key, first, first)) == [first]
+        db.set_trace_callback(None)
+        assert moved == [[102]]
+        assert list(reader.observed_dates(*key, first, first)) == [first]
+        assert writer.sl3base.execute('PRAGMA foreign_key_check').fetchall() == []
+
+
+@pytest.mark.parametrize('transfer_neutral', (False, True))
+@pytest.mark.parametrize('fresh_first', (False, True))
+def test_late_legacy_owner_discards_only_days_superseded_by_its_market(tmp_path, transfer_neutral, fresh_first):
+    from live_trading_indicators.indicator_data import OHLCV_day
+
+    path = tmp_path / 'legacy-owner.db'
+    supported_database(path, 4)
+    source, symbol, timeframe = 'ccxt.hyperliquid', 'PUMP/USDC', Timeframe.t1h
+    neutral, owner, other = (Instrument(source, symbol, market_id) for market_id in (None, '@20', '@188'))
+    neighbor = DAY + np.timedelta64(1, 'D')
+    with closing(sqlite3.connect(path)) as db, db:
+        for day in (DAY, neighbor):
+            archived = source, symbol.lower(), timeframe, int(day.astype(int))
+            db.execute('INSERT INTO quotes VALUES (?,?,?,?,0,?,?,?,?,?,?)',
+                       (*archived, *(field.tobytes() for field in columns(day, 300))))
+            db.execute('INSERT INTO quote_origins VALUES (?,?,?,?)', archived)
+
+    cache = Sqlite3Cache(settings(path))
+    cache.ccxt_symbols = True
+    candidates = ((symbol, owner.market_id),)
+
+    def fresh(instrument, day, marker):
+        bars = OHLCV_day(dict(zip(FIELDS, columns(day, marker))) |
+                         {'symbol': symbol, 'timeframe': timeframe, 'source': source, 'is_incomplete_day': False})
+        cache.save_day(instrument, timeframe, day, bars, source_observed=True)
+
+    def bind():
+        cache.save_symbol_alias(source, '', symbol, candidates, canonical=True)
+
+    with closing(cache.sl3base) as db:
+        if transfer_neutral:
+            assert cache.load_day(neutral, timeframe, DAY).close[0] == 401
+        assert cache.load_day(owner, timeframe, DAY) is None
+        fresh(other, DAY, 600)
+        assert cache.load_day(neutral, timeframe, neighbor).close[0] == 401
+        if fresh_first:
+            fresh(owner, DAY, 1)
+            target = 'quotes' if transfer_neutral else 'quotes_legacy'
+
+            def deny_cleanup(action, table, *_):
+                if action == sqlite3.SQLITE_DELETE and table == target:
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            before = list(db.iterdump())
+            db.set_authorizer(deny_cleanup)
+            with pytest.raises(sqlite3.DatabaseError, match='not authorized'):
+                bind()
+            db.set_authorizer(None)
+            assert not db.in_transaction and list(db.iterdump()) == before
+        bind()
+        if not fresh_first:
+            fresh(owner, DAY, 1)
+
+        assert cache.load_day(owner, timeframe, DAY).close[0] == 102
+        assert cache.load_day(neutral, timeframe, DAY) is None
+        assert db.execute('SELECT day FROM quote_origins_legacy WHERE source = ?', (source,)).fetchall() == []
+        assert db.execute("""
+            SELECT market_id, day FROM quote_origins JOIN series USING (series_id)
+            WHERE source = ? ORDER BY day, market_id
+            """, (source,)).fetchall() == [
+                ('@188', int(DAY.astype(int))), ('@20', int(DAY.astype(int))), ('', int(neighbor.astype(int)))]
+        db.execute('DELETE FROM quotes WHERE series_id = ? AND day = ?',
+                   (cache._series_id(owner, timeframe), int(DAY.astype(int))))
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+
+    local = lti.Indicators(source, DAY, DAY, cache_only=True, **settings(path))
+    with closing(local.source_data.sql_bars_cache.sl3base):
+        with pytest.raises(LTIExceptionCacheMiss):
+            local.OHLCV(symbol, '1h')
+        assert local.source_data.sql_bars_cache.load_day(other, timeframe, DAY).close[0] == 701
+    local_neighbor = lti.Indicators(source, neighbor, neighbor, cache_only=True, **settings(path))
+    with closing(local_neighbor.source_data.sql_bars_cache.sl3base):
+        assert local_neighbor.OHLCV(symbol, '1h').close[0] == 401

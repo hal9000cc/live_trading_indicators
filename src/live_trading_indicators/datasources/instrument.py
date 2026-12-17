@@ -21,11 +21,14 @@ active_market_read = ContextVar('ohlcv_market_read', default=None)
 class MarketRead:
     """Keep the caller's CCXT spelling at the adapter boundary."""
 
-    def __init__(self, source_data, original, instrument, *, pending=False, catalogue_error=None):
+    def __init__(self, source_data, original, instrument, *, market=None, pending=False, catalogue_error=None):
         self.source_data = source_data
         self.original = original
         self.argument = original
         self.instrument = instrument
+        self.market = market
+        self.instruments_by_period = {}
+        self.cacheable = True
         self.pending = pending
         self.catalogue_failures = 0
         self.catalogue_error = catalogue_error

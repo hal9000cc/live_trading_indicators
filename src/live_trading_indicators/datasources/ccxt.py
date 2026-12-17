@@ -15,7 +15,7 @@ from ..timeframe import Timeframe
 from .online_source import OnlineSource, _MarketChanged
 from .instrument import Instrument, UNVERIFIED_SERIES, active_market_read
 from .history_start import alias_market_context, alias_market, ccxt_unified_symbol, current_history_start
-from .ccxt_capabilities import SelectionOrder, market_properties, series_params, selector_conflict
+from .ccxt_capabilities import SelectionOrder, market_properties, request_matches_series, series_params, selector_conflict
 from .ccxt_pagination import PagePlanner
 from .history_bounds import (BUDGET, FetchBudget, HistoryRequestBudgetExhausted, UNKNOWN,
                              Probe, binary_global_left, exact_bounds, known)
@@ -215,15 +215,22 @@ class CCXTSource(OnlineSource):
     def _page_size(self, properties):
         return properties.page_size if self._user_page_size is _DEFAULT_PAGE_SIZE else self._user_page_size
 
-    def market_instrument(self, market):
+    def market_instrument(self, market, timeframe=None, *, exchange=None):
         symbol, market_id = self._market_pair(market)
-        effective = series_params(self.exchange_name, market.get('type'), self.exchange_params,
-                                  symbol=symbol, market_id=market_id)
+        if timeframe is not None and not request_matches_series(
+                self.exchange_name, market, timeframe, self.exchange_params,
+                exchange=self.exchange if exchange is None else exchange):
+            effective = UNVERIFIED_SERIES
+        else:
+            effective = series_params(self.exchange_name, market.get('type'), self.exchange_params, symbol=symbol)
         return Instrument(self.datasource_name(), symbol, market_id, effective)
 
     def _bind_history_market(self, proof, instrument, timeframe):
-        return (proof.cache is None or instrument.series_params == UNVERIFIED_SERIES
-                or proof.bind((instrument, timeframe)))
+        if instrument.series_params == UNVERIFIED_SERIES:
+            # The bounds probe can still use its historical selector grammar
+            # for a bounded answer. It must not attach it to the shared series.
+            return proof.key is None
+        return proof.cache is None or proof.bind((instrument, timeframe))
 
     def history_bounds(self, symbol, timeframe, time_begin, time_end, *, observed_at, series):
         if self.timeframes and timeframe not in self.timeframes:
@@ -254,7 +261,7 @@ class CCXTSource(OnlineSource):
             selected = self._properties(market['type']) if market is not None else None
             if selected is not None and selected.spot_history is not None and (not self.exchange_params or utc_spot):
                 self._save_used_market(self.exchange, proof.cache, symbol, market)
-                instrument = self.market_instrument(market)
+                instrument = self.market_instrument(market, timeframe)
                 if not self._bind_history_market(proof, instrument, timeframe):
                     return UNKNOWN
                 return self._direct_spot_bounds(self.exchange, instrument, timeframe, time_begin, time_end,
@@ -281,8 +288,9 @@ class CCXTSource(OnlineSource):
         params = self.exchange_params
         ambiguous = False
         expected = f'{symbol} ({market["id"]})'
-        if rules.symbol_id_key is not None and rules.symbol_id_key in params:
-            key = rules.symbol_id_key
+        native_key, native_expected = rules.native_market(market, params)
+        if rules.strict_market_id and native_key in params:
+            key = native_key
             native_id = params[key]
             if isinstance(native_id, str) and native_id:
                 if native_id != market['id']:
@@ -290,15 +298,15 @@ class CCXTSource(OnlineSource):
             else:
                 ambiguous = True
 
-        for key in rules.market_id_keys():
-            if key == rules.symbol_id_key or key not in params:
+        for key in rules.diagnostic_market_keys(native_key):
+            if key is None or (key == native_key and rules.strict_market_id) or key not in params:
                 continue
             value = params[key]
             if isinstance(value, bool) or not isinstance(value, (str, int)):
                 ambiguous = True
                 continue
             token = str(value)
-            if token in (symbol, market['id'], market['symbol']):
+            if token in (symbol, market['id'], market['symbol']) or (key == native_key and token == native_expected):
                 continue
             if token in exchange.markets or token in (exchange.markets_by_id or {}):
                 selector_conflict(key, value, expected, 'symbol')
@@ -401,7 +409,7 @@ class CCXTSource(OnlineSource):
                 if market is None:
                     return UNKNOWN
             properties = self._properties(market.get('type'))
-            instrument = self.market_instrument(market)
+            instrument = self.market_instrument(market, timeframe, exchange=exchange)
             if properties.spot_history is not None and (
                     not self.exchange_params or (properties.utc_spot_history and not instrument.series_params
                                                  and self.exchange_params.keys() == {'timeZone'})):
@@ -512,13 +520,18 @@ class CCXTSource(OnlineSource):
     def _cache_window(self, read, planner):
         if read is None or planner.window is None:
             return
-        left = self.exchange.safe_integer(planner.params, planner.window.left_key)
+        window = planner.window
+        left = self.exchange.safe_integer(planner.params, window.left_key)
         read.cache_begin = None if left is None else np.datetime64(left, 'ms')
         right = planner.user_end
         if right is None:
-            # A native left override makes the planner's window unknown.
-            right = self.exchange.safe_integer(planner.params, planner.window.native_right)
-        read.cache_end = None if right is None else np.datetime64(right - int(not planner.window.inclusive), 'ms')
+            # A native left override precludes planned pages, but the route
+            # still honours its user-supplied right edge.
+            params = {key: value for key, value in planner.params.items() if key != window.left_key}
+            edge = window.user_right(self.exchange, params)
+            if isinstance(edge, tuple):
+                right = edge[0]
+        read.cache_end = None if right is None else np.datetime64(right - int(not window.inclusive), 'ms')
 
     @staticmethod
     def _ohlcv_arrays(ohlcv):
@@ -579,7 +592,7 @@ class CCXTSource(OnlineSource):
         logging.info(f'Repeat request after {self.request_retry_delay} sec...')
         time.sleep(self.request_retry_delay)
 
-    def _prepare_candle_market(self, market_read):
+    def _prepare_candle_market(self, market_read, timeframe):
         if market_read.catalogue_error is not None:
             raise market_read.catalogue_error
 
@@ -592,11 +605,13 @@ class CCXTSource(OnlineSource):
                     self._retry_candle_read(error, attempt)
             source = market_read.source_data
             cache = source.sql_bars_cache
-            previous = market_read.instrument
+            previous = source.candle_instrument(market_read, timeframe)
             owned_legacy = (previous is not None and not previous.series_params and cache.owns_legacy_symbol(previous))
             market = self.resolve_catalogue_market(self.exchange, market_read.original, cache)
-            instrument = self.market_instrument(market)
-            market_read.instrument = instrument
+            market_read.instrument = self.market_instrument(market)
+            market_read.market = market
+            market_read.instruments_by_period.clear()
+            instrument = source.candle_instrument(market_read, timeframe)
             market_read.pending = False
             # Only catalogue failures use first-page attempts. Carry them through
             # local replanning if discovery selects a different series.
@@ -642,7 +657,7 @@ class CCXTSource(OnlineSource):
                     return self._ohlcv_arrays(ohlcv)
                 if market_read is not None:
                     was_pending = market_read.pending
-                    first_attempt = self._prepare_candle_market(market_read)
+                    first_attempt = self._prepare_candle_market(market_read, timeframe)
                     if was_pending:
                         # Replan with the resolved market before the first candle request.
                         market = self._page_market(market_read, argument)

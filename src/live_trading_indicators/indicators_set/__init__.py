@@ -2,6 +2,7 @@ import logging
 import logging.config
 import importlib
 import sqlite3
+from hashlib import sha256
 from types import ModuleType
 from enum import Enum
 from abc import ABC, abstractmethod
@@ -370,11 +371,11 @@ class Indicators:
                 yield result.source_labels
 
     def _live_key(self, symbol, timeframe):
-        return self.source_data.instrument(symbol), timeframe
+        return self.source_data.instrument(symbol, timeframe), timeframe
 
     def _local_live_synthetic_bounds(self, proof, symbol, timeframe, begin, end, retained):
         self.source_data.validate_local_symbol(symbol)
-        if not self.source_data.can_read_local_quotes(self.source_data.instrument(symbol)):
+        if not self.source_data.can_read_local_quotes(self.source_data.instrument(symbol, Timeframe.t1d)):
             return UNKNOWN
         floor = proof.first
         limit = self.source_data.source_limit
@@ -397,7 +398,7 @@ class Indicators:
                 index = np.searchsorted(labels, left)
                 if index < len(labels) and labels[index] <= right:
                     return True
-            key = self.source_data.instrument(symbol), Timeframe.t1d
+            key = self._live_key(symbol, Timeframe.t1d)
             return self.source_data.sql_bars_cache.first_observation(key, left, right) is not None
 
         if first > last:
@@ -619,18 +620,41 @@ class Indicators:
 
         return indicator_proxy
 
-    def _indicator_identity(self, symbols):
+    def _indicator_identity(self, symbols, timeframe=None):
         if self.indicators_mode == IndicatorsMode.offline:
             return Instrument(self.datasource_id, self.offline_symbol if self.offline_symbol is not None else '')
-        return self.source_data.instrument(symbols)
+        if timeframe is not None and (timeframe.is_calendar or timeframe > Timeframe.t1d):
+            timeframe = Timeframe.t1d
+        instrument = self.source_data.instrument(symbols, timeframe)
+        if self.source_data.can_read_local_quotes(instrument):
+            return instrument
+        if instrument is not None and not self._cache_only:
+            # Ordinary OHLCV may be repeated within this pool for an override
+            # that cannot use shared quotes. Keep those outputs private to
+            # the request settings and keep raw parameter values out of keys.
+            adapter = self.source_data.online_source
+            if self.source_data.ccxt and adapter.uses_market_catalogue:
+                settings = repr((adapter.exchange_params, adapter._market_context())).encode()
+                return instrument, sha256(settings).digest()
+            return instrument
+
+    def _out_identity(self, indicator, symbols, timeframe, kwargs):
+        if indicator == 'VolumeClusters':
+            lower = self._indicator_identity(symbols, Timeframe.cast(kwargs.get('timeframe_low', '1m')))
+            if not isinstance(lower, Instrument):
+                return None
+        return self._indicator_identity(symbols, timeframe)
 
     def get_out_from_cache(self, indicator, symbols, timeframe, kwargs):
-        instrument = self._indicator_identity(symbols)
+        instrument = self._out_identity(indicator, symbols, timeframe, kwargs)
         if instrument is not None:
             return self.cache.get(self.key_from_args(indicator, instrument, timeframe, kwargs))
 
     def put_out_to_cache(self, indicator, symbols, timeframe, kwargs, out):
-        instrument = self._indicator_identity(symbols)
+        read = None if self.indicators_mode == IndicatorsMode.offline else self.source_data._active_market(symbols)
+        if read is not None and not read.cacheable:
+            return
+        instrument = self._out_identity(indicator, symbols, timeframe, kwargs)
         if instrument is not None:
             key = self.key_from_args(indicator, instrument, timeframe, kwargs)
             self.cache[key] = out
@@ -900,7 +924,9 @@ class Indicators:
                 time_start = max(time_start, first_day)
         time_end = self.live_time_end(output_timeframe)
         key = self._live_key(symbol, source_timeframe)
-        live_days, retry_days = ({}, {}) if key[0] is None else self._live_days.setdefault(key, ({}, {}))
+        live_days, retry_days = ({}, {})
+        if self.source_data.can_read_local_quotes(key[0]):
+            live_days, retry_days = self._live_days.setdefault(key, (live_days, retry_days))
         day_updates = {}
         bar_data = self.source_data.get_bar_data(symbol, source_timeframe, time_start, time_end,
                                                  live_now=self.time_end, live_days=live_days, retry_days=retry_days,

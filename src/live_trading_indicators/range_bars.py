@@ -367,8 +367,8 @@ class RangeBarsSeries:
 
         horizon = self._horizon(time_end)
         live = self.indicators_mode == IndicatorsMode.live
-        identity = self.indicators._indicator_identity(self.symbol)
-        requested = identity if symbols is None else self.indicators._indicator_identity(symbols)
+        identity = self.indicators._indicator_identity(self.symbol, self.timeframe)
+        requested = identity if symbols is None else self.indicators._indicator_identity(symbols, self.timeframe)
         cacheable = not live and identity is not None and requested is not None
         key = (indicator_name,
                identity,
@@ -387,7 +387,7 @@ class RangeBarsSeries:
             else:
                 out_full = self._calculate(horizon, indicator_module, symbols, timeframe, None,
                                            **indicator_kwargs)
-            if cacheable:
+            if cacheable and self._cacheable_read():
                 self._out_cache[key] = out_full
 
         if time_begin is None and time_end is None:
@@ -451,7 +451,7 @@ class RangeBarsSeries:
 
     def _rows(self, horizon, candles=None):
         live = self.indicators_mode == IndicatorsMode.live
-        identity = self.indicators._indicator_identity(self.symbol)
+        identity = self.indicators._indicator_identity(self.symbol, self.timeframe)
         key = identity, horizon
         build = None if live or identity is None else self._build_cache.get(key)
         if build is not None:
@@ -483,13 +483,19 @@ class RangeBarsSeries:
             'volume': out_volume[:n_rows]
         })
 
-        if not live and identity is not None:
+        if not live and identity is not None and self._cacheable_read():
             self._build_cache[key] = rows
             self._build_order.append(key)
             while len(self._build_order) > 8:
                 self._build_cache.pop(self._build_order.pop(0), None)
 
         return rows
+
+    def _cacheable_read(self):
+        if self.indicators_mode == IndicatorsMode.offline:
+            return True
+        read = self.indicators.source_data._active_market(self.symbol)
+        return read is None or read.cacheable
 
     def _fetch_candles(self, horizon):
         pool = self.indicators

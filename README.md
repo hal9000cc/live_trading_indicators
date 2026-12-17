@@ -223,6 +223,10 @@ CCXT quotations and history bounds have separate cache entries for each
 effective price, candle time zone, data provider or trading session where the
 adapter supports that setting. Explicit defaults reuse the default series.
 Technical and unknown exchange parameters leave the series key unchanged.
+An active native override must agree with the market, source timeframe and
+price route before OHLCV can use the requested series in the shared cache.
+Ordinary OHLCV still sends the override to CCXT. A request window that clips
+a UTC day cannot publish that day as a complete cache entry.
 Third-party adapters with
 `exchange_params` bypass shared quotes because the adapter defines the meaning
 of those parameters.

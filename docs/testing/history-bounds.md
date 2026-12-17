@@ -162,6 +162,15 @@ or selector yields `unknown` when no conflict can be established. These
 checks apply to `history_bounds()` and cover known active selectors. The
 probe relies on CCXT for other low-level parameter combinations.
 
+Ordinary OHLCV forwards native overrides. For shared cache reads, writes and
+provenance it checks the actual selector for the selected route. For example,
+Binance Spot uses `symbol`, Interactive Brokers uses `conid`, and KuCoin
+UTA builds a price-specific market ID for mark and index candles. An override
+that changes the market, source interval or price route cannot supply evidence
+for the requested series. An unrelated field such as `instId` on Binance Spot
+still goes to CCXT on a cache miss. A clipped request window cannot certify a
+complete day even when OHLCV fills its missing openings for display.
+
 ## Candle rules
 
 Timestamps are checked for interval membership, ordering, uniqueness and
